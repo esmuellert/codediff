@@ -481,3 +481,164 @@ fn smart_scope_falls_back_to_all_refs_when_head_is_unborn_and_no_default_trunk_e
     assert_eq!(smart[0].subject, "topic commit");
     assert_eq!(smart[0].branches, vec!["topic-only"]);
 }
+
+#[test]
+fn list_refs_sorts_by_peeled_committer_date_skips_origin_head_and_coalesces_same_commit_decorations()
+ {
+    let repo = Repo::new("list-refs");
+    assert!(repo.open().list_refs().expect("unborn refs").is_empty());
+
+    repo.write("a.txt", "root\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "ancient release"],
+        "2020-05-01T00:00:00Z",
+        "2020-05-01T00:00:00Z",
+    );
+    let ancient_hash = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+    // Annotated tag created in 2027 pointing at a 2020 commit must sort after 2026 commits!
+    repo.git_dated(
+        &["tag", "-a", "v0.1.0", "-m", "annotated release"],
+        "2027-01-01T00:00:00Z",
+        "2027-01-01T00:00:00Z",
+    );
+
+    repo.git(&["checkout", "-qb", "archive/side"]);
+    repo.write("side.txt", "side\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "archived side work"],
+        "2024-06-01T00:00:00Z",
+        "2024-06-01T00:00:00Z",
+    );
+    let side_hash = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+    repo.git(&["update-ref", "refs/remotes/origin/archive/side", "HEAD"]);
+
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("a.txt", "latest\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "latest main commit"],
+        "2026-09-10T00:00:00Z",
+        "2026-09-10T00:00:00Z",
+    );
+    let head_hash = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    repo.git(&["tag", "v2.0.0"]);
+
+    let refs = repo.open().list_refs().expect("list_refs succeeds");
+    assert_eq!(
+        refs.len(),
+        3,
+        "coalesced into 3 ref-bearing commits: {refs:?}"
+    );
+
+    assert_eq!(refs[0].hash, head_hash);
+    assert!(refs[0].current);
+    assert_eq!(refs[0].branches, vec!["main"]);
+    assert_eq!(refs[0].remotes, vec!["origin/main"]);
+    assert_eq!(refs[0].tags, vec!["v2.0.0"]);
+    assert_eq!(refs[0].subject, "latest main commit");
+
+    assert_eq!(refs[1].hash, side_hash);
+    assert!(!refs[1].current);
+    assert_eq!(refs[1].branches, vec!["archive/side"]);
+    assert_eq!(refs[1].remotes, vec!["origin/archive/side"]);
+
+    assert_eq!(refs[2].hash, ancient_hash);
+    assert_eq!(refs[2].tags, vec!["v0.1.0"]);
+    assert_eq!(refs[2].subject, "ancient release");
+    assert_eq!(refs[2].date, "2020-05-01");
+}
+
+#[test]
+fn search_commits_matches_subject_author_and_hash_prefix_across_all_branches_and_tags() {
+    let repo = Repo::new("search-commits");
+    assert!(
+        repo.open()
+            .search_commits("anything", 50)
+            .expect("unborn search")
+            .is_empty()
+    );
+
+    repo.write("file.txt", "0\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "bootstrap needle-subject foundation"],
+        "2023-01-01T00:00:00Z",
+        "2023-01-01T00:00:00Z",
+    );
+    let root_full = repo.git(&["rev-parse", "HEAD"]);
+    let root_short = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+    repo.git(&["tag", "v0.0.1"]);
+
+    // Commit on an unmerged side branch authored by a distinct contributor (outside Smart scope).
+    repo.git(&["checkout", "-qb", "side/experiment"]);
+    repo.write("exp.txt", "exp\n");
+    let out = Command::new("git")
+        .args(["add", "-A"])
+        .current_dir(&repo.dir)
+        .status()
+        .unwrap();
+    assert!(out.success());
+    let out = Command::new("git")
+        .args(["commit", "-qm", "experimental cache allocator"])
+        .current_dir(&repo.dir)
+        .env("GIT_AUTHOR_NAME", "Grace Hopper")
+        .env("GIT_AUTHOR_EMAIL", "grace@example.com")
+        .env("GIT_AUTHOR_DATE", "2025-04-01T00:00:00Z")
+        .env("GIT_COMMITTER_NAME", "Grace Hopper")
+        .env("GIT_COMMITTER_EMAIL", "grace@example.com")
+        .env("GIT_COMMITTER_DATE", "2025-04-01T00:00:00Z")
+        .status()
+        .unwrap();
+    assert!(out.success());
+    let grace_short = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("file.txt", "1\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "latest main work"],
+        "2026-10-01T00:00:00Z",
+        "2026-10-01T00:00:00Z",
+    );
+
+    let git = repo.open();
+    assert!(git.search_commits("   ", 200).unwrap().is_empty());
+    assert!(git.search_commits("needle", 0).unwrap().is_empty());
+
+    // 1. Subject substring match (case-insensitive, fixed-string).
+    let by_subject = git.search_commits("NEEDLE-SUBJECT", 200).unwrap();
+    assert_eq!(by_subject.len(), 1);
+    assert_eq!(by_subject[0].hash, root_short);
+    assert_eq!(by_subject[0].tags, vec!["v0.0.1"]);
+
+    // 2. Author substring match on an unmerged side branch outside Smart scope!
+    let by_author = git.search_commits("hopper", 200).unwrap();
+    assert_eq!(by_author.len(), 1);
+    assert_eq!(by_author[0].hash, grace_short);
+    assert_eq!(by_author[0].branches, vec!["side/experiment"]);
+    assert_eq!(by_author[0].author, "Grace Hopper");
+
+    // 3. Short & longer hex hash prefix lookup prepends exact commit cleanly without duplicates.
+    let prefix_6 = &root_full[..6];
+    let by_short_prefix = git.search_commits(prefix_6, 200).unwrap();
+    assert_eq!(by_short_prefix[0].hash, root_short);
+    assert_eq!(
+        by_short_prefix
+            .iter()
+            .filter(|c| c.hash == root_short)
+            .count(),
+        1
+    );
+
+    let prefix_16 = &root_full[..16];
+    let by_long_prefix = git.search_commits(prefix_16, 200).unwrap();
+    assert_eq!(by_long_prefix[0].hash, root_short);
+}

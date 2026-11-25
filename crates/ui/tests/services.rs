@@ -579,3 +579,86 @@ fn list_commits_and_toggle_stage_serialize_cleanly_on_vcs_service() {
     assert_eq!(unstaged_files.len(), 1);
     assert_eq!(unstaged_files[0].revs().after, Rev::Worktree);
 }
+
+#[test]
+fn real_vcs_service_preloads_refs_and_coalesces_debounced_search_queries() {
+    let dir = std::env::temp_dir().join(format!(
+        "codediff-vcs-search-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).expect("create tempdir");
+    struct TempRepo(PathBuf);
+    impl Drop for TempRepo {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let repo = TempRepo(dir);
+    let root = repo.0.as_path();
+
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .env("GIT_AUTHOR_NAME", "Search Author")
+            .env("GIT_AUTHOR_EMAIL", "search@example.com")
+            .env("GIT_COMMITTER_NAME", "Search Author")
+            .env("GIT_COMMITTER_EMAIL", "search@example.com")
+            .status()
+            .expect("running git");
+        assert!(status.success(), "git {args:?} failed");
+    };
+
+    git(&["init", "-b", "main", "--quiet"]);
+    fs::write(root.join("a.txt"), "one\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "initial tagged commit", "--quiet"]);
+    git(&["tag", "v0.1.0"]);
+
+    git(&["checkout", "-qb", "side/branch"]);
+    fs::write(root.join("b.txt"), "side\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "unique-side-needle", "--quiet"]);
+
+    git(&["checkout", "-q", "main"]);
+    fs::write(root.join("a.txt"), "two\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "main head commit", "--quiet"]);
+
+    let (tx, rx) = mpsc::channel();
+    let vcs = VcsService::start(move || {
+        let _ = tx.send(());
+    });
+    vcs.warm_commits(root);
+    wait_until_idle(|| vcs.is_busy(), &rx);
+
+    // Warm cache serves `list_refs` synchronously (`is_ready()` immediately true!).
+    let refs_res = vcs.list_refs(root);
+    assert!(refs_res.is_ready(), "expected warm refs cache hit");
+    let refs = refs_res.take().unwrap().unwrap();
+    assert_eq!(refs.len(), 3);
+
+    // Rapidly fire superseded search queries; earlier ones cancel during debounce and only the
+    // final query executes `git log --all`.
+    let q1 = vcs.search_commits(root, "u".to_owned(), 200);
+    let q2 = vcs.search_commits(root, "un".to_owned(), 200);
+    let q3 = vcs.search_commits(root, "unique-side".to_owned(), 200);
+    wait_until_idle(|| vcs.is_busy(), &rx);
+
+    assert!(
+        !q1.is_ready(),
+        "superseded query 1 should be skipped before git log"
+    );
+    assert!(
+        !q2.is_ready(),
+        "superseded query 2 should be skipped before git log"
+    );
+    let matched = q3.take().expect("final query completed").unwrap();
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0].subject, "unique-side-needle");
+    assert_eq!(matched[0].branches, vec!["side/branch"]);
+}

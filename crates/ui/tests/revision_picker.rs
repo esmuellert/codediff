@@ -602,7 +602,7 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
     // Case 2: while `VcsService` is still in flight on frame 0, `RevisionPicker` renders only the quiet
     // header shell (no `"No commits"` flash), then mounts `PickerList` scrolled to commit #25 once ready.
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let release_rx = std::sync::Mutex::new(release_rx);
+    let release_rx = std::sync::Mutex::new(Some(release_rx));
     let (redraw_tx, redraws) = std::sync::mpsc::channel();
     let vcs = Rc::new(VcsService::fake(
         move || {
@@ -610,7 +610,9 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
         },
         |_, _| Ok(Vec::new()),
         move |_, _, limit| {
-            let _ = release_rx.lock().unwrap().recv();
+            if let Some(rx) = release_rx.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
             Ok(commits.iter().take(limit).cloned().collect())
         },
     ));
@@ -1391,7 +1393,9 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
         },
         |_, _| Ok(Vec::new()),
         move |_, scope, limit| {
-            calls_for_vcs.lock().unwrap().push(scope);
+            if limit != usize::MAX {
+                calls_for_vcs.lock().unwrap().push(scope);
+            }
             let source = match scope {
                 ui::CommitScope::Smart => &smart_commits,
                 ui::CommitScope::All => &all_commits,
@@ -1476,4 +1480,251 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
     assert!(h.screen_line(2).contains("stale release branch"));
     h.press(key!(esc)).force_draw();
     assert!(h.screen_line(0).contains("[r] all refs"));
+}
+
+#[test]
+fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_esc_restores_browse_offset()
+ {
+    // Build 700 trunk commits (exceeding Smart's 500-commit first page) plus an unmerged branch
+    // and an ancient tag at commit #680 outside Smart's loaded page.
+    let smart_history: Vec<Commit> = (0..700)
+        .map(|index| {
+            let hash = format!("a{index:06x}");
+            let parent = format!("a{:06x}", index + 1);
+            let parents: Vec<&str> = if index + 1 < 700 {
+                vec![parent.as_str()]
+            } else {
+                Vec::new()
+            };
+            let mut c = commit(&hash, &parents, &format!("trunk-{index:04}"));
+            if index == 0 {
+                c.current = true;
+                c.branches = vec!["main".to_owned()];
+            }
+            if index == 680 {
+                c.tags = vec!["v0.1.0-ancient".to_owned()];
+                c.subject = "ancient tagged milestone".to_owned();
+            }
+            if index == 695 {
+                c.author = "Ada Lovelace".to_owned();
+                c.subject = "deep analytical engine commit".to_owned();
+            }
+            c
+        })
+        .collect();
+
+    let mut unmerged = commit("b999999", &["a000010"], "unmerged side experiment");
+    unmerged.remotes = vec!["origin/feat/unmerged- experiment".replace(' ', "")];
+
+    let mut full_repo_history = vec![unmerged];
+    full_repo_history.append(&mut smart_history.clone());
+
+    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let vcs = Rc::new(VcsService::fake(
+        move || {
+            let _ = redraw_tx.send(());
+        },
+        |_, _| Ok(fake_worktree_files(2)),
+        move |_, scope, limit| {
+            let source = match scope {
+                ui::CommitScope::Smart => &smart_history,
+                ui::CommitScope::All => &full_repo_history,
+            };
+            Ok(source.iter().take(limit).cloned().collect())
+        },
+    ));
+    let repo_path: Rc<Path> = Rc::from(Path::new("/repo"));
+    vcs.warm_commits(&repo_path);
+
+    let watcher = Rc::new(ui::services::WatcherService::fake());
+    let range_log = Rc::new(RefCell::new(RevisionRange::Worktree));
+    let mut h = Harness::new::<PickerHost>(
+        PickerHostProps {
+            vcs: Rc::clone(&vcs),
+            watcher,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Right),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: Some(Rc::clone(&range_log)),
+            picking_log: None,
+        },
+        110,
+        10,
+    );
+    support::fake_services::wait_vcs(&vcs, &redraws, &mut h);
+
+    // Scroll down in Smart browse mode to commit #18 (`trunk-0018`) before opening search.
+    for _ in 0..19 {
+        h.press(key!(j)).force_draw();
+    }
+    h.force_draw();
+    let pre_search_row =
+        selected_row_containing(&mut h, "trunk-0018").expect("trunk-0018 selected");
+    let pre_search_screen = h.screen();
+
+    // 1. Preloaded `list_refs` matches `v0.1.0-ancient` (at index 680 > 500) in 0ms on the very
+    //    first frame after typing — without waiting for any background worker!
+    h.press(key!('/')).force_draw();
+    press_text(&mut h, "v0.1.0-ancient");
+    assert!(
+        h.screen_line(2).contains("tag: v0.1.0-ancient"),
+        "expected 0ms synchronous ref match from preloaded list_refs:\n{}",
+        h.screen().join("\n")
+    );
+    // Also matches unmerged remote branch outside Smart scope in 0ms!
+    for _ in 0.."v0.1.0-ancient".len() {
+        h.press(key!(backspace)).force_draw();
+    }
+    press_text(&mut h, "unmerged-experiment");
+    assert!(
+        h.screen_line(2).contains("origin/feat/unmerged-experiment"),
+        "expected unmerged remote ref outside Smart scope in 0ms:\n{}",
+        h.screen().join("\n")
+    );
+
+    // 2. Searching by author (`lovelace`) finds commit #695 via full-repo `search_commits`, and
+    //    pressing Enter on that search-only commit applies its revision cleanly!
+    for _ in 0.."unmerged-experiment".len() {
+        h.press(key!(backspace)).force_draw();
+    }
+    press_text(&mut h, "lovelace");
+    support::fake_services::wait_vcs(&vcs, &redraws, &mut h);
+    assert!(
+        h.screen_line(2).contains("deep analytical engine commit"),
+        "expected full-repo author search result beyond page 1:\n{}",
+        h.screen().join("\n")
+    );
+    h.press(key!(enter)).force_draw();
+    assert_eq!(
+        *range_log.borrow(),
+        RevisionRange::Between("a000000".to_owned(), format!("a{:06x}", 695))
+    );
+
+    // 3. Pressing `Esc` restores the exact prior Smart browse scroll offset and selected commit!
+    let cursor_bg = Theme::DARK.normal.patch(Theme::DARK.cursor_line).bg;
+    h.press(key!(esc)).force_draw().force_draw();
+    assert_eq!(h.screen(), pre_search_screen);
+    assert_eq!(h.style_at(0, pre_search_row).bg, cursor_bg);
+}
+
+#[test]
+fn slash_search_with_real_vcs_preserves_commit_body_and_author_email_hits_without_flashing_stale_rows()
+ {
+    use std::process::Command;
+
+    let repo_dir = tempfile::tempdir().expect("temp git repo");
+    let git = |args: &[&str], name: &str, email: &str| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(repo_dir.path())
+            .env("GIT_AUTHOR_NAME", name)
+            .env("GIT_AUTHOR_EMAIL", email)
+            .env("GIT_AUTHOR_DATE", "2026-06-01T00:00:00Z")
+            .env("GIT_COMMITTER_NAME", name)
+            .env("GIT_COMMITTER_EMAIL", email)
+            .env("GIT_COMMITTER_DATE", "2026-06-01T00:00:00Z")
+            .output()
+            .expect("running git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    git(&["init", "-q", "-b", "main"], "Bot", "bot@example.com");
+    git(
+        &["config", "core.autocrlf", "false"],
+        "Bot",
+        "bot@example.com",
+    );
+
+    std::fs::write(repo_dir.path().join("a.txt"), "one\n").unwrap();
+    git(&["add", "-A"], "Plain Name", "security-team@corp.internal");
+    git(
+        &[
+            "commit",
+            "-qm",
+            "chore: routine cleanup\n\nFixes incident ticket INC-94821 in production.",
+        ],
+        "Plain Name",
+        "security-team@corp.internal",
+    );
+
+    std::fs::write(repo_dir.path().join("a.txt"), "two\n").unwrap();
+    git(&["add", "-A"], "Bot", "bot@example.com");
+    git(
+        &["commit", "-qm", "feat: latest head"],
+        "Bot",
+        "bot@example.com",
+    );
+
+    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let vcs = Rc::new(VcsService::start(move || {
+        let _ = redraw_tx.send(());
+    }));
+    #[component]
+    fn RealRepoPickerHost(scope: &mut Scope, repo: Rc<Path>, vcs: Rc<VcsService>) -> Node {
+        let _ = scope;
+        rsx! {
+            Ui {
+                value: Context {
+                    theme: Rc::new(Theme::DARK),
+                    repo: Rc::clone(repo),
+                    picking: Some(RevisionSide::Left),
+                    vcs: Some(Rc::clone(vcs)),
+                    ..Context::default()
+                },
+                RevisionPicker {}
+            }
+        }
+    }
+
+    let repo_rc: Rc<Path> = Rc::from(repo_dir.path());
+
+    let mut h = Harness::new::<RealRepoPickerHost>(
+        RealRepoPickerHostProps {
+            repo: repo_rc,
+            vcs: Rc::clone(&vcs),
+        },
+        100,
+        8,
+    );
+    support::fake_services::wait_vcs(&vcs, &redraws, &mut h);
+    assert!(h.screen().join("\n").contains("feat: latest head"));
+
+    // 1. Search by commit BODY token (`INC-94821`) that is NOT in subject, author name, date, or refs!
+    h.press(key!('/')).force_draw();
+    press_text(&mut h, "INC-94821");
+    support::fake_services::wait_vcs(&vcs, &redraws, &mut h);
+    assert!(
+        h.screen_line(2).contains("chore: routine cleanup"),
+        "commit body match from git log --grep must survive into RevisionPicker:\n{}",
+        h.screen().join("\n")
+    );
+
+    // Immediately typing a non-matching suffix (`Z`) enters the 80ms debounce window while
+    // `searched_commits` still holds the prior `INC-94821` result — stale body-only row must NOT
+    // flash while debouncing!
+    press_text(&mut h, "Z");
+    assert!(
+        !h.screen().join("\n").contains("chore: routine cleanup"),
+        "stale body-only result must be filtered out during debounce window:\n{}",
+        h.screen().join("\n")
+    );
+    support::fake_services::wait_vcs(&vcs, &redraws, &mut h);
+    assert_eq!(h.screen_line(2), " No revisions match.");
+
+    // 2. Search by author `<email>` (`security-team@corp.internal`) that is NOT in `commit.author` (`Plain Name`)!
+    for _ in 0.."INC-94821Z".len() {
+        h.press(key!(backspace)).force_draw();
+    }
+    press_text(&mut h, "security-team@corp");
+    support::fake_services::wait_vcs(&vcs, &redraws, &mut h);
+    assert!(
+        h.screen_line(2).contains("chore: routine cleanup"),
+        "author email match from git log --author must survive into RevisionPicker:\n{}",
+        h.screen().join("\n")
+    );
 }
