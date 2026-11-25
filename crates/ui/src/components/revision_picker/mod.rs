@@ -22,8 +22,10 @@ use loom::{
 };
 
 use self::build::{DisplayRow, PickerPool, RevisionList, build_list};
-use self::commit_graph::build::{SymbolSet, graph};
-use self::commit_graph::entry::{Entry, EntryProps};
+use self::commit_graph::{
+    BoundaryEntry, BoundaryEntryProps, Entry, EntryProps, LONG_EDGE_THRESHOLD, SymbolSet,
+    graph_with_threshold,
+};
 use self::commits::{BATCH_SIZE, PREFETCH_MARGIN, use_commits};
 use self::header::header;
 use self::search::{use_refs, use_search_commits};
@@ -251,8 +253,14 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
         worktree_summary: worktree_summary.clone(),
     });
 
+    let (node_ref, size) = use_measure(scope);
+    let long_edge_threshold = usize::from(size.height).max(LONG_EDGE_THRESHOLD);
     let commits_for_graph = Rc::clone(commits);
-    let built = use_memo(scope, Rc::clone(commits), move || graph(&commits_for_graph));
+    let built = use_memo(
+        scope,
+        (Rc::clone(commits), long_edge_threshold),
+        move || graph_with_threshold(&commits_for_graph, long_edge_threshold),
+    );
 
     let pool_for_list = Rc::clone(&pool);
     let query_for_list = picker.query.clone();
@@ -279,8 +287,8 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
         _ => None,
     };
 
-    let row_count = list.rows.len() as u32;
-    let (node_ref, size) = use_measure(scope);
+    let has_boundary = !filtering && built.has_boundary_row();
+    let row_count = (list.rows.len() + usize::from(has_boundary)) as u32;
     use_layout_effect(scope, (), move || {
         if let Some(handle) = *node_ref.current() {
             handle.focus();
@@ -409,6 +417,18 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
             }
         })
         .collect();
+    let mut entries = entries;
+    if has_boundary
+        && (list.rows.len() as u32) >= visible_start
+        && (list.rows.len() as u32) < visible_start.saturating_add(visible_count)
+    {
+        entries.push(rsx! {
+            BoundaryEntry {
+                key: list.rows.len(),
+                cells: built.boundary_cells(symbol_set),
+            }
+        });
+    }
 
     let keybindings = Rc::clone(&ctx.keybindings);
     let exit = use_exit(scope);

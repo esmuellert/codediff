@@ -8,7 +8,7 @@ use loom::{
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
-use super::build::{GraphCell, HIGHLIGHT_COLOUR};
+use super::symbols::{GraphCell, HIGHLIGHT_COLOUR};
 use crate::Commit;
 use crate::components::context::Ui;
 use crate::theme::Theme;
@@ -19,18 +19,16 @@ fn cell_width(text: &str) -> u16 {
 
 fn truncate(text: &str, cells: u16) -> String {
     let line = line_index::LineIndex::new(text, 1);
-    let full = line.width().0 as u16;
-    if full <= cells {
+    if (line.width().0 as u16) <= cells {
         return text.to_owned();
     }
     if cells == 0 {
         return String::new();
     }
-    let keep = cells.saturating_sub(1);
-    let end = line.cell_to_byte(line_index::CellCol(u32::from(keep)));
-    let mut out = text[..end.0 as usize].to_owned();
-    out.push('…');
-    out
+    let end = line
+        .cell_to_byte(line_index::CellCol(u32::from(cells - 1)))
+        .0 as usize;
+    format!("{}…", &text[..end])
 }
 
 fn fill_entry_background(paint: &mut Paint<'_>, area: Rect, style: Style) {
@@ -41,8 +39,9 @@ fn fill_entry_background(paint: &mut Paint<'_>, area: Rect, style: Style) {
 
 fn pipe_style(theme: &Theme, base: Style, index: u8) -> Style {
     if index == HIGHLIGHT_COLOUR {
-        let fg = theme.line_number_current.fg.unwrap_or(theme.tree.name);
-        return base.fg(fg).add_modifier(Modifier::BOLD);
+        return base
+            .fg(theme.line_number_current.fg.unwrap_or(theme.tree.name))
+            .add_modifier(Modifier::BOLD);
     }
     let palette = [
         theme.border_focused.fg.unwrap_or(theme.tree.marker),
@@ -52,11 +51,10 @@ fn pipe_style(theme: &Theme, base: Style, index: u8) -> Style {
         theme.code.property,
         theme.change.untracked,
     ];
-    let colour = palette
+    base.fg(palette
         .get(usize::from(index))
         .copied()
-        .unwrap_or(theme.tree.marker);
-    base.fg(colour)
+        .unwrap_or(theme.tree.marker))
 }
 
 fn short_author(author: &str) -> &str {
@@ -70,10 +68,8 @@ fn short_author(author: &str) -> &str {
 }
 
 fn short_date(date: &str) -> &str {
-    if date.len() == 10
-        && date.as_bytes().get(4) == Some(&b'-')
-        && date.as_bytes().get(7) == Some(&b'-')
-    {
+    let bytes = date.as_bytes();
+    if bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' {
         &date[5..]
     } else {
         date
@@ -83,85 +79,52 @@ fn short_date(date: &str) -> &str {
 fn ref_labels(commit: &Commit, theme: &Theme) -> Vec<(String, Color)> {
     let mut labels = Vec::new();
     let mut branches = commit.branches.iter();
-
     if commit.current {
-        if let Some(first_branch) = branches.next() {
-            labels.push((format!("HEAD -> {first_branch}"), theme.tree.heading));
-        } else {
-            labels.push(("HEAD".to_owned(), theme.tree.heading));
-        }
+        let head = branches
+            .next()
+            .map_or_else(|| "HEAD".to_owned(), |branch| format!("HEAD -> {branch}"));
+        labels.push((head, theme.tree.heading));
     }
-
-    for branch in branches {
-        labels.push((branch.clone(), theme.tree.directory));
-    }
-    for remote in &commit.remotes {
-        labels.push((remote.clone(), theme.tree.directory));
-    }
-    for tag in &commit.tags {
-        labels.push((format!("tag: {tag}"), theme.code.constant));
-    }
-
+    labels.extend(
+        branches
+            .chain(&commit.remotes)
+            .map(|name| (name.clone(), theme.tree.directory)),
+    );
+    labels.extend(
+        commit
+            .tags
+            .iter()
+            .map(|tag| (format!("tag: {tag}"), theme.code.constant)),
+    );
     labels
 }
 
-#[derive(Clone, Copy)]
-struct FieldSpan {
-    x: u16,
-    width: u16,
-}
-
-struct EntryColumns {
-    text_x: u16,
-    text_width: u16,
-    author: FieldSpan,
-    date: FieldSpan,
-    hash: FieldSpan,
-}
-
-fn entry_columns(area: Rect, graph_end: u16, has_graph: bool) -> EntryColumns {
+fn entry_columns(area: Rect, graph_end: u16, has_graph: bool) -> (u16, u16, [(u16, u16); 3]) {
     let right_edge = area.right();
-    let text_x = if has_graph {
-        graph_end.saturating_add(1)
-    } else {
-        graph_end
-    }
-    .min(right_edge);
+    let text_x = graph_end
+        .saturating_add(u16::from(has_graph))
+        .min(right_edge);
     let available = right_edge.saturating_sub(text_x);
-
-    let hash_width = if available >= 25 { 7 } else { 0 };
-    let date_width = if available >= 50 { 5 } else { 0 };
-    let author_width = if available >= 58 {
+    let mut right = right_edge;
+    let mut take = |width: u16| -> (u16, u16) {
+        if width == 0 || right.saturating_sub(text_x) < width {
+            return (right, 0);
+        }
+        right -= width;
+        let span = (right, width);
+        right = right.saturating_sub(1);
+        span
+    };
+    let hash = take(if available >= 25 { 7 } else { 0 });
+    let date = take(if available >= 50 { 5 } else { 0 });
+    let author = take(if available >= 58 {
         16
     } else if available >= 35 {
         10
     } else {
         0
-    };
-
-    let mut right = right_edge;
-    let mut take = |width: u16| -> FieldSpan {
-        if width == 0 || right.saturating_sub(text_x) < width {
-            return FieldSpan { x: right, width: 0 };
-        }
-        right = right.saturating_sub(width);
-        let span = FieldSpan { x: right, width };
-        right = right.saturating_sub(1);
-        span
-    };
-
-    let hash = take(hash_width);
-    let date = take(date_width);
-    let author = take(author_width);
-    let text_width = right.saturating_sub(text_x);
-
-    EntryColumns {
-        text_x,
-        text_width,
-        author,
-        date,
-        hash,
-    }
+    });
+    (text_x, right.saturating_sub(text_x), [author, date, hash])
 }
 
 fn paint_git_graph(
@@ -193,7 +156,7 @@ fn paint_git_graph(
         }
         if x.saturating_add(1) < right && cell.second != " " {
             paint.set(
-                x.saturating_add(1),
+                x + 1,
                 area.y,
                 cell.second,
                 pipe_style(theme, base, cell.second_colour),
@@ -217,30 +180,30 @@ fn paint_refs_and_subject(
     if budget == 0 {
         return;
     }
-
     let labels = ref_labels(commit, theme);
     if labels.is_empty() {
-        let cut = truncate(&commit.subject, budget);
-        paint.write(x, y, &cut, base.fg(theme.tree.name));
+        paint.write(
+            x,
+            y,
+            &truncate(&commit.subject, budget),
+            base.fg(theme.tree.name),
+        );
         return;
     }
 
-    let total_refs_width: u16 = labels
+    let total_refs: u16 = labels
         .iter()
         .enumerate()
-        .map(|(index, (label, _))| {
-            let sep = if index == 0 { 0 } else { 3 };
-            sep + cell_width(label)
-        })
+        .map(|(index, (label, _))| (if index == 0 { 0 } else { 3 }) + cell_width(label))
         .sum();
     let refs_budget = if commit.subject.is_empty() || budget < 20 {
         budget
-    } else if total_refs_width.saturating_add(10) <= budget {
-        total_refs_width
+    } else if total_refs + 10 <= budget {
+        total_refs
     } else {
         ((u32::from(budget) * 7) / 10)
             .max(12)
-            .min(u32::from(budget.saturating_sub(10))) as u16
+            .min(u32::from(budget - 10)) as u16
     };
 
     let mut at = x;
@@ -251,24 +214,23 @@ fn paint_refs_and_subject(
             break;
         }
         if index > 0 {
-            let sep = " · ";
-            let sep_w = cell_width(sep);
-            if remaining <= sep_w {
-                let cut = truncate(sep, remaining);
-                let written = paint.write(at, y, &cut, base.fg(theme.tree.count));
-                at = at.saturating_add(written);
-                used = used.saturating_add(written);
+            if remaining <= 3 {
+                used += paint.write(
+                    at,
+                    y,
+                    &truncate(" · ", remaining),
+                    base.fg(theme.tree.count),
+                );
                 break;
             }
-            let written = paint.write(at, y, sep, base.fg(theme.tree.count));
-            at = at.saturating_add(written);
-            used = used.saturating_add(written);
+            let written = paint.write(at, y, " · ", base.fg(theme.tree.count));
+            at += written;
+            used += written;
         }
         let remaining = refs_budget.saturating_sub(used);
-        let cut = truncate(label, remaining);
-        let written = paint.write(at, y, &cut, base.fg(*colour));
-        at = at.saturating_add(written);
-        used = used.saturating_add(written);
+        let written = paint.write(at, y, &truncate(label, remaining), base.fg(*colour));
+        at += written;
+        used += written;
         if cell_width(label) > remaining {
             break;
         }
@@ -276,9 +238,79 @@ fn paint_refs_and_subject(
 
     let after_refs = budget.saturating_sub(used);
     if after_refs > 2 && !commit.subject.is_empty() {
-        at = at.saturating_add(paint.write(at, y, "  ", base));
-        let cut = truncate(&commit.subject, after_refs.saturating_sub(2));
-        paint.write(at, y, &cut, base.fg(theme.tree.name));
+        at += paint.write(at, y, "  ", base);
+        paint.write(
+            at,
+            y,
+            &truncate(&commit.subject, after_refs - 2),
+            base.fg(theme.tree.name),
+        );
+    }
+}
+
+#[component]
+pub fn BoundaryEntry(scope: &mut Scope, cells: Rc<[GraphCell]>) -> LoomNode {
+    let theme = use_context::<Ui>(scope).theme;
+    let cells = Rc::clone(cells);
+    let base = theme.normal;
+    rsx! {
+        Canvas {
+            layout: Layout {
+                basis: Basis::Length(1),
+                shrink: 0,
+                fill: Some(base),
+                ..Default::default()
+            },
+            paint: Rc::new(move |paint: &mut Paint<'_>| {
+                let area = paint.area();
+                if area.width > 0 && area.height > 0 {
+                    fill_entry_background(paint, area, base);
+                    if area.width > 1 {
+                        paint_git_graph(paint, area, &cells, &theme, base);
+                    }
+                }
+            }),
+            ..
+        }
+    }
+}
+
+fn paint_entry_row(
+    paint: &mut Paint<'_>,
+    commit: &Commit,
+    cells: &[GraphCell],
+    theme: &Theme,
+    base: Style,
+) {
+    let area = paint.area();
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    fill_entry_background(paint, area, base);
+    if area.width <= 1 {
+        return;
+    }
+
+    let graph_end = paint_git_graph(paint, area, cells, theme, base);
+    let (text_x, text_width, fields) = entry_columns(area, graph_end, !cells.is_empty());
+    paint_refs_and_subject(paint, area.y, text_x, text_width, commit, theme, base);
+
+    let texts = [
+        short_author(&commit.author),
+        short_date(&commit.date),
+        commit.hash.as_str(),
+    ];
+    let colours = [theme.tree.name, theme.tree.heading, theme.tree.previous];
+    for index in 0..3 {
+        let (field_x, field_width) = fields[index];
+        if field_width > 0 {
+            paint.write(
+                field_x,
+                area.y,
+                &truncate(texts[index], field_width),
+                base.fg(colours[index]),
+            );
+        }
     }
 }
 
@@ -290,15 +322,13 @@ pub fn Entry(
     selected: bool,
 ) -> LoomNode {
     let theme = use_context::<Ui>(scope).theme;
-    let selected = *selected;
-    let base = if selected {
+    let base = if *selected {
         theme.normal.patch(theme.cursor_line)
     } else {
         theme.normal
     };
     let commit = commit.clone();
     let cells = Rc::clone(cells);
-
     rsx! {
         Canvas {
             layout: Layout {
@@ -308,55 +338,7 @@ pub fn Entry(
                 ..Default::default()
             },
             paint: Rc::new(move |paint: &mut Paint<'_>| {
-                let area = paint.area();
-                if area.width == 0 || area.height == 0 {
-                    return;
-                }
-                fill_entry_background(paint, area, base);
-                if area.width <= 1 {
-                    return;
-                }
-
-                let graph_end = paint_git_graph(paint, area, &cells, &theme, base);
-                let columns = entry_columns(area, graph_end, !cells.is_empty());
-
-                paint_refs_and_subject(
-                    paint,
-                    area.y,
-                    columns.text_x,
-                    columns.text_width,
-                    &commit,
-                    &theme,
-                    base,
-                );
-
-                if columns.author.width > 0 {
-                    let cut = truncate(short_author(&commit.author), columns.author.width);
-                    paint.write(
-                        columns.author.x,
-                        area.y,
-                        &cut,
-                        base.fg(theme.tree.name),
-                    );
-                }
-                if columns.date.width > 0 {
-                    let cut = truncate(short_date(&commit.date), columns.date.width);
-                    paint.write(
-                        columns.date.x,
-                        area.y,
-                        &cut,
-                        base.fg(theme.tree.heading),
-                    );
-                }
-                if columns.hash.width > 0 {
-                    let cut = truncate(commit.hash.as_str(), columns.hash.width);
-                    paint.write(
-                        columns.hash.x,
-                        area.y,
-                        &cut,
-                        base.fg(theme.tree.previous),
-                    );
-                }
+                paint_entry_row(paint, &commit, &cells, &theme, base);
             }),
             ..
         }
