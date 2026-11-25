@@ -1728,3 +1728,124 @@ fn slash_search_with_real_vcs_preserves_commit_body_and_author_email_hits_withou
         h.screen().join("\n")
     );
 }
+
+#[test]
+fn pagination_boundary_row_renders_trailing_fade_stub_without_becoming_selectable() {
+    let commits = vec![
+        {
+            let mut c = commit("aaaaaaa", &["bbbbbbb", "ccccccc"], "top merge");
+            c.current = true;
+            c.branches = vec!["main".to_owned()];
+            c
+        },
+        commit("ccccccc", &["unloaded_side"], "side tip"),
+        commit("bbbbbbb", &["unloaded_trunk"], "trunk step"),
+    ];
+    let range_log = Rc::new(RefCell::new(RevisionRange::Worktree));
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(commits),
+            worktree_files: None,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Left),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: Some(Rc::clone(&range_log)),
+            picking_log: None,
+        },
+        90,
+        8,
+    );
+
+    // Row 0 = header; rows 1..=3 = 3 commits; row 4 = non-selectable trailing fade row (\u{f5d4}).
+    let boundary_line = h.screen_line(4);
+    assert!(
+        boundary_line.starts_with(" \u{f5d4} \u{f5d4}"),
+        "expected trailing boundary fade stubs on row 4, got: {boundary_line:?}"
+    );
+
+    // `$` jumps to the last real commit (row 3), never to the boundary row (row 4).
+    let cursor_bg = Theme::DARK.normal.patch(Theme::DARK.cursor_line).bg;
+    h.press(key!('$')).force_draw();
+    assert_eq!(h.style_at(0, 3).bg, cursor_bg);
+    assert_ne!(h.style_at(0, 4).bg, cursor_bg);
+
+    // Pressing `j` at the bottom and clicking the boundary row (y = 4) both keep row 3 selected!
+    h.press(key!(j)).force_draw();
+    assert_eq!(h.style_at(0, 3).bg, cursor_bg);
+    h.click(2, 4).force_draw();
+    assert_eq!(h.style_at(0, 3).bg, cursor_bg);
+}
+
+#[test]
+fn terminal_resize_dynamically_adapts_long_edge_fade_threshold_to_viewport_height() {
+    // Build a side branch `side_tip` (commit index 1) whose parent `ancient` sits at commit
+    // index 41 (delta = 40 rows: > 30 default threshold, <= 50 tall viewport height).
+    let mut commits = Vec::new();
+    let mut c0 = commit("c000000", &["c000001", "side_tp"], "merge side_tp");
+    c0.current = true;
+    c0.branches = vec!["main".to_owned()];
+    commits.push(c0);
+    commits.push(commit("side_tp", &["ancient"], "side branch tip"));
+
+    for i in 1..40 {
+        let cur = format!("c{i:06}");
+        let next = if i + 1 < 40 {
+            format!("c{:06}", i + 1)
+        } else {
+            "ancient".to_owned()
+        };
+        commits.push(commit(&cur, &[&next], &format!("trunk-{i:02}")));
+    }
+    commits.push(commit("ancient", &[], "fork base"));
+
+    // Start at height = 16 -> `long_edge_threshold = max(16, 30) = 30`.
+    // Since `delta = 40 > 30`, `side_tp` (screen row 2) elides on screen row 3 (`c000001`) via `\u{f5d4}`!
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(commits),
+            worktree_files: None,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Left),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        90,
+        16,
+    );
+    h.force_draw();
+    let short_row3 = h.screen_line(3);
+    assert!(
+        short_row3.contains('\u{f5d4}'),
+        "expected fade-down U+F5D4 when span (40) > viewport threshold (30): {short_row3:?}"
+    );
+    assert!(
+        !h.screen_line(4).contains(" \u{f5d1} \u{f5d1}"),
+        "intermediate row 4 should have freed the elided side lane: {:?}",
+        h.screen_line(4)
+    );
+
+    // Resize taller to height = 50 -> `use_measure` updates `size.height = 50`, raising
+    // `long_edge_threshold = 50 >= 40` so the entire 40-row edge fits on screen as a solid pipe!
+    h.resize(90, 50).force_draw().force_draw();
+    let tall_row3 = h.screen_line(3);
+    assert!(
+        !tall_row3.contains('\u{f5d4}'),
+        "expected solid pipe (no U+F5D4) after resizing taller to 50 rows: {tall_row3:?}"
+    );
+    assert!(
+        tall_row3.starts_with(" \u{f5fa} \u{f5d1}"),
+        "expected continuous trunk + solid side pipe on row 3: {tall_row3:?}"
+    );
+
+    // Resize back down to height = 20 -> `long_edge_threshold` drops back to `30 < 40`,
+    // immediately restoring the `\u{f5d4}` fade-out stub!
+    h.resize(90, 20).force_draw().force_draw();
+    assert!(
+        h.screen_line(3).contains('\u{f5d4}'),
+        "expected U+F5D4 fade-down restored on shrink to 20 rows: {:?}",
+        h.screen_line(3)
+    );
+}
