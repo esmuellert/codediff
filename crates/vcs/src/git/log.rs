@@ -34,9 +34,10 @@ pub struct Entry {
     pub subject: String,
     pub author: String,
     pub date: String,
+    pub timestamp: i64,
 }
 
-const FORMAT: &str = "--format=%h%x00%p%x00%D%x00%s%x00%an%x00%cs%x00";
+const FORMAT: &str = "--format=%h%x00%p%x00%D%x00%s%x00%an%x00%cs%x00%ct%x00";
 
 /// Which root references `git log` starts walking from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +124,64 @@ pub fn list(
     parse(&run::run(&repo.root, &args)?)
 }
 
+fn is_hex_prefix(query: &str) -> bool {
+    (4..=40).contains(&query.len()) && query.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Searches the entire repository across commit messages, authors, and commit hash prefixes.
+pub fn search(repo: &Repo, query: &str, limit: usize) -> Result<Vec<Entry>> {
+    let needle = query.trim();
+    if limit == 0 || needle.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let count = format!("-n{limit}");
+    let grep_arg = format!("--grep={needle}");
+    let author_arg = format!("--author={needle}");
+    let run_query = |filter: &str| {
+        parse(&run::run(
+            &repo.root,
+            &[
+                "log",
+                "--all",
+                "--decorate=full",
+                "--date-order",
+                "-i",
+                "-F",
+                filter,
+                &count,
+                FORMAT,
+            ],
+        )?)
+    };
+
+    let mut combined = run_query(&grep_arg)?;
+    for entry in run_query(&author_arg)? {
+        if !combined.iter().any(|seen| seen.hash == entry.hash) {
+            combined.push(entry);
+        }
+    }
+    combined.sort_by_key(|entry| std::cmp::Reverse(entry.timestamp));
+
+    let mut entries = Vec::with_capacity(combined.len().min(limit));
+    if is_hex_prefix(needle)
+        && let Ok(mut resolved) = resolve(repo, &[needle.to_owned()])
+        && let Some(exact) = resolved.pop()
+    {
+        entries.push(exact);
+    }
+    for entry in combined {
+        if entries.len() >= limit {
+            break;
+        }
+        if !entries.iter().any(|seen| seen.hash == entry.hash) {
+            entries.push(entry);
+        }
+    }
+    entries.truncate(limit);
+    Ok(entries)
+}
+
 /// Resolves `revs` to deduplicated commit records in caller order.
 pub fn resolve(repo: &Repo, revs: &[String]) -> Result<Vec<Entry>> {
     let mut oids: Vec<String> = Vec::new();
@@ -175,6 +234,9 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
         let subject = next_field(&mut fields, "commit subject")?.to_owned();
         let author = next_field(&mut fields, "commit author")?.to_owned();
         let date = next_field(&mut fields, "commit date")?.to_owned();
+        let timestamp = next_field(&mut fields, "commit timestamp")?
+            .parse::<i64>()
+            .unwrap_or(0);
 
         entries.push(Entry {
             hash: hash.to_owned(),
@@ -183,6 +245,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
             subject,
             author,
             date,
+            timestamp,
         });
     }
     Ok(entries)
@@ -217,6 +280,7 @@ mod tests {
             "fix: pipe | comma , quote \" and 'apostrophe'",
             "Author, Jr. <x>",
             "2026-09-09",
+            "1789000000",
         ]);
         bytes.extend_from_slice(&record(&[
             "09d43b9",
@@ -225,6 +289,7 @@ mod tests {
             "initial",
             "Bot",
             "2026-09-01",
+            "1788000000",
         ]));
 
         let entries = parse(&bytes).expect("parses");
