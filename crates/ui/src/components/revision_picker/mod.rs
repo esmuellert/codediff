@@ -29,7 +29,7 @@ use self::commit_graph::{
 use self::commits::{BATCH_SIZE, PREFETCH_MARGIN, use_commits};
 use self::header::header;
 use self::search::{use_refs, use_search_commits};
-use self::worktree::{WorktreeRow, WorktreeRowProps, worktree_indent};
+use self::worktree::{WorktreeRow, WorktreeRowProps};
 use self::worktree_summary::use_worktree_summary;
 use super::context::Ui;
 use super::revisions::{RevisionSide, apply_picked_revision, initial_for_side};
@@ -363,7 +363,6 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
         },
     );
 
-    let indent = worktree_indent(size.width, built.lane_count(), filtering);
     let summary_text = worktree_summary.clone().unwrap_or_else(|| Rc::from(""));
 
     let entries: Vec<LoomNode> = list
@@ -379,7 +378,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                     WorktreeRow {
                         key: line,
                         summary: Rc::clone(&summary_text),
-                        indent,
+                        filtering,
                         selected: *candidate_index == active_selected,
                     }
                 },
@@ -402,7 +401,9 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                     candidate_index,
                 } => {
                     let cells = match graph_index {
-                        Some(index) => built.cells(*index, commits, selected_hash, symbol_set),
+                        Some(index) => {
+                            built.row_cells(*index, commits, size.width, selected_hash, symbol_set)
+                        }
                         None => Rc::from([]),
                     };
                     rsx! {
