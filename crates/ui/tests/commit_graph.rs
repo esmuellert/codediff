@@ -199,11 +199,12 @@ fn branch_look_alike(ch: char, is_merge: bool) -> char {
         '\u{f5e3}' => '┴',
         '\u{f5e6}' | '\u{f5e8}' => '┼',
         '\u{f5ee}'..='\u{f60d}' => {
-            if is_merge {
-                '◎'
-            } else {
-                '○'
-            }
+            let is_odd = (ch as u32) % 2 == 1;
+            assert_eq!(
+                is_odd, is_merge,
+                "expected outline parity {is_merge} on glyph {ch:?}"
+            );
+            if is_merge { '◎' } else { '○' }
         }
         other => other,
     }
@@ -696,4 +697,47 @@ fn compact_baseline_box_and_branch_cases_and_lane_styles() {
         sel_styles,
         vec![HIGHLIGHT_COLOUR, HIGHLIGHT_COLOUR, HIGHLIGHT_COLOUR]
     );
+}
+
+#[test]
+fn row_cells_trims_trailing_blanks_caps_at_one_third_and_rescues_clipped_commit_dots() {
+    let mut top = commit("top", &["octo"]);
+    top.current = true;
+    top.branches = vec!["main".to_owned()];
+    let octo = commit("octo", &["base", "b1", "b2", "b3", "b4", "b5", "b6"]);
+    let b6_merge = commit("b6", &["base", "b5"]);
+    let b5_single = commit("b5", &["base"]);
+    let b4 = commit("b4", &["base"]);
+    let b3 = commit("b3", &["base"]);
+    let b2 = commit("b2", &["base"]);
+    let b1 = commit("b1", &["base"]);
+    let base = commit("base", &[]);
+    let commits = vec![top, octo, b6_merge, b5_single, b4, b3, b2, b1, base];
+    let built = graph(&commits);
+    verify_graph_topology(&built, &commits, None);
+
+    // Row 0 (`top`) is a 1-lane linear commit above an 8-lane octopus merge -> tight length is 1!
+    let tight0 = built.row_cells(0, &commits, 120, None, SymbolSet::BranchDrawing);
+    assert_eq!(tight0.len(), 1);
+    assert_eq!(tight0[0].first, "\u{f5f6}");
+
+    // Narrow 30-col pane (`30 / 3 = 10` cols -> `max_cells = 5`, `pipe_limit = 4`):
+    // - Row 1 (`octo`, commit at lane 0, pipes to lane 6): shows `\u{f5d2}` / `┈` fade in final cell
+    let r1_br = built.row_cells(1, &commits, 30, None, SymbolSet::BranchDrawing);
+    assert_eq!(r1_br.len(), 5);
+    assert_eq!(r1_br[0].first, "\u{f605}"); // outline merge ring (up + down + right)
+    assert_eq!((r1_br[4].first, r1_br[4].second), ("\u{f5d2}", " "));
+
+    // - Row 2 (`b6` merge at lane 6 >= 4): rescues outline merge ring `\u{f5d2}\u{f5f3}` / `┈◎`!
+    let r2_br = built.row_cells(2, &commits, 30, None, SymbolSet::BranchDrawing);
+    assert_eq!(r2_br.len(), 5);
+    assert_eq!((r2_br[4].first, r2_br[4].second), ("\u{f5d2}", "\u{f5f3}"));
+    let r2_bx = built.row_cells(2, &commits, 30, None, SymbolSet::BoxDrawing);
+    assert_eq!((r2_bx[4].first, r2_bx[4].second), ("┈", "◎"));
+
+    // - Row 3 (`b5` single commit at lane >= 4): rescues filled commit dot `\u{f5d2}\u{f5f2}` / `┈○`!
+    let r3_br = built.row_cells(3, &commits, 30, None, SymbolSet::BranchDrawing);
+    assert_eq!((r3_br[4].first, r3_br[4].second), ("\u{f5d2}", "\u{f5f2}"));
+    let r3_bx = built.row_cells(3, &commits, 30, None, SymbolSet::BoxDrawing);
+    assert_eq!((r3_bx[4].first, r3_bx[4].second), ("┈", "○"));
 }

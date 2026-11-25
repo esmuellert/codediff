@@ -83,10 +83,68 @@ impl Graph {
         );
         let mut out: Vec<GraphCell> = routed
             .iter()
-            .map(|cell| resolve_cell(cell, symbol_set, false))
+            .map(|cell| resolve_cell(cell, symbol_set))
             .collect();
         out.resize(out.len().max(self.lane_count), GraphCell::default());
         Rc::from(out)
+    }
+
+    pub fn row_cells(
+        &self,
+        index: usize,
+        commits: &[Commit],
+        pane_width: u16,
+        selected_hash: Option<&str>,
+        symbol_set: SymbolSet,
+    ) -> Rc<[GraphCell]> {
+        let mut tight = self
+            .cells(index, commits, selected_hash, symbol_set)
+            .to_vec();
+        while tight.len() > 1
+            && tight
+                .last()
+                .is_some_and(|cell| cell.first == " " && cell.second == " ")
+        {
+            tight.pop();
+        }
+
+        let cap_columns = usize::from(pane_width / 3).max(6);
+        let max_cells = (cap_columns / 2).max(3);
+        let commit_lane = self.commit_positions.get(index).copied().unwrap_or(0);
+        if tight.is_empty() || (tight.len() <= max_cells && commit_lane < max_cells) {
+            return Rc::from(tight);
+        }
+
+        let pipe_limit = max_cells - 1;
+        let fade_glyph = match symbol_set {
+            SymbolSet::BranchDrawing => "\u{f5d2}",
+            SymbolSet::BoxDrawing => "┈",
+        };
+        let is_merge = commits
+            .get(index)
+            .is_some_and(|commit| commit.parents.len() > 1);
+        let commit_colour = tight
+            .get(commit_lane)
+            .map_or(MARKER_COLOUR, |cell| cell.first_colour);
+
+        tight.truncate(pipe_limit.min(tight.len()));
+        let overflow_cell = if commit_lane >= pipe_limit {
+            let rescued_dot = match (symbol_set, is_merge) {
+                (SymbolSet::BranchDrawing, true) => "\u{f5f3}",
+                (SymbolSet::BranchDrawing, false) => "\u{f5f2}",
+                (SymbolSet::BoxDrawing, true) => "◎",
+                (SymbolSet::BoxDrawing, false) => "○",
+            };
+            GraphCell::new(fade_glyph, commit_colour, rescued_dot, commit_colour)
+        } else {
+            let fade_colour = tight
+                .last()
+                .filter(|cell| cell.second != " ")
+                .map_or(MARKER_COLOUR, |cell| cell.second_colour);
+            GraphCell::new(fade_glyph, fade_colour, " ", MARKER_COLOUR)
+        };
+        tight.push(overflow_cell);
+        Rc::from(tight)
     }
 
     pub fn boundary_cells(&self, symbol_set: SymbolSet) -> Rc<[GraphCell]> {
@@ -367,10 +425,10 @@ fn direction_towards(from_lane: usize, towards_lane: usize) -> Vertical {
     }
 }
 
-fn resolve_cell(cell: &RoutedCell, symbol_set: SymbolSet, outline_merges: bool) -> GraphCell {
+fn resolve_cell(cell: &RoutedCell, symbol_set: SymbolSet) -> GraphCell {
     let (first, second) = match symbol_set {
         SymbolSet::BoxDrawing => box_cell_glyphs(cell),
-        SymbolSet::BranchDrawing => branch_cell_glyphs(cell, outline_merges),
+        SymbolSet::BranchDrawing => branch_cell_glyphs(cell),
     };
     let second_colour = if second == " " {
         MARKER_COLOUR
@@ -399,7 +457,7 @@ fn box_cell_glyphs(cell: &RoutedCell) -> (&'static str, &'static str) {
     }
 }
 
-fn branch_cell_glyphs(cell: &RoutedCell, outline_merges: bool) -> (&'static str, &'static str) {
+fn branch_cell_glyphs(cell: &RoutedCell) -> (&'static str, &'static str) {
     let has_up = cell.up != Vertical::None;
     let has_down = cell.down != Vertical::None;
     let second = if cell.right { BD_HORIZ } else { " " };
@@ -408,7 +466,7 @@ fn branch_cell_glyphs(cell: &RoutedCell, outline_merges: bool) -> (&'static str,
         Marker::FadeOut => return (BD_FADE_DOWN, second),
         Marker::FadeIn => return (BD_FADE_UP, second),
         Marker::Commit | Marker::Merge => {
-            let outline = outline_merges && cell.marker == Marker::Merge;
+            let outline = cell.marker == Marker::Merge;
             let first = branch_commit_glyph(has_up, has_down, cell.left, cell.right, outline);
             return (first, second);
         }

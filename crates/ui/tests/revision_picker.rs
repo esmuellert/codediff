@@ -236,7 +236,8 @@ fn browse_mode_renders_header_working_tree_separator_and_skips_separator_on_j_k(
     assert!(commit0.starts_with(" \u{f5f6}"), "{commit0:?}");
     assert!(commit0.contains("HEAD -> main"), "{commit0:?}");
 
-    // Working tree label aligns with commit text column (1 margin + 4 graph + 1 gap = col 6).
+    // Working tree aligns cleanly at left margin (1-space inset + marker), matching tight 1-lane row 0!
+    assert!(row_wt.starts_with(" \u{f5ee} Working tree"), "{row_wt:?}");
     assert_eq!(
         row_wt[..row_wt.find("Working tree").unwrap()]
             .chars()
@@ -248,7 +249,7 @@ fn browse_mode_renders_header_working_tree_separator_and_skips_separator_on_j_k(
 
     let commit1 = h.screen_line(4);
     assert!(
-        commit1.starts_with(" \u{f604}\u{f5d0}\u{f5d7}"),
+        commit1.starts_with(" \u{f605}\u{f5d0}\u{f5d7}"),
         "{commit1:?}"
     );
 
@@ -779,7 +780,7 @@ fn branch_drawing_and_box_drawing_modes_render_dag_curves_and_merge_glyphs() {
     assert!(
         branch_h
             .screen_line(2)
-            .starts_with(" \u{f604}\u{f5d0}\u{f5d7}")
+            .starts_with(" \u{f605}\u{f5d0}\u{f5d7}")
     );
     assert!(branch_h.screen_line(3).starts_with(" \u{f5d1} \u{f5fa}"));
     let row4 = branch_h.screen_line(4);
@@ -1847,5 +1848,96 @@ fn terminal_resize_dynamically_adapts_long_edge_fade_threshold_to_viewport_heigh
         h.screen_line(3).contains('\u{f5d4}'),
         "expected U+F5D4 fade-down restored on shrink to 20 rows: {:?}",
         h.screen_line(3)
+    );
+}
+
+#[test]
+fn per_row_tight_layout_and_one_third_width_cap_rescue_clipped_commit_and_merge_dots() {
+    // 8-parent octopus merge so active lanes reach lane 7, plus a merge and a single commit
+    // positioned beyond the 1/3 width cap on a narrow 30-column picker (`30 / 3 = 10` cols -> 5 cells -> `pipe_limit = 4`).
+    let mut head = commit(
+        "head000",
+        &["trunk01", "b1", "b2", "b3", "b4", "b5", "b6", "b7"],
+        "octopus merge on trunk",
+    );
+    head.current = true;
+    head.branches = vec!["main".to_owned()];
+
+    let b6_merge = commit("b6merge", &["base000", "b7"], "nested side merge");
+    let b5_single = commit("b5singl", &["base000"], "deep side commit");
+    let b4 = commit("b400000", &["base000"], "b4");
+    let b3 = commit("b300000", &["base000"], "b3");
+    let b2 = commit("b200000", &["base000"], "b2");
+    let b1 = commit("b100000", &["base000"], "b1");
+    let b7 = commit("b700000", &["base000"], "b7");
+    let trunk01 = commit("trunk01", &["base000"], "trunk step");
+    let base000 = commit("base000", &[], "shared root");
+
+    // 1. Wide 120-col picker with Working tree: Working tree stays pinned at left margin (` \u{f5ee} Working tree`),
+    //    and a 1-lane row above a wide merge starts its text at col 3 (` \u{f5f6} HEAD -> main`), NOT padded to max lanes!
+    let mut linear_top = commit("top0000", &["head000"], "top linear commit");
+    linear_top.current = true;
+    linear_top.branches = vec!["main".to_owned()];
+    head.current = false;
+    head.branches.clear();
+
+    let all_commits = vec![
+        linear_top, head, b6_merge, b5_single, b4, b3, b2, b1, b7, trunk01, base000,
+    ];
+
+    let mut wide_h = harness(
+        all_commits.clone(),
+        Some("changed · 6 files"),
+        true,
+        120,
+        12,
+    );
+    let wt_line = wide_h.screen_line(1);
+    assert!(
+        wt_line.starts_with(" \u{f5ee} Working tree  changed · 6 files"),
+        "Working tree must align cleanly at left margin: {wt_line:?}"
+    );
+    let row0_commit = wide_h.screen_line(3);
+    assert!(
+        row0_commit.starts_with(" \u{f5f6} HEAD -> main  top linear commit"),
+        "1-lane row must start text 1 space after its own graph cell: {row0_commit:?}"
+    );
+
+    // 2. Narrow 30-col picker (`30 / 3 = 10` graph cols -> 5 cells max):
+    //    - BranchDrawing rescues clipped merge (`\u{f5d2}\u{f5f3}`) and single commit (`\u{f5d2}\u{f5f2}`)
+    //    - BoxDrawing rescues clipped merge (`┈◎`) and single commit (`┈○`)
+    //    - Subjects remain readable on the remaining 2/3 of the row!
+    let mut narrow_branch = harness(all_commits.clone(), None, true, 30, 8);
+    let nb_octo = narrow_branch.screen_line(2); // `head000` (lane 0 merge, pipes overflow right)
+    let nb_merge = narrow_branch.screen_line(3); // `b6merge` (clipped merge -> `\u{f5d2}\u{f5f3}`)
+    let nb_single = narrow_branch.screen_line(4); // `b5singl` (clipped commit -> `\u{f5d2}\u{f5f2}`)
+    assert!(
+        nb_octo.contains('\u{f5d2}') && nb_octo.contains("octopus"),
+        "expected rightward fade + readable subject on octopus row: {nb_octo:?}"
+    );
+    assert!(
+        nb_merge.contains("\u{f5d2}\u{f5f3}") && nb_merge.contains("nested"),
+        "expected rescued outline merge ring + readable subject: {nb_merge:?}"
+    );
+    assert!(
+        nb_single.contains("\u{f5d2}\u{f5f2}") && nb_single.contains("deep"),
+        "expected rescued filled commit dot + readable subject: {nb_single:?}"
+    );
+
+    let mut narrow_box = harness(all_commits, Some("changed · 1 file"), false, 30, 9);
+    assert!(
+        narrow_box.screen_line(1).starts_with(" ◌ Working tree"),
+        "BoxDrawing Working tree must use left-margin marker: {:?}",
+        narrow_box.screen_line(1)
+    );
+    let nx_merge = narrow_box.screen_line(5); // `b6merge`
+    let nx_single = narrow_box.screen_line(6); // `b5singl`
+    assert!(
+        nx_merge.contains("┈◎") && nx_merge.contains("nested"),
+        "expected BoxDrawing rescued merge ring `┈◎`: {nx_merge:?}"
+    );
+    assert!(
+        nx_single.contains("┈○") && nx_single.contains("deep"),
+        "expected BoxDrawing rescued commit dot `┈○`: {nx_single:?}"
     );
 }

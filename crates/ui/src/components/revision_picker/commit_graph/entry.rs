@@ -134,17 +134,18 @@ fn paint_git_graph(
     theme: &Theme,
     base: Style,
 ) -> u16 {
-    let max_graph_width = if area.width > 24 {
-        area.width.saturating_sub(20).min(area.width / 2)
+    let max_graph_width = if area.width >= 18 {
+        area.width / 3
     } else {
-        area.width.saturating_sub(1)
+        6.min(area.width.saturating_sub(1))
     };
     let start_x = area.x.saturating_add(1);
     let right = start_x.saturating_add(max_graph_width).min(area.right());
+    let mut last_drawn_end = start_x;
     for (index, cell) in cells.iter().enumerate() {
         let x = start_x.saturating_add((index as u16).saturating_mul(2));
         if x >= right {
-            return right;
+            break;
         }
         if cell.first != " " {
             paint.set(
@@ -153,6 +154,7 @@ fn paint_git_graph(
                 cell.first,
                 pipe_style(theme, base, cell.first_colour),
             );
+            last_drawn_end = x.saturating_add(1);
         }
         if x.saturating_add(1) < right && cell.second != " " {
             paint.set(
@@ -161,11 +163,10 @@ fn paint_git_graph(
                 cell.second,
                 pipe_style(theme, base, cell.second_colour),
             );
+            last_drawn_end = x.saturating_add(2);
         }
     }
-    start_x
-        .saturating_add((cells.len() as u16).saturating_mul(2))
-        .min(right)
+    last_drawn_end.min(right)
 }
 
 fn paint_refs_and_subject(
