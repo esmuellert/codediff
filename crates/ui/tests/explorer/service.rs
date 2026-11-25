@@ -131,7 +131,7 @@ fn a_list_still_being_read_for_the_previous_repository_never_appears() {
                 Ok(vec![file("two.rs")])
             }
         },
-        |_, _| Ok(Vec::new()),
+        |_, _, _| Ok(Vec::new()),
     ));
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<Host>(
@@ -169,7 +169,7 @@ fn a_list_that_cannot_be_read_says_why() {
             let _ = redraw.send(());
         },
         |_, _| Err("not a git repository".to_owned()),
-        |_, _| Ok(Vec::new()),
+        |_, _, _| Ok(Vec::new()),
     ));
     let mut harness = Harness::new::<Host>(
         HostProps {
@@ -282,7 +282,7 @@ fn changing_revision_range_requests_the_new_revision_range_and_drops_stale_in_fl
                 other => panic!("unexpected revision_range {other:?}"),
             }
         },
-        |_, _| Ok(Vec::new()),
+        |_, _, _| Ok(Vec::new()),
     ));
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<RevisionRangeHost>(
@@ -338,7 +338,7 @@ fn worktree_only_refresh_does_not_relist_commit_to_commit_range() {
             let call = calls_in_worker.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(vec![file(&format!("call-{call}.rs"))])
         },
-        |_, _| Ok(Vec::new()),
+        |_, _, _| Ok(Vec::new()),
     ));
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<RevisionRangeHost>(

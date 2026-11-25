@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use file_types::CommitHash;
-use vcs::{CommitOrder, Repository};
+use vcs::{CommitOrder, CommitScope, Repository};
 
 /// A temporary git repository removed on drop.
 struct Repo {
@@ -64,14 +64,14 @@ fn unborn_repository_returns_empty_commit_history() {
     let repo = Repo::new("unborn");
     let git = repo.open();
     assert!(
-        git.list_commits(CommitOrder::default(), 0, 50)
+        git.list_commits(CommitOrder::default(), CommitScope::default(), 0, 50)
             .expect("list_commits succeeds on unborn repo")
             .is_empty()
     );
 
     repo.write("draft.txt", "pending\n");
     assert!(
-        git.list_commits(CommitOrder::CommitDate, 0, 50)
+        git.list_commits(CommitOrder::CommitDate, CommitScope::All, 0, 50)
             .expect("list_commits succeeds with untracked file")
             .is_empty()
     );
@@ -123,7 +123,7 @@ fn list_commits_returns_topological_merge_graph_and_stripped_labels() {
 
     let git = repo.open();
     let commits = git
-        .list_commits(CommitOrder::Topological, 0, 20)
+        .list_commits(CommitOrder::Topological, CommitScope::All, 0, 20)
         .expect("listing commits");
     assert_eq!(commits.len(), 4, "stash commits excluded: {commits:?}");
 
@@ -164,16 +164,16 @@ fn list_commits_returns_topological_merge_graph_and_stripped_labels() {
 
     // Skip + limit slice history into contiguous pages without overlap.
     let limited = git
-        .list_commits(CommitOrder::Topological, 0, 2)
+        .list_commits(CommitOrder::Topological, CommitScope::All, 0, 2)
         .expect("limited commits");
     assert_eq!(limited.len(), 2);
     assert_eq!(limited[0].hash, merge_hash);
     let second_page = git
-        .list_commits(CommitOrder::Topological, 2, 2)
+        .list_commits(CommitOrder::Topological, CommitScope::All, 2, 2)
         .expect("second page");
     assert_eq!(second_page, commits[2..]);
     assert!(
-        git.list_commits(CommitOrder::Topological, 0, 0)
+        git.list_commits(CommitOrder::Topological, CommitScope::All, 0, 0)
             .expect("zero limit")
             .is_empty()
     );
@@ -195,7 +195,7 @@ fn detached_checkout_marks_current_commit_without_inventing_branch() {
 
     let commits = repo
         .open()
-        .list_commits(CommitOrder::Topological, 0, 10)
+        .list_commits(CommitOrder::Topological, CommitScope::Smart, 0, 10)
         .expect("listing commits");
     assert_eq!(commits.len(), 2);
     assert_eq!(commits[0].hash, detached_hash);
@@ -259,7 +259,7 @@ fn commit_orders_distinguish_topological_commit_date_and_author_date() {
 
     let git = repo.open();
     let subjects = |order: CommitOrder| -> Vec<String> {
-        git.list_commits(order, 0, 20)
+        git.list_commits(order, CommitScope::All, 0, 20)
             .expect("list_commits succeeds")
             .into_iter()
             .map(|c| c.subject)
@@ -320,7 +320,7 @@ fn resolve_commits_fetches_named_and_old_revisions_beyond_log_top_with_decoratio
 
     let git = repo.open();
     let top_two = git
-        .list_commits(CommitOrder::Topological, 0, 2)
+        .list_commits(CommitOrder::Topological, CommitScope::All, 0, 2)
         .expect("top two");
     assert_eq!(top_two.len(), 2);
     assert!(!top_two.iter().any(|c| c.hash == root_hash));
@@ -349,4 +349,135 @@ fn resolve_commits_fetches_named_and_old_revisions_beyond_log_top_with_decoratio
     assert_eq!(resolved[2].hash, head_hash);
     assert!(resolved[2].current);
     assert_eq!(resolved[2].branches, vec!["main"]);
+}
+
+#[test]
+fn smart_scope_walks_head_upstream_and_trunks_while_all_scope_includes_other_branches_and_tags() {
+    let repo = Repo::new("smart-vs-all");
+
+    repo.write("base.txt", "base\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "root"],
+        "2026-02-01T00:00:00Z",
+        "2026-02-01T00:00:00Z",
+    );
+    repo.git(&["tag", "v0.1.0"]);
+
+    // Unmerged stale remote/local branch and unmerged tag commit outside Smart scope.
+    repo.git(&["checkout", "-qb", "stale/experiment"]);
+    repo.write("stale.txt", "stale\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "stale experiment"],
+        "2026-02-05T00:00:00Z",
+        "2026-02-05T00:00:00Z",
+    );
+    repo.git(&["update-ref", "refs/remotes/origin/stale/experiment", "HEAD"]);
+    repo.git(&["tag", "-a", "archive-tag", "-m", "archived"]);
+
+    // Advance origin/main ahead of local main.
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("trunk.txt", "trunk\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "origin main ahead"],
+        "2026-02-03T00:00:00Z",
+        "2026-02-03T00:00:00Z",
+    );
+    let origin_main_hash = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+
+    // Current feature branch with an upstream tracking ref ahead of HEAD.
+    repo.git(&["checkout", "-qb", "feat/current"]);
+    repo.write("feat.txt", "v1\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "feature local head"],
+        "2026-02-02T00:00:00Z",
+        "2026-02-02T00:00:00Z",
+    );
+    let head_hash = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+
+    repo.write("feat.txt", "v2\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "feature upstream ahead"],
+        "2026-02-04T00:00:00Z",
+        "2026-02-04T00:00:00Z",
+    );
+    let upstream_hash = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+    repo.git(&["update-ref", "refs/remotes/origin/feat/current", "HEAD"]);
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    repo.git(&["config", "branch.feat/current.remote", "."]);
+    repo.git(&[
+        "config",
+        "branch.feat/current.merge",
+        "refs/remotes/origin/feat/current",
+    ]);
+
+    let git = repo.open();
+    let smart = git
+        .list_commits(CommitOrder::Topological, CommitScope::Smart, 0, 20)
+        .expect("smart commits");
+    let all = git
+        .list_commits(CommitOrder::Topological, CommitScope::All, 0, 20)
+        .expect("all commits");
+
+    let smart_subjects: Vec<&str> = smart.iter().map(|c| c.subject.as_str()).collect();
+    assert!(
+        smart_subjects.contains(&"feature local head"),
+        "{smart_subjects:?}"
+    );
+    assert!(
+        smart_subjects.contains(&"feature upstream ahead"),
+        "{smart_subjects:?}"
+    );
+    assert!(
+        smart_subjects.contains(&"origin main ahead"),
+        "{smart_subjects:?}"
+    );
+    assert!(smart_subjects.contains(&"root"), "{smart_subjects:?}");
+    assert!(
+        !smart_subjects.contains(&"stale experiment"),
+        "Smart scope must exclude unrelated stale branches: {smart_subjects:?}"
+    );
+
+    // Decorations stay intact on reachable commits in Smart scope.
+    let smart_head = smart.iter().find(|c| c.hash == head_hash).unwrap();
+    assert!(smart_head.current);
+    assert_eq!(smart_head.branches, vec!["feat/current"]);
+    let smart_upstream = smart.iter().find(|c| c.hash == upstream_hash).unwrap();
+    assert_eq!(smart_upstream.remotes, vec!["origin/feat/current"]);
+    let smart_origin_main = smart.iter().find(|c| c.hash == origin_main_hash).unwrap();
+    assert_eq!(smart_origin_main.remotes, vec!["origin/main"]);
+    let smart_root = smart.iter().find(|c| c.subject == "root").unwrap();
+    assert_eq!(smart_root.tags, vec!["v0.1.0"]);
+    assert_eq!(smart_root.branches, vec!["main"]);
+
+    let all_subjects: Vec<&str> = all.iter().map(|c| c.subject.as_str()).collect();
+    assert!(
+        all_subjects.contains(&"stale experiment"),
+        "All scope must include every branch/tag: {all_subjects:?}"
+    );
+}
+
+#[test]
+fn smart_scope_falls_back_to_all_refs_when_head_is_unborn_and_no_default_trunk_exists() {
+    let repo = Repo::new("smart-fallback");
+    repo.write("topic.txt", "topic\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "topic commit"]);
+    repo.git(&["branch", "-m", "main", "topic-only"]);
+    // Point HEAD to an unborn orphan branch while `topic-only` holds the sole commit.
+    repo.git(&["symbolic-ref", "HEAD", "refs/heads/unborn-work"]);
+
+    let git = repo.open();
+    let smart = git
+        .list_commits(CommitOrder::Topological, CommitScope::Smart, 0, 20)
+        .expect("smart fallback succeeds");
+    assert_eq!(smart.len(), 1);
+    assert_eq!(smart[0].subject, "topic commit");
+    assert_eq!(smart[0].branches, vec!["topic-only"]);
 }

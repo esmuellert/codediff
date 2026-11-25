@@ -29,9 +29,17 @@ use self::worktree::{WorktreeRow, WorktreeRowProps, worktree_indent};
 use self::worktree_summary::use_worktree_summary;
 use super::context::Ui;
 use super::revisions::{RevisionSide, apply_picked_revision, initial_for_side};
+use crate::CommitScope;
 use crate::keybindings::Action;
 
 const SCROLLOFF: u32 = 3;
+
+fn toggle_commit_scope(scope: CommitScope) -> CommitScope {
+    match scope {
+        CommitScope::Smart => CommitScope::All,
+        CommitScope::All => CommitScope::Smart,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SavedBrowse {
@@ -41,6 +49,7 @@ struct SavedBrowse {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct PickerState {
+    scope: CommitScope,
     searching: bool,
     query: String,
     selected: usize,
@@ -57,6 +66,15 @@ impl PickerState {
             return index;
         }
         clamp_index(self.selected, current_list.candidates.len())
+    }
+
+    fn toggle_scope(&mut self, initial: Option<&Rev>, current_list: &RevisionList) {
+        let current = self.active_index(initial, current_list);
+        if self.browse_anchor.is_none() {
+            self.browse_anchor = current_list.candidates.get(current).cloned();
+        }
+        self.selected = 0;
+        self.scope = toggle_commit_scope(self.scope);
     }
 
     fn open_search(&mut self, initial: Option<&Rev>, current_list: &RevisionList, top_line: u32) {
@@ -185,8 +203,24 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
         SymbolSet::BoxDrawing
     };
 
-    let (commits, load_more) =
-        use_commits(scope, &ctx.repo, ctx.vcs.as_ref(), ctx.watcher.as_ref());
+    let (mut picker, set_picker) = use_state(scope, PickerState::default);
+    let (mut initial_scrolled, set_initial_scrolled) = use_state(scope, || false);
+    let last_side = use_ref(scope, || ctx.picking);
+    if *last_side.current() != ctx.picking {
+        *last_side.current() = ctx.picking;
+        picker = PickerState::default();
+        initial_scrolled = false;
+        set_picker.set(PickerState::default());
+        set_initial_scrolled.set(false);
+    }
+
+    let (commits, load_more) = use_commits(
+        scope,
+        &ctx.repo,
+        picker.scope,
+        ctx.vcs.as_ref(),
+        ctx.watcher.as_ref(),
+    );
     let commits = &commits;
     let show_worktree = ctx.picking != Some(RevisionSide::Left);
     let loaded_summary = use_worktree_summary(
@@ -201,15 +235,6 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     let initial = ctx
         .picking
         .and_then(|side| initial_for_side(side, &ctx.revision_range, commits));
-
-    let (picker, set_picker) = use_state(scope, PickerState::default);
-    let (initial_scrolled, set_initial_scrolled) = use_state(scope, || false);
-    let last_side = use_ref(scope, || ctx.picking);
-    if *last_side.current() != ctx.picking {
-        *last_side.current() = ctx.picking;
-        set_picker.set(PickerState::default());
-        set_initial_scrolled.set(false);
-    }
 
     let commits_for_graph = Rc::clone(commits);
     let built = use_memo(scope, Rc::clone(commits), move || graph(&commits_for_graph));
@@ -277,8 +302,13 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     });
 
     let has_commits = !commits.is_empty();
+    let first_hash = commits.first().map(|commit| commit.hash.clone());
+    let last_scope_key = use_ref(scope, || (picker.scope, None::<file_types::CommitHash>));
+    let scope_changed = last_scope_key.current().0 != picker.scope;
+    let scope_list_settled = last_scope_key.current().1 != first_hash;
     let anchor_shifted = picker.browse_anchor.is_some()
         && anchor_index.is_some_and(|index| index != picker.selected);
+    let current_scope = picker.scope;
     let list_for_initial = Rc::clone(&list);
     use_layout_effect(
         scope,
@@ -286,10 +316,18 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
             has_commits,
             initial_scrolled,
             anchor_shifted,
+            current_scope,
+            first_hash.clone(),
             size.height,
             row_count,
         ),
         move || {
+            let needs_scope_keep_visible = !filtering
+                && has_commits
+                && (scope_changed || scope_list_settled)
+                && initial_scrolled;
+            *last_scope_key.current() = (current_scope, first_hash);
+
             if anchor_shifted {
                 set_picker.update(|state| {
                     if state.query.trim().is_empty() {
@@ -302,6 +340,12 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                     scroll.keep_y_visible(row_y as u32, SCROLLOFF);
                 }
                 set_initial_scrolled.set(true);
+            } else if needs_scope_keep_visible
+                && size.height > 0
+                && row_count > 0
+                && let Some(row_y) = list_for_initial.row_for_candidate(active_selected)
+            {
+                scroll.keep_y_visible(row_y as u32, SCROLLOFF);
             }
         },
     );
@@ -462,6 +506,10 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                     state.open_search(init_ref, &current_list, top_line);
                     bubble = Bubble::Stop;
                 }
+                k if k == key!(r) => {
+                    state.toggle_scope(init_ref, &current_list);
+                    bubble = Bubble::Stop;
+                }
                 k if k == key!(esc) => {
                     if !state.query.is_empty() {
                         let browse_list =
@@ -578,21 +626,35 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
         Bubble::Stop
     });
 
+    let list_for_scope = Rc::clone(&list);
+    let initial_for_scope = initial.clone();
     let commits_for_header = Rc::clone(commits);
     let summary_for_header = worktree_summary.clone();
     let list_for_header = Rc::clone(&list);
     let initial_for_header = initial;
-    let header_node = header(picker.searching, &picker.query, theme, move || {
-        set_picker.update(|state| {
-            if state.searching {
-                let browse_list =
-                    build_list(&commits_for_header, summary_for_header.as_deref(), "");
-                state.close_search(browse_list, scroll);
-            } else {
-                state.open_search(initial_for_header.as_ref(), &list_for_header, top_line);
-            }
-        });
-    });
+    let header_node = header(
+        picker.searching.then_some(picker.query.as_str()),
+        (picker.scope, size.width),
+        theme,
+        move || {
+            set_picker.update(|state| {
+                if !state.searching {
+                    state.toggle_scope(initial_for_scope.as_ref(), &list_for_scope);
+                }
+            });
+        },
+        move || {
+            set_picker.update(|state| {
+                if state.searching {
+                    let browse_list =
+                        build_list(&commits_for_header, summary_for_header.as_deref(), "");
+                    state.close_search(browse_list, scroll);
+                } else {
+                    state.open_search(initial_for_header.as_ref(), &list_for_header, top_line);
+                }
+            });
+        },
+    );
 
     let body = if list.candidates.is_empty() {
         let empty_text = if filtering {

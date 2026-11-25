@@ -2,7 +2,7 @@
 
 use file_types::CommitHash;
 
-use crate::git::log::{self, Entry, Order};
+use crate::git::log::{self, Entry, Order, Scope};
 
 use super::Repository;
 
@@ -43,18 +43,66 @@ pub struct Commit {
     pub date: String,
 }
 
+impl Commit {
+    /// Whether this commit matches `rev` by `HEAD`, commit hash/prefix, branch, remote, or tag.
+    pub fn matches_rev(&self, rev: &str) -> bool {
+        if rev == "HEAD" {
+            return self.current;
+        }
+        let hash = self.hash.as_str();
+        hash == rev
+            || hash.starts_with(rev)
+            || rev.starts_with(hash)
+            || self.branches.iter().any(|branch| branch == rev)
+            || self.remotes.iter().any(|remote| remote == rev)
+            || self.tags.iter().any(|tag| tag == rev)
+    }
+}
+
+/// Finds the first commit in `commits` matching `rev`.
+pub fn find_commit<'a>(rev: &str, commits: &'a [Commit]) -> Option<&'a Commit> {
+    commits.iter().find(|commit| commit.matches_rev(rev))
+}
+
+/// Reference scope for [`Repository::list_commits`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CommitScope {
+    /// Walks `HEAD`, `@{upstream}`, and default trunk branches (`main`/`master` + `origin/*`),
+    /// falling back to all refs when none of those exist.
+    #[default]
+    Smart,
+    /// Walks `--branches --tags --remotes` (and `HEAD` when detached).
+    All,
+}
+
+impl CommitScope {
+    fn git_scope(self) -> Scope {
+        match self {
+            CommitScope::Smart => Scope::Smart,
+            CommitScope::All => Scope::All,
+        }
+    }
+}
+
 impl Repository {
-    /// Lists up to `limit` commits in `order`, skipping the first `skip`.
+    /// Lists up to `limit` commits in `order` and `scope`, skipping the first `skip`.
     pub fn list_commits(
         &self,
         order: CommitOrder,
+        scope: CommitScope,
         skip: usize,
         limit: usize,
     ) -> crate::Result<Vec<Commit>> {
-        Ok(log::list(&self.repo, order.git_order(), skip, limit)?
-            .into_iter()
-            .map(entry_to_commit)
-            .collect())
+        Ok(log::list(
+            &self.repo,
+            order.git_order(),
+            scope.git_scope(),
+            skip,
+            limit,
+        )?
+        .into_iter()
+        .map(entry_to_commit)
+        .collect())
     }
 
     /// Resolves `revs` to deduplicated commits in caller order.

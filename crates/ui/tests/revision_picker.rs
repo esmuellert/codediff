@@ -141,7 +141,7 @@ fn mount_picker(props: PickerFixture, width: u16, height: u16) -> Harness {
             let _ = redraw_tx.send(());
         },
         move |_, _| Ok(files.clone()),
-        move |_, limit| Ok(commits_vec.iter().take(limit).cloned().collect()),
+        move |_, _, limit| Ok(commits_vec.iter().take(limit).cloned().collect()),
     ));
     let watcher = Rc::new(ui::services::WatcherService::fake());
     let mut h = Harness::new::<PickerHost>(
@@ -609,7 +609,7 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
             let _ = redraw_tx.send(());
         },
         |_, _| Ok(Vec::new()),
-        move |_, limit| {
+        move |_, _, limit| {
             let _ = release_rx.lock().unwrap().recv();
             Ok(commits.iter().take(limit).cloned().collect())
         },
@@ -930,7 +930,7 @@ fn reloading_commits_preserves_selected_commit_by_hash_and_settles() {
             let _ = redraw_tx.send(());
         },
         move |_, _| Ok(files.clone()),
-        move |_, limit| {
+        move |_, _, limit| {
             Ok(shared_for_vcs
                 .lock()
                 .unwrap()
@@ -1119,7 +1119,7 @@ fn warmed_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
             let _ = redraw_tx.send(());
         },
         |_, _| Ok(Vec::new()),
-        move |_, limit| Ok(commits.iter().take(limit).cloned().collect()),
+        move |_, _, limit| Ok(commits.iter().take(limit).cloned().collect()),
     ));
     let repo_path: Rc<Path> = Rc::from(Path::new("/repo"));
     vcs.warm_commits(&repo_path);
@@ -1196,7 +1196,7 @@ fn lazy_loads_five_hundred_commit_batches_at_four_hundred_waterline_without_jump
             let _ = redraw_tx.send(());
         },
         |_, _| Ok(Vec::new()),
-        move |_, limit| {
+        move |_, _, limit| {
             if limit != usize::MAX {
                 limits_for_vcs.lock().unwrap().push(limit);
             }
@@ -1364,4 +1364,116 @@ fn page_and_half_page_keys_step_by_viewport_height_in_browse_and_search_modes() 
 
     h.press(key!(pageup)).force_draw().force_draw();
     assert!(selected_row_containing(&mut h, "entry-00").is_some());
+}
+
+#[test]
+fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_frame_zero_cache_and_preserves_anchor()
+ {
+    let mut head = commit("1111111", &["3333333"], "current feature head");
+    head.current = true;
+    head.branches = vec!["feat/scope".to_owned()];
+
+    let mut stale = commit("2222222", &["3333333"], "stale release branch");
+    stale.remotes = vec!["origin/release/old".to_owned()];
+
+    let mut trunk = commit("3333333", &[], "shared trunk base");
+    trunk.branches = vec!["main".to_owned()];
+
+    let smart_commits = vec![head.clone(), trunk.clone()];
+    let all_commits = vec![stale, head, trunk];
+
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<ui::CommitScope>::new()));
+    let calls_for_vcs = std::sync::Arc::clone(&calls);
+    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let vcs = Rc::new(VcsService::fake(
+        move || {
+            let _ = redraw_tx.send(());
+        },
+        |_, _| Ok(Vec::new()),
+        move |_, scope, limit| {
+            calls_for_vcs.lock().unwrap().push(scope);
+            let source = match scope {
+                ui::CommitScope::Smart => &smart_commits,
+                ui::CommitScope::All => &all_commits,
+            };
+            Ok(source.iter().take(limit).cloned().collect())
+        },
+    ));
+    let watcher = Rc::new(ui::services::WatcherService::fake());
+    let mut h = Harness::new::<PickerHost>(
+        PickerHostProps {
+            vcs: Rc::clone(&vcs),
+            watcher,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Left),
+            theme: Theme::DARK,
+            branch_drawing: false,
+            range_log: None,
+            picking_log: None,
+        },
+        100,
+        8,
+    );
+    support::fake_services::wait_vcs(&vcs, &redraws, &mut h);
+
+    // Default scope is Smart (`[r] smart` shown in header, `stale release branch` absent).
+    assert_eq!(*calls.lock().unwrap(), vec![ui::CommitScope::Smart]);
+    let header0 = h.screen_line(0);
+    assert!(header0.contains("[r] smart"), "{header0:?}");
+    assert!(header0.ends_with("[/] search"), "{header0:?}");
+    assert!(!h.screen().join("\n").contains("stale release branch"));
+    assert!(selected_row_containing(&mut h, "current feature head").is_some());
+
+    // Select `shared trunk base` and press `r` -> switches to All refs, keeping `shared trunk base` selected!
+    h.press(key!(j)).force_draw();
+    assert!(selected_row_containing(&mut h, "shared trunk base").is_some());
+
+    h.press(key!(r)).force_draw();
+    support::fake_services::wait_vcs(&vcs, &redraws, &mut h);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![ui::CommitScope::Smart, ui::CommitScope::All]
+    );
+    assert!(h.screen_line(0).contains("[r] all refs"));
+    assert!(h.screen().join("\n").contains("stale release branch"));
+    assert!(
+        selected_row_containing(&mut h, "shared trunk base").is_some(),
+        "anchor must stay on shared trunk base across scope switch:\n{}",
+        h.screen().join("\n")
+    );
+
+    // Move up to `stale release branch` (only in All refs), then click `[r] all refs` in header:
+    // Smart first page is already cached in `FirstPageCache`, so it updates synchronously on Frame 0
+    // without calling the worker again, and falls back cleanly to row 0 (`current feature head`)!
+    h.press(key!('0')).force_draw();
+    assert!(selected_row_containing(&mut h, "stale release branch").is_some());
+
+    let toggle_col = h.screen_line(0).find("[r] all refs").unwrap() as u16 + 2;
+    h.click(toggle_col, 0).force_draw();
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![ui::CommitScope::Smart, ui::CommitScope::All],
+        "switching back to Smart must hit FirstPageCache in 0ms without re-querying worker"
+    );
+    assert!(h.screen_line(0).contains("[r] smart"));
+    assert!(!h.screen().join("\n").contains("stale release branch"));
+    assert!(selected_row_containing(&mut h, "current feature head").is_some());
+
+    // Pressing `r` again ALSO hits `FirstPageCache` for `All` synchronously on Frame 0!
+    h.press(key!(r)).force_draw();
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![ui::CommitScope::Smart, ui::CommitScope::All],
+        "switching back to All must also hit FirstPageCache in 0ms"
+    );
+    assert!(h.screen_line(0).contains("[r] all refs"));
+    assert!(h.screen().join("\n").contains("stale release branch"));
+
+    // While typing in `/` search mode, `r` types `'r'` into query rather than toggling scope!
+    h.press(key!('/')).force_draw();
+    press_text(&mut h, "release");
+    assert_eq!(h.screen_line(1), " > release");
+    assert!(h.screen_line(2).contains("stale release branch"));
+    h.press(key!(esc)).force_draw();
+    assert!(h.screen_line(0).contains("[r] all refs"));
 }

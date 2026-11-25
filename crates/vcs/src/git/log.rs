@@ -38,29 +38,87 @@ pub struct Entry {
 
 const FORMAT: &str = "--format=%h%x00%p%x00%D%x00%s%x00%an%x00%cs%x00";
 
-/// Lists up to `limit` raw commit records in `order`, skipping the first `skip`.
-pub fn list(repo: &Repo, order: Order, skip: usize, limit: usize) -> Result<Vec<Entry>> {
+/// Which root references `git log` starts walking from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Smart,
+    All,
+}
+
+const DEFAULT_TRUNK_REFS: &[&str] = &[
+    "refs/heads/main",
+    "refs/heads/master",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+];
+
+fn push_unique_oid(oids: &mut Vec<String>, oid: &str) {
+    if !oids.iter().any(|seen| seen == oid) {
+        oids.push(oid.to_owned());
+    }
+}
+
+fn smart_roots(repo: &Repo) -> Result<Vec<String>> {
+    let mut roots = Vec::new();
+    if let Ok(head) = rev_parse::resolve(repo, "HEAD") {
+        push_unique_oid(&mut roots, head.as_str());
+    }
+    if let Ok(upstream) = rev_parse::resolve(repo, "@{upstream}") {
+        push_unique_oid(&mut roots, upstream.as_str());
+    }
+    let mut ref_args = vec!["for-each-ref", "--format=%(*objectname) %(objectname)"];
+    ref_args.extend_from_slice(DEFAULT_TRUNK_REFS);
+    let out = run::run(&repo.root, &ref_args)?;
+    let text = std::str::from_utf8(&out).map_err(|_| Error::NotUtf8 {
+        command: "git for-each-ref".to_owned(),
+    })?;
+    for line in text.lines() {
+        let oid = line.split_whitespace().next().unwrap_or("");
+        if !oid.is_empty() {
+            push_unique_oid(&mut roots, oid);
+        }
+    }
+    Ok(roots)
+}
+
+/// Lists up to `limit` raw commit records in `order` and `scope`, skipping the first `skip`.
+pub fn list(
+    repo: &Repo,
+    order: Order,
+    scope: Scope,
+    skip: usize,
+    limit: usize,
+) -> Result<Vec<Entry>> {
     if limit == 0 {
         return Ok(Vec::new());
     }
     let skipped = format!("--skip={skip}");
     let count = format!("-n{limit}");
-    let mut args = vec![
-        "log",
-        order.flag(),
-        "--decorate=full",
-        "--branches",
-        "--tags",
-        "--remotes",
-    ];
-    if rev_parse::resolve(repo, "HEAD").is_ok() {
-        args.push("HEAD");
+    let roots = match scope {
+        Scope::Smart => smart_roots(repo)?,
+        Scope::All => Vec::new(),
+    };
+
+    let mut args = vec!["log", order.flag(), "--decorate=full"];
+    let has_head = roots.is_empty() && rev_parse::resolve(repo, "HEAD").is_ok();
+    if roots.is_empty() {
+        args.extend_from_slice(&["--branches", "--tags", "--remotes"]);
     }
     if skip > 0 {
         args.push(&skipped);
     }
     args.push(&count);
     args.push(FORMAT);
+    if roots.is_empty() {
+        if has_head {
+            args.push("HEAD");
+        }
+    } else {
+        for root in &roots {
+            args.push(root.as_str());
+        }
+    }
+    args.push("--");
 
     parse(&run::run(&repo.root, &args)?)
 }
