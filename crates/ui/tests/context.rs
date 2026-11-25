@@ -14,7 +14,7 @@ use ui::components::{App, AppProps};
 use ui::services::{DiffService, SyntaxService, VcsService, WatcherService};
 
 fn idle_app() -> Harness {
-    let vcs = VcsService::fake(|| {}, |_, _| Ok(Vec::new()), |_, _| Ok(Vec::new()));
+    let vcs = VcsService::fake(|| {}, |_, _| Ok(Vec::new()), |_, _, _| Ok(Vec::new()));
     let diff = DiffService::fake(|| {}, |_| Err("no files".to_owned()));
     let syntax = SyntaxService::start(|| {});
     Harness::new::<App>(

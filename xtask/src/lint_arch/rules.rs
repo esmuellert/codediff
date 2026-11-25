@@ -204,4 +204,19 @@ pub const BLIND_DIRS: &[(&str, &str, &str)] = &[
         "syntax::engine",
         "the engines' own words live in `syntax`; `ui` asks for a palette and a role",
     ),
+    (
+        "crates/ui/src/services",
+        "components",
+        "services sit below components; components call services, never the reverse",
+    ),
+    (
+        "crates/ui/src/theme",
+        "components",
+        "themes define styles and glyphs; they must not depend on components",
+    ),
+    (
+        "crates/ui/src/theme",
+        "services",
+        "themes are pure presentation values and must not depend on services",
+    ),
 ];

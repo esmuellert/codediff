@@ -44,7 +44,7 @@ pub fn fake_services(
             let _ = vcs_redraw.send(());
         },
         move |_, _| Ok(lists.next().unwrap_or_default()),
-        |_, _| Ok(Vec::new()),
+        |_, _, _| Ok(Vec::new()),
     ));
 
     let diff_redraw = redraw_tx.clone();
@@ -79,7 +79,7 @@ pub fn fake_vcs(lists: Vec<Vec<File>>) -> (Rc<VcsService>, Receiver<()>) {
             let _ = redraw_tx.send(());
         },
         move |_, _| Ok(lists.next().unwrap_or_default()),
-        |_, _| Ok(Vec::new()),
+        |_, _, _| Ok(Vec::new()),
     ));
     (vcs, redraws)
 }

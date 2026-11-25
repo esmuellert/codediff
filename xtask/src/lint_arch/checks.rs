@@ -246,7 +246,7 @@ fn words_of(name: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 /// Refuses a module a directory is not allowed to know about.
-/// Refuses a thread anywhere but the workers.
+/// Refuses a thread anywhere but the workers, and refuses more than one thread site per worker.
 pub fn check_threads(root: &Path, failures: &mut Vec<String>) -> Result<()> {
     let mut allowed = Vec::new();
     for name in THREAD_FILES {
@@ -259,6 +259,19 @@ pub fn check_threads(root: &Path, failures: &mut Vec<String>) -> Result<()> {
     }
     if allowed.len() < THREAD_FILES.len() {
         return Ok(());
+    }
+    for file in &allowed {
+        let text = std::fs::read_to_string(file)?;
+        let Some(code) = text.split("#[cfg(test)]").next() else {
+            continue;
+        };
+        let sites = thread_spawn_sites(code);
+        if sites > 1 {
+            failures.push(format!(
+                "{} starts {sites} threads — each worker file in `THREAD_FILES` may own at most 1 thread",
+                rel(root, file)
+            ));
+        }
     }
     for dir in ["crates", "xtask"] {
         let base = root.join(dir);
@@ -282,8 +295,9 @@ pub fn check_threads(root: &Path, failures: &mut Vec<String>) -> Result<()> {
                 if trimmed.starts_with("//") {
                     continue;
                 }
+                let stripped = without_strings(trimmed);
                 for marker in THREAD_MARKERS {
-                    if trimmed.contains(marker) {
+                    if stripped.contains(marker) {
                         failures.push(format!(
                             "{}:{} starts a thread — only a worker in `THREAD_FILES` may, \
                              so that \"which thread owns this?\" keeps an obvious answer",
@@ -296,6 +310,21 @@ pub fn check_threads(root: &Path, failures: &mut Vec<String>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Counts `thread::Builder` / standalone `thread::spawn` sites in `code`.
+fn thread_spawn_sites(code: &str) -> usize {
+    let mut sites = 0;
+    for line in code.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let stripped = without_strings(trimmed);
+        sites += stripped.matches("thread::Builder").count();
+        sites += stripped.matches("thread::spawn").count();
+    }
+    sites
 }
 
 pub fn check_blind_dirs(root: &Path, failures: &mut Vec<String>) -> Result<()> {
@@ -455,4 +484,28 @@ fn names(code: &str, word: &str) -> bool {
         from = at + word.len();
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thread_spawn_sites;
+
+    #[test]
+    fn thread_spawn_sites_counts_builder_chain_as_one_and_flags_second_spawn() {
+        let one_worker = r#"
+            // thread::spawn in a comment is ignored
+            let label = "thread::Builder in a string is ignored";
+            thread::Builder::new()
+                .name("vcs".to_owned())
+                .spawn(move || {})
+                .expect("starts");
+        "#;
+        assert_eq!(thread_spawn_sites(one_worker), 1);
+
+        let two_spawns = format!(
+            "{one_worker}
+std::thread::spawn(|| {{}});"
+        );
+        assert_eq!(thread_spawn_sites(&two_spawns), 2);
+    }
 }

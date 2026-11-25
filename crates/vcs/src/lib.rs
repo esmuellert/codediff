@@ -14,4 +14,4 @@ mod repository;
 
 pub use error::{Error, Result};
 pub use repo::Repo;
-pub use repository::{Commit, CommitOrder, Repository, RevisionRange};
+pub use repository::{Commit, CommitOrder, CommitScope, Repository, RevisionRange, find_commit};

@@ -6,21 +6,24 @@ use std::rc::Rc;
 
 use loom::{Scope, use_effect, use_memo, use_state};
 
-use crate::Commit;
 use crate::services::{Resource, VcsService, WatcherService};
+use crate::{Commit, CommitScope};
 
 pub(super) const BATCH_SIZE: usize = 500;
 pub(super) const PREFETCH_MARGIN: usize = 100;
 
 struct BatchRequest {
     generation: u32,
+    commit_scope: CommitScope,
     skip: usize,
     resource: Resource<Vec<Commit>>,
 }
 
 impl PartialEq for BatchRequest {
     fn eq(&self, other: &Self) -> bool {
-        self.generation == other.generation && self.skip == other.skip
+        self.generation == other.generation
+            && self.commit_scope == other.commit_scope
+            && self.skip == other.skip
     }
 }
 
@@ -28,6 +31,7 @@ impl PartialEq for BatchRequest {
 pub(super) fn use_commits(
     scope: &mut Scope,
     repo: &Rc<Path>,
+    commit_scope: CommitScope,
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
 ) -> (Rc<Vec<Commit>>, Option<Rc<dyn Fn()>>) {
@@ -54,14 +58,18 @@ pub(super) fn use_commits(
 
     let repo_for_first = Rc::clone(repo);
     let vcs_for_first = vcs.map(Rc::clone);
-    let first_batch = use_memo(scope, (Rc::clone(repo), refreshes), move || {
-        vcs_for_first.map(|vcs| {
-            (
-                vcs.list_commits(&repo_for_first, 0, BATCH_SIZE + 1),
-                Cell::new(false),
-            )
-        })
-    });
+    let first_batch = use_memo(
+        scope,
+        (Rc::clone(repo), commit_scope, refreshes),
+        move || {
+            vcs_for_first.map(|vcs| {
+                (
+                    vcs.list_commits(&repo_for_first, commit_scope, 0, BATCH_SIZE + 1),
+                    Cell::new(false),
+                )
+            })
+        },
+    );
 
     // Synchronous Frame-0 read when `VcsService` already holds a prewarmed first page.
     let mut effective_commits = Rc::clone(&commits);
@@ -103,22 +111,25 @@ pub(super) fn use_commits(
         .as_ref()
         .is_some_and(|(res, _)| res.is_ready());
 
-    // Clear any stale in-flight pagination batch when repo or refreshes advances.
-    use_effect(scope, (Rc::clone(repo), refreshes), move || {
-        set_extra_batch.update(|pending| {
-            if pending
-                .as_ref()
-                .is_some_and(|req| req.generation != refreshes)
-            {
-                *pending = None;
-            }
-        });
-    });
+    // Clear any stale in-flight pagination batch when repo, scope, or refreshes advances.
+    use_effect(
+        scope,
+        (Rc::clone(repo), commit_scope, refreshes),
+        move || {
+            set_extra_batch.update(|pending| {
+                if pending.as_ref().is_some_and(|req| {
+                    req.generation != refreshes || req.commit_scope != commit_scope
+                }) {
+                    *pending = None;
+                }
+            });
+        },
+    );
 
     let first_for_effect = Rc::clone(&first_batch);
     use_effect(
         scope,
-        (Rc::clone(repo), refreshes, first_ready),
+        (Rc::clone(repo), commit_scope, refreshes, first_ready),
         move || {
             let Some((res, consumed)) = first_for_effect.as_ref().as_ref() else {
                 return;
@@ -146,12 +157,14 @@ pub(super) fn use_commits(
 
     let active_extra = extra_batch
         .as_ref()
-        .filter(|req| req.generation == refreshes)
+        .filter(|req| req.generation == refreshes && req.commit_scope == commit_scope)
         .map(Rc::clone);
     let extra_ready = active_extra
         .as_ref()
         .is_some_and(|req| req.resource.is_ready());
-    let extra_key = active_extra.as_ref().map(|req| (req.generation, req.skip));
+    let extra_key = active_extra
+        .as_ref()
+        .map(|req| (req.generation, req.commit_scope, req.skip));
 
     let extra_for_effect = active_extra.clone();
     use_effect(scope, (extra_key, extra_ready), move || {
@@ -195,16 +208,20 @@ pub(super) fn use_commits(
             let current_len = effective_commits.len();
             Rc::new(move || {
                 set_extra_batch.update(|pending| {
-                    if pending
-                        .as_ref()
-                        .is_some_and(|req| req.generation == refreshes)
-                    {
+                    if pending.as_ref().is_some_and(|req| {
+                        req.generation == refreshes && req.commit_scope == commit_scope
+                    }) {
                         return;
                     }
-                    let resource =
-                        vcs_for_more.list_commits(&repo_for_more, current_len, BATCH_SIZE + 1);
+                    let resource = vcs_for_more.list_commits(
+                        &repo_for_more,
+                        commit_scope,
+                        current_len,
+                        BATCH_SIZE + 1,
+                    );
                     *pending = Some(Rc::new(BatchRequest {
                         generation: refreshes,
+                        commit_scope,
                         skip: current_len,
                         resource,
                     }));
