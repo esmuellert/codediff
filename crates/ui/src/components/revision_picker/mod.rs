@@ -4,6 +4,7 @@
 mod build;
 pub mod commit_graph;
 mod commits;
+mod entry;
 mod header;
 mod search;
 mod worktree;
@@ -21,15 +22,13 @@ use loom::{
     use_scroll, use_state,
 };
 
-use self::build::{DisplayRow, PickerPool, RevisionList, build_list};
-use self::commit_graph::{
-    BoundaryEntry, BoundaryEntryProps, Entry, EntryProps, LONG_EDGE_THRESHOLD, SymbolSet,
-    graph_with_threshold,
-};
+use self::build::{ListItem, PickerPool, RevisionList, build_list};
+use self::commit_graph::{CommitGraph, DEFAULT_MAX_EDGE_SPAN, SymbolSet};
 use self::commits::{BATCH_SIZE, PREFETCH_MARGIN, use_commits};
+use self::entry::{ContinuationEntry, ContinuationEntryProps, Entry, EntryProps};
 use self::header::header;
 use self::search::{use_refs, use_search_commits};
-use self::worktree::{WorktreeRow, WorktreeRowProps};
+use self::worktree::{WorktreeEntry, WorktreeEntryProps};
 use self::worktree_summary::use_worktree_summary;
 use super::context::Ui;
 use super::revisions::{RevisionSide, apply_picked_revision, initial_for_side};
@@ -167,8 +166,8 @@ impl PickerState {
         } else {
             prev.saturating_add(delta as usize).min(total - 1)
         };
-        if let Some(row_y) = current_list.row_for_candidate(next) {
-            scroll.keep_y_visible(row_y as u32, SCROLLOFF);
+        if let Some(item_y) = current_list.item_for_candidate(next) {
+            scroll.keep_y_visible(item_y as u32, SCROLLOFF);
         }
         self.selected = next;
         if self.query.trim().is_empty() {
@@ -182,8 +181,8 @@ impl PickerState {
             return;
         }
         let next = if to_end { total - 1 } else { 0 };
-        if let Some(row_y) = current_list.row_for_candidate(next) {
-            scroll.keep_y_visible(row_y as u32, 0);
+        if let Some(item_y) = current_list.item_for_candidate(next) {
+            scroll.keep_y_visible(item_y as u32, 0);
         }
         self.selected = next;
         if self.query.trim().is_empty() {
@@ -254,13 +253,11 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     });
 
     let (node_ref, size) = use_measure(scope);
-    let long_edge_threshold = usize::from(size.height).max(LONG_EDGE_THRESHOLD);
+    let max_edge_span = usize::from(size.height).max(DEFAULT_MAX_EDGE_SPAN);
     let commits_for_graph = Rc::clone(commits);
-    let built = use_memo(
-        scope,
-        (Rc::clone(commits), long_edge_threshold),
-        move || graph_with_threshold(&commits_for_graph, long_edge_threshold),
-    );
+    let graph = use_memo(scope, (Rc::clone(commits), max_edge_span), move || {
+        CommitGraph::with_max_edge_span(&commits_for_graph, max_edge_span)
+    });
 
     let pool_for_list = Rc::clone(&pool);
     let query_for_list = picker.query.clone();
@@ -287,23 +284,23 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
         _ => None,
     };
 
-    let has_boundary = !filtering && built.has_boundary_row();
-    let row_count = (list.rows.len() + usize::from(has_boundary)) as u32;
+    let has_continuation = !filtering && graph.has_continuation();
+    let item_count = (list.items.len() + usize::from(has_continuation)) as u32;
     use_layout_effect(scope, (), move || {
         if let Some(handle) = *node_ref.current() {
             handle.focus();
         }
     });
     let (view, scroll) = use_scroll(scope, || ScrollOffset::ZERO);
-    let header_rows: u16 = if picker.searching { 2 } else { 1 };
-    let viewport_rows = size.height.saturating_sub(header_rows);
+    let header_lines: u16 = if picker.searching { 2 } else { 1 };
+    let viewport_lines = size.height.saturating_sub(header_lines);
     let top_line = view.clamped_offset().y;
-    let visible_start = top_line.min(row_count.saturating_sub(1));
+    let visible_start = top_line.min(item_count.saturating_sub(1));
     let visible_count = u32::from(size.height).saturating_add(4);
 
-    let selected_row = list.row_for_candidate(active_selected).unwrap_or(0);
-    let viewport_bottom = (top_line + u32::from(viewport_rows)) as usize;
-    let reach = selected_row.max(viewport_bottom);
+    let selected_item = list.item_for_candidate(active_selected).unwrap_or(0);
+    let viewport_bottom = (top_line + u32::from(viewport_lines)) as usize;
+    let reach = selected_item.max(viewport_bottom);
     let should_prefetch = !filtering
         && load_more.is_some()
         && commits.len() >= BATCH_SIZE
@@ -332,7 +329,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
             current_scope,
             first_hash.clone(),
             size.height,
-            row_count,
+            item_count,
         ),
         move || {
             let needs_scope_keep_visible = !filtering
@@ -348,17 +345,17 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                     }
                 });
             }
-            if has_commits && !initial_scrolled && size.height > 0 && row_count > 0 {
-                if let Some(row_y) = list_for_initial.row_for_candidate(active_selected) {
-                    scroll.keep_y_visible(row_y as u32, SCROLLOFF);
+            if has_commits && !initial_scrolled && size.height > 0 && item_count > 0 {
+                if let Some(item_y) = list_for_initial.item_for_candidate(active_selected) {
+                    scroll.keep_y_visible(item_y as u32, SCROLLOFF);
                 }
                 set_initial_scrolled.set(true);
             } else if needs_scope_keep_visible
                 && size.height > 0
-                && row_count > 0
-                && let Some(row_y) = list_for_initial.row_for_candidate(active_selected)
+                && item_count > 0
+                && let Some(item_y) = list_for_initial.item_for_candidate(active_selected)
             {
-                scroll.keep_y_visible(row_y as u32, SCROLLOFF);
+                scroll.keep_y_visible(item_y as u32, SCROLLOFF);
             }
         },
     );
@@ -366,23 +363,23 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     let summary_text = worktree_summary.clone().unwrap_or_else(|| Rc::from(""));
 
     let entries: Vec<LoomNode> = list
-        .rows
+        .items
         .iter()
         .skip(visible_start as usize)
         .take(visible_count as usize)
         .enumerate()
-        .map(|(offset, row)| {
+        .map(|(offset, item)| {
             let line = visible_start as usize + offset;
-            match row {
-                DisplayRow::Worktree { candidate_index } => rsx! {
-                    WorktreeRow {
+            match item {
+                ListItem::Worktree { candidate_index } => rsx! {
+                    WorktreeEntry {
                         key: line,
                         summary: Rc::clone(&summary_text),
                         filtering,
                         selected: *candidate_index == active_selected,
                     }
                 },
-                DisplayRow::Separator => rsx! {
+                ListItem::Separator => rsx! {
                     Divider {
                         key: line,
                         symbol: "─",
@@ -395,15 +392,19 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                         ..
                     }
                 },
-                DisplayRow::Commit {
+                ListItem::Commit {
                     commit_index,
                     graph_index,
                     candidate_index,
                 } => {
                     let cells = match graph_index {
-                        Some(index) => {
-                            built.row_cells(*index, commits, size.width, selected_hash, symbol_set)
-                        }
+                        Some(index) => graph.clipped_cells(
+                            *index,
+                            commits,
+                            size.width,
+                            selected_hash,
+                            symbol_set,
+                        ),
                         None => Rc::from([]),
                     };
                     rsx! {
@@ -419,14 +420,14 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
         })
         .collect();
     let mut entries = entries;
-    if has_boundary
-        && (list.rows.len() as u32) >= visible_start
-        && (list.rows.len() as u32) < visible_start.saturating_add(visible_count)
+    if has_continuation
+        && (list.items.len() as u32) >= visible_start
+        && (list.items.len() as u32) < visible_start.saturating_add(visible_count)
     {
         entries.push(rsx! {
-            BoundaryEntry {
-                key: list.rows.len(),
-                cells: built.boundary_cells(symbol_set),
+            ContinuationEntry {
+                key: list.items.len(),
+                cells: graph.continuation_cells(symbol_set),
             }
         });
     }
@@ -481,7 +482,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                     bubble = Bubble::Stop;
                     return;
                 }
-                if let Some(delta) = page_step(pressed, viewport_rows) {
+                if let Some(delta) = page_step(pressed, viewport_lines) {
                     state.move_by(delta, init_ref, &current_list, scroll);
                     bubble = Bubble::Stop;
                     return;
@@ -538,8 +539,8 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                     state.move_by(-1, init_ref, &current_list, scroll);
                     bubble = Bubble::Stop;
                 }
-                k if page_step(k, viewport_rows).is_some() => {
-                    if let Some(delta) = page_step(k, viewport_rows) {
+                k if page_step(k, viewport_lines).is_some() => {
+                    if let Some(delta) = page_step(k, viewport_lines) {
                         state.move_by(delta, init_ref, &current_list, scroll);
                     }
                     bubble = Bubble::Stop;
@@ -606,8 +607,8 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
         if mouse.button != Some(MouseButton::Left) {
             return Bubble::Continue;
         }
-        let row_index = (top_line + u32::from(mouse.local.y)) as usize;
-        let Some(candidate) = list_for_mouse.candidate_at_row(row_index) else {
+        let item_index = (top_line + u32::from(mouse.local.y)) as usize;
+        let Some(candidate) = list_for_mouse.candidate_at_item(item_index) else {
             return Bubble::Stop;
         };
         let mut opened: Option<Rev> = None;
@@ -695,7 +696,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                 horizontal: false,
                 vertical: true,
                 wheel_step: 3,
-                content_height: Some(row_count),
+                content_height: Some(item_count),
                 content_offset: ScrollOffset { x: 0, y: visible_start },
                 listeners: list_mouse_listeners,
                 layout: Layout { grow: 1, fill: Some(base), ..Default::default() },
@@ -734,9 +735,9 @@ fn plain_character(pressed: KeyCombination) -> Option<char> {
     }
 }
 
-fn page_step(pressed: KeyCombination, viewport_rows: u16) -> Option<isize> {
-    let full = usize::from(viewport_rows.saturating_sub(1).max(1)) as isize;
-    let half = usize::from((viewport_rows / 2).max(1)) as isize;
+fn page_step(pressed: KeyCombination, viewport_lines: u16) -> Option<isize> {
+    let full = usize::from(viewport_lines.saturating_sub(1).max(1)) as isize;
+    let half = usize::from((viewport_lines / 2).max(1)) as isize;
     if pressed == key!(pagedown) {
         Some(full)
     } else if pressed == key!(pageup) {

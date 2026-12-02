@@ -3,11 +3,11 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use super::lanes::{Graph, GraphPipe, LANE_COLOUR_COUNT, PipeStep};
+use super::lanes::{CommitGraph, GraphPipe, LANE_COLOR_COUNT, PipeStep};
 use crate::Commit;
 
-pub const MARKER_COLOUR: u8 = LANE_COLOUR_COUNT as u8;
-pub const HIGHLIGHT_COLOUR: u8 = (LANE_COLOUR_COUNT + 1) as u8;
+pub const DEFAULT_COLOR: u8 = LANE_COLOR_COUNT as u8;
+pub const HIGHLIGHT_COLOR: u8 = (LANE_COLOR_COUNT + 1) as u8;
 
 const BD_HORIZ: &str = "\u{f5d0}";
 const BD_VERT: &str = "\u{f5d1}";
@@ -23,30 +23,25 @@ pub enum SymbolSet {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphCell {
-    pub first: &'static str,
-    pub first_colour: u8,
-    pub second: &'static str,
-    pub second_colour: u8,
+    pub node: &'static str,
+    pub node_color: u8,
+    pub link: &'static str,
+    pub link_color: u8,
 }
 
 impl Default for GraphCell {
     fn default() -> Self {
-        Self::new(" ", MARKER_COLOUR, " ", MARKER_COLOUR)
+        Self::new(" ", DEFAULT_COLOR, " ", DEFAULT_COLOR)
     }
 }
 
 impl GraphCell {
-    const fn new(
-        first: &'static str,
-        first_colour: u8,
-        second: &'static str,
-        second_colour: u8,
-    ) -> Self {
+    const fn new(node: &'static str, node_color: u8, link: &'static str, link_color: u8) -> Self {
         Self {
-            first,
-            first_colour,
-            second,
-            second_colour,
+            node,
+            node_color,
+            link,
+            link_color,
         }
     }
 }
@@ -54,13 +49,13 @@ impl GraphCell {
 pub fn format_cells(cells: &[GraphCell]) -> String {
     let mut text = String::with_capacity(cells.len() * 6);
     for cell in cells {
-        text.push_str(cell.first);
-        text.push_str(cell.second);
+        text.push_str(cell.node);
+        text.push_str(cell.link);
     }
     text.trim_end().to_owned()
 }
 
-impl Graph {
+impl CommitGraph {
     pub fn cells(
         &self,
         index: usize,
@@ -71,14 +66,14 @@ impl Graph {
         let (Some(pipes), Some(commit)) = (self.pipe_sets.get(index), commits.get(index)) else {
             return Rc::from([]);
         };
-        let selected_row = selected_hash
+        let selected_index = selected_hash
             .and_then(|hash| commits.iter().position(|entry| entry.hash.as_str() == hash));
-        let routed = route_row(
+        let routed = route_cells(
             pipes,
             index,
-            self.commit_positions[index],
+            self.commit_lanes[index],
             commit.parents.len() > 1,
-            selected_row,
+            selected_index,
             symbol_set,
         );
         let mut out: Vec<GraphCell> = routed
@@ -89,7 +84,7 @@ impl Graph {
         Rc::from(out)
     }
 
-    pub fn row_cells(
+    pub fn clipped_cells(
         &self,
         index: usize,
         commits: &[Commit],
@@ -103,14 +98,14 @@ impl Graph {
         while tight.len() > 1
             && tight
                 .last()
-                .is_some_and(|cell| cell.first == " " && cell.second == " ")
+                .is_some_and(|cell| cell.node == " " && cell.link == " ")
         {
             tight.pop();
         }
 
         let cap_columns = usize::from(pane_width / 3).max(6);
         let max_cells = (cap_columns / 2).max(3);
-        let commit_lane = self.commit_positions.get(index).copied().unwrap_or(0);
+        let commit_lane = self.commit_lanes.get(index).copied().unwrap_or(0);
         if tight.is_empty() || (tight.len() <= max_cells && commit_lane < max_cells) {
             return Rc::from(tight);
         }
@@ -123,9 +118,9 @@ impl Graph {
         let is_merge = commits
             .get(index)
             .is_some_and(|commit| commit.parents.len() > 1);
-        let commit_colour = tight
+        let commit_color = tight
             .get(commit_lane)
-            .map_or(MARKER_COLOUR, |cell| cell.first_colour);
+            .map_or(DEFAULT_COLOR, |cell| cell.node_color);
 
         tight.truncate(pipe_limit.min(tight.len()));
         let overflow_cell = if commit_lane >= pipe_limit {
@@ -135,20 +130,20 @@ impl Graph {
                 (SymbolSet::BoxDrawing, true) => "◎",
                 (SymbolSet::BoxDrawing, false) => "○",
             };
-            GraphCell::new(fade_glyph, commit_colour, rescued_dot, commit_colour)
+            GraphCell::new(fade_glyph, commit_color, rescued_dot, commit_color)
         } else {
-            let fade_colour = tight
+            let fade_color = tight
                 .last()
-                .filter(|cell| cell.second != " ")
-                .map_or(MARKER_COLOUR, |cell| cell.second_colour);
-            GraphCell::new(fade_glyph, fade_colour, " ", MARKER_COLOUR)
+                .filter(|cell| cell.link != " ")
+                .map_or(DEFAULT_COLOR, |cell| cell.link_color);
+            GraphCell::new(fade_glyph, fade_color, " ", DEFAULT_COLOR)
         };
         tight.push(overflow_cell);
         Rc::from(tight)
     }
 
-    pub fn boundary_cells(&self, symbol_set: SymbolSet) -> Rc<[GraphCell]> {
-        let Some(max_lane) = self.boundary_pipes.iter().map(|(lane, _)| *lane).max() else {
+    pub fn continuation_cells(&self, symbol_set: SymbolSet) -> Rc<[GraphCell]> {
+        let Some(max_lane) = self.continuation_pipes.iter().map(|(lane, _)| *lane).max() else {
             return Rc::from([]);
         };
         let glyph = match symbol_set {
@@ -156,8 +151,8 @@ impl Graph {
             SymbolSet::BoxDrawing => "┆",
         };
         let mut out = vec![GraphCell::default(); max_lane + 1];
-        for &(lane, colour) in &self.boundary_pipes {
-            out[lane] = GraphCell::new(glyph, colour, " ", MARKER_COLOUR);
+        for &(lane, color) in &self.continuation_pipes {
+            out[lane] = GraphCell::new(glyph, color, " ", DEFAULT_COLOR);
         }
         Rc::from(out)
     }
@@ -193,8 +188,8 @@ struct RoutedCell {
     coalesced_left: bool,
     coalesced_right: bool,
     marker: Marker,
-    colour: u8,
-    right_colour: Option<u8>,
+    color: u8,
+    right_color: Option<u8>,
 }
 
 impl Default for RoutedCell {
@@ -209,38 +204,38 @@ impl Default for RoutedCell {
             coalesced_left: false,
             coalesced_right: false,
             marker: Marker::Connection,
-            colour: MARKER_COLOUR,
-            right_colour: None,
+            color: DEFAULT_COLOR,
+            right_color: None,
         }
     }
 }
 
 impl RoutedCell {
-    fn set_left(&mut self, colour: u8) {
+    fn set_left(&mut self, color: u8) {
         self.left = true;
         if self.up == Vertical::None && self.down == Vertical::None {
-            self.colour = colour;
+            self.color = color;
         }
     }
 
-    fn set_right(&mut self, colour: u8) {
+    fn set_right(&mut self, color: u8) {
         self.right = true;
-        self.right_colour = Some(colour);
+        self.right_color = Some(color);
     }
 
-    fn set_horizontal(&mut self, colour: u8) {
+    fn set_horizontal(&mut self, color: u8) {
         self.horizontal = true;
-        self.set_left(colour);
-        self.set_right(colour);
+        self.set_left(color);
+        self.set_right(color);
     }
 }
 
-fn route_row(
+fn route_cells(
     pipes: &[GraphPipe],
-    row: usize,
+    commit_index: usize,
     commit_lane: usize,
     is_merge: bool,
-    selected_row: Option<usize>,
+    selected_index: Option<usize>,
     symbol_set: SymbolSet,
 ) -> Vec<RoutedCell> {
     let max_lane = pipes
@@ -251,38 +246,38 @@ fn route_row(
         .max(commit_lane);
     let mut cells = vec![RoutedCell::default(); max_lane + 1];
 
-    let commit_colour = pipes
+    let commit_color = pipes
         .iter()
         .find(|pipe| pipe.step == PipeStep::Starts && pipe.from == pipe.to)
         .or_else(|| pipes.iter().find(|pipe| pipe.step == PipeStep::Starts))
-        .map(|pipe| pipe.colour);
+        .map(|pipe| pipe.color);
 
-    let highlight_selected = row
+    let highlight_selected = commit_index
         .checked_sub(1)
-        .is_none_or(|prev| Some(prev) != selected_row)
+        .is_none_or(|prev| Some(prev) != selected_index)
         || pipes.iter().any(|pipe| {
-            pipe.source_row == selected_row
+            pipe.source == selected_index
                 && (pipe.step != PipeStep::Terminates || pipe.from != pipe.to)
         });
 
     let (selected_pipes, normal_pipes): (Vec<_>, Vec<_>) = pipes.iter().partition(|pipe| {
-        highlight_selected && selected_row.is_some() && pipe.source_row == selected_row
+        highlight_selected && selected_index.is_some() && pipe.source == selected_index
     });
 
     draw_pipe_layer(&mut cells, &normal_pipes, commit_lane, None);
-    if let Some(colour) = commit_colour
+    if let Some(color) = commit_color
         && normal_pipes
             .iter()
             .any(|pipe| pipe.step == PipeStep::Starts && !pipe.coalesced)
     {
-        cells[commit_lane].colour = colour;
+        cells[commit_lane].color = color;
     }
 
     draw_pipe_layer(
         &mut cells,
         &selected_pipes,
         commit_lane,
-        Some(HIGHLIGHT_COLOUR),
+        Some(HIGHLIGHT_COLOR),
     );
 
     if symbol_set == SymbolSet::BranchDrawing {
@@ -296,10 +291,10 @@ fn route_row(
                     && cell.down == Vertical::Straight
                     && !cell.coalesced_left
                     && !cell.coalesced_right
-                    && cell.colour != HIGHLIGHT_COLOUR
+                    && cell.color != HIGHLIGHT_COLOR
                 {
                     cell.horizontal_on_top = true;
-                    cell.colour = HIGHLIGHT_COLOUR;
+                    cell.color = HIGHLIGHT_COLOR;
                 }
             }
         }
@@ -320,12 +315,12 @@ fn route_row(
     } else {
         Marker::Commit
     };
-    if selected_row == Some(row) {
-        cells[commit_lane].colour = HIGHLIGHT_COLOUR;
-    } else if cells[commit_lane].colour != HIGHLIGHT_COLOUR
-        && let Some(colour) = commit_colour
+    if selected_index == Some(commit_index) {
+        cells[commit_lane].color = HIGHLIGHT_COLOR;
+    } else if cells[commit_lane].color != HIGHLIGHT_COLOR
+        && let Some(color) = commit_color
     {
-        cells[commit_lane].colour = colour;
+        cells[commit_lane].color = color;
     }
 
     cells
@@ -335,29 +330,29 @@ fn draw_pipe_layer(
     cells: &mut [RoutedCell],
     group: &[&GraphPipe],
     commit_lane: usize,
-    override_colour: Option<u8>,
+    override_color: Option<u8>,
 ) {
     for pipe in group
         .iter()
         .filter(|pipe| pipe.step == PipeStep::Starts && !pipe.coalesced)
     {
-        render_pipe(cells, pipe, override_colour.unwrap_or(pipe.colour));
+        render_pipe(cells, pipe, override_color.unwrap_or(pipe.color));
     }
 
     for pipe in group.iter().filter(|pipe| pipe.step != PipeStep::Starts) {
-        let colour = override_colour.unwrap_or(pipe.colour);
+        let color = override_color.unwrap_or(pipe.color);
         if pipe.step == PipeStep::Terminates && pipe.from == commit_lane && pipe.to == commit_lane {
-            if pipe.source_row.is_some() {
+            if pipe.source.is_some() {
                 cells[commit_lane].up = Vertical::Straight;
-                if let Some(forced) = override_colour {
-                    cells[commit_lane].colour = forced;
+                if let Some(forced) = override_color {
+                    cells[commit_lane].color = forced;
                 }
             }
             continue;
         }
-        render_pipe(cells, pipe, colour);
-        if override_colour.is_some() && pipe.to == commit_lane {
-            cells[commit_lane].colour = colour;
+        render_pipe(cells, pipe, color);
+        if override_color.is_some() && pipe.to == commit_lane {
+            cells[commit_lane].color = color;
         }
     }
 
@@ -365,19 +360,19 @@ fn draw_pipe_layer(
         .iter()
         .filter(|pipe| pipe.step == PipeStep::Starts && pipe.coalesced)
     {
-        render_pipe(cells, pipe, override_colour.unwrap_or(pipe.colour));
+        render_pipe(cells, pipe, override_color.unwrap_or(pipe.color));
     }
 }
 
-fn render_pipe(cells: &mut [RoutedCell], pipe: &GraphPipe, colour: u8) {
+fn render_pipe(cells: &mut [RoutedCell], pipe: &GraphPipe, color: u8) {
     let left = pipe.left();
     let right = pipe.right();
     if left != right {
         for cell in &mut cells[(left + 1)..right] {
-            cell.set_horizontal(colour);
+            cell.set_horizontal(color);
         }
-        cells[left].set_right(colour);
-        cells[right].set_left(colour);
+        cells[left].set_right(color);
+        cells[right].set_left(color);
     }
 
     let destination = &mut cells[pipe.to];
@@ -386,13 +381,13 @@ fn render_pipe(cells: &mut [RoutedCell], pipe: &GraphPipe, colour: u8) {
             destination.marker = Marker::FadeOut;
             destination.up = Vertical::Straight;
             destination.down = Vertical::None;
-            destination.colour = colour;
+            destination.color = color;
         }
         PipeStep::FadeIn => {
             destination.marker = Marker::FadeIn;
             destination.up = Vertical::None;
             destination.down = Vertical::Straight;
-            destination.colour = colour;
+            destination.color = color;
         }
         PipeStep::Starts if pipe.coalesced => {
             if pipe.from > pipe.to {
@@ -400,18 +395,18 @@ fn render_pipe(cells: &mut [RoutedCell], pipe: &GraphPipe, colour: u8) {
             } else if pipe.from < pipe.to {
                 destination.coalesced_left = true;
             }
-            destination.colour = colour;
+            destination.color = color;
         }
         _ => {
             if matches!(pipe.step, PipeStep::Starts | PipeStep::Continues) && pipe.has_target {
                 cells[pipe.to].down = direction_towards(pipe.to, pipe.from);
-                cells[pipe.to].colour = colour;
+                cells[pipe.to].color = color;
             }
             if matches!(pipe.step, PipeStep::Terminates | PipeStep::Continues)
-                && pipe.source_row.is_some()
+                && pipe.source.is_some()
             {
                 cells[pipe.from].up = direction_towards(pipe.from, pipe.to);
-                cells[pipe.from].colour = colour;
+                cells[pipe.from].color = color;
             }
         }
     }
@@ -426,23 +421,23 @@ fn direction_towards(from_lane: usize, towards_lane: usize) -> Vertical {
 }
 
 fn resolve_cell(cell: &RoutedCell, symbol_set: SymbolSet) -> GraphCell {
-    let (first, second) = match symbol_set {
+    let (node, link) = match symbol_set {
         SymbolSet::BoxDrawing => box_cell_glyphs(cell),
         SymbolSet::BranchDrawing => branch_cell_glyphs(cell),
     };
-    let second_colour = if second == " " {
-        MARKER_COLOUR
+    let link_color = if link == " " {
+        DEFAULT_COLOR
     } else {
-        cell.right_colour.unwrap_or(cell.colour)
+        cell.right_color.unwrap_or(cell.color)
     };
-    GraphCell::new(first, cell.colour, second, second_colour)
+    GraphCell::new(node, cell.color, link, link_color)
 }
 
 fn box_cell_glyphs(cell: &RoutedCell) -> (&'static str, &'static str) {
     if matches!(cell.marker, Marker::FadeOut | Marker::FadeIn) {
         return ("┆", if cell.right { "─" } else { " " });
     }
-    let (first, second) = box_connection_glyphs(
+    let (node, link) = box_connection_glyphs(
         cell.up != Vertical::None,
         cell.down != Vertical::None,
         cell.left,
@@ -451,34 +446,34 @@ fn box_cell_glyphs(cell: &RoutedCell) -> (&'static str, &'static str) {
         cell.coalesced_right,
     );
     match cell.marker {
-        Marker::Commit => ("○", second),
-        Marker::Merge => ("◎", second),
-        _ => (first, second),
+        Marker::Commit => ("○", link),
+        Marker::Merge => ("◎", link),
+        _ => (node, link),
     }
 }
 
 fn branch_cell_glyphs(cell: &RoutedCell) -> (&'static str, &'static str) {
     let has_up = cell.up != Vertical::None;
     let has_down = cell.down != Vertical::None;
-    let second = if cell.right { BD_HORIZ } else { " " };
+    let link = if cell.right { BD_HORIZ } else { " " };
 
     match cell.marker {
-        Marker::FadeOut => return (BD_FADE_DOWN, second),
-        Marker::FadeIn => return (BD_FADE_UP, second),
+        Marker::FadeOut => return (BD_FADE_DOWN, link),
+        Marker::FadeIn => return (BD_FADE_UP, link),
         Marker::Commit | Marker::Merge => {
             let outline = cell.marker == Marker::Merge;
-            let first = branch_commit_glyph(has_up, has_down, cell.left, cell.right, outline);
-            return (first, second);
+            let node = branch_commit_glyph(has_up, has_down, cell.left, cell.right, outline);
+            return (node, link);
         }
         Marker::Connection => {}
     }
 
     if cell.horizontal_on_top {
-        return (BD_HORIZ, second);
+        return (BD_HORIZ, link);
     }
 
     if cell.up == Vertical::Straight && cell.down == Vertical::Straight {
-        let first = if cell.coalesced_left && cell.coalesced_right {
+        let node = if cell.coalesced_left && cell.coalesced_right {
             "\u{f5e6}"
         } else if cell.coalesced_right && !cell.horizontal {
             "\u{f5db}"
@@ -487,19 +482,19 @@ fn branch_cell_glyphs(cell: &RoutedCell) -> (&'static str, &'static str) {
         } else {
             BD_VERT
         };
-        return (first, second);
+        return (node, link);
     }
 
     let is_fork = (cell.coalesced_left && cell.coalesced_right)
         || (cell.down == Vertical::ToRight && cell.left && !cell.horizontal)
         || (cell.down == Vertical::ToLeft && cell.right && !cell.horizontal);
     if !has_up && has_down && is_fork {
-        return ("\u{f5e2}", second);
+        return ("\u{f5e2}", link);
     }
 
     let fallback = box_connection_glyphs(has_up, has_down, cell.left, cell.right, false, false).0;
-    let first = branch_connection_glyph(cell.up, cell.down, cell.horizontal).unwrap_or(fallback);
-    (first, second)
+    let node = branch_connection_glyph(cell.up, cell.down, cell.horizontal).unwrap_or(fallback);
+    (node, link)
 }
 
 const fn branch_commit_glyph(

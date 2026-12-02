@@ -1,4 +1,4 @@
-//! Pinned `Working tree` row for [`super::RevisionPicker`].
+//! Pinned `Working tree` entry for [`super::RevisionPicker`].
 
 use std::rc::Rc;
 
@@ -13,7 +13,7 @@ const LABEL: &str = "Working tree";
 const MARKER_WIDTH: u16 = 2;
 
 #[component]
-pub(super) fn WorktreeRow(
+pub(super) fn WorktreeEntry(
     scope: &mut Scope,
     summary: Rc<str>,
     filtering: bool,

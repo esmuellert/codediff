@@ -1,4 +1,4 @@
-//! Pure candidate and display-row construction for [`super::RevisionPicker`].
+//! Pure candidate and list-item construction for [`super::RevisionPicker`].
 
 use std::rc::Rc;
 
@@ -6,9 +6,9 @@ use file_types::Rev;
 
 use crate::Commit;
 
-/// One row in the scrollable revision list.
+/// One item in the scrollable revision list.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum DisplayRow {
+pub(super) enum ListItem {
     Worktree {
         candidate_index: usize,
     },
@@ -20,32 +20,32 @@ pub(super) enum DisplayRow {
     },
 }
 
-/// Selectable candidates and the display rows that frame them.
+/// Selectable candidates and the list items that frame them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RevisionList {
     pub candidates: Vec<Rev>,
     pub commits: Vec<Commit>,
-    pub rows: Vec<DisplayRow>,
+    pub items: Vec<ListItem>,
 }
 
 impl RevisionList {
-    pub fn row_for_candidate(&self, candidate: usize) -> Option<usize> {
-        self.rows.iter().position(|row| match row {
-            DisplayRow::Worktree { candidate_index }
-            | DisplayRow::Commit {
+    pub fn item_for_candidate(&self, candidate: usize) -> Option<usize> {
+        self.items.iter().position(|item| match item {
+            ListItem::Worktree { candidate_index }
+            | ListItem::Commit {
                 candidate_index, ..
             } => *candidate_index == candidate,
-            DisplayRow::Separator => false,
+            ListItem::Separator => false,
         })
     }
 
-    pub fn candidate_at_row(&self, row_index: usize) -> Option<usize> {
-        match self.rows.get(row_index)? {
-            DisplayRow::Worktree { candidate_index }
-            | DisplayRow::Commit {
+    pub fn candidate_at_item(&self, item_index: usize) -> Option<usize> {
+        match self.items.get(item_index)? {
+            ListItem::Worktree { candidate_index }
+            | ListItem::Commit {
                 candidate_index, ..
             } => Some(*candidate_index),
-            DisplayRow::Separator => None,
+            ListItem::Separator => None,
         }
     }
 }
@@ -65,26 +65,26 @@ pub(super) fn build_list(pool: &PickerPool, query: &str) -> RevisionList {
     let filtering = !needle.is_empty();
 
     let mut candidates = Vec::new();
-    let mut rows = Vec::new();
+    let mut items = Vec::new();
 
     if let Some(summary) = pool.worktree_summary.as_deref()
         && (!filtering || worktree_matches(summary, &needle))
     {
         let candidate_index = candidates.len();
         candidates.push(Rev::Worktree);
-        rows.push(DisplayRow::Worktree { candidate_index });
+        items.push(ListItem::Worktree { candidate_index });
     }
 
     if !filtering {
         let mut commits = pool.browse.as_ref().clone();
         if !commits.is_empty() {
-            if !rows.is_empty() {
-                rows.push(DisplayRow::Separator);
+            if !items.is_empty() {
+                items.push(ListItem::Separator);
             }
             for (commit_index, commit) in commits.iter().enumerate() {
                 let candidate_index = candidates.len();
                 candidates.push(Rev::Commit(commit.hash.clone()));
-                rows.push(DisplayRow::Commit {
+                items.push(ListItem::Commit {
                     commit_index,
                     graph_index: Some(commit_index),
                     candidate_index,
@@ -96,7 +96,7 @@ pub(super) fn build_list(pool: &PickerPool, query: &str) -> RevisionList {
         return RevisionList {
             candidates,
             commits,
-            rows,
+            items,
         };
     }
 
@@ -127,13 +127,13 @@ pub(super) fn build_list(pool: &PickerPool, query: &str) -> RevisionList {
     }
 
     if !commits.is_empty() {
-        if !rows.is_empty() {
-            rows.push(DisplayRow::Separator);
+        if !items.is_empty() {
+            items.push(ListItem::Separator);
         }
         for (commit_index, commit) in commits.iter().enumerate() {
             let candidate_index = candidates.len();
             candidates.push(Rev::Commit(commit.hash.clone()));
-            rows.push(DisplayRow::Commit {
+            items.push(ListItem::Commit {
                 commit_index,
                 graph_index: None,
                 candidate_index,
@@ -148,7 +148,7 @@ pub(super) fn build_list(pool: &PickerPool, query: &str) -> RevisionList {
     RevisionList {
         candidates,
         commits,
-        rows,
+        items,
     }
 }
 
