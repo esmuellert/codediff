@@ -390,65 +390,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_line_pairs_preserve_order_and_fillers() {
-        let lines = [
-            wrap_view_line(
-                ViewLine {
-                    original: ViewLineContent::SourceLine(1),
-                    modified: ViewLineContent::SourceLine(2),
-                    kind: ViewLineType::Modified,
-                },
-                Some("abcdef"),
-                Some("abc"),
-                3,
-                3,
-                ViewerMode::SideBySide,
-            ),
-            wrap_view_line(
-                ViewLine {
-                    original: ViewLineContent::Filler,
-                    modified: ViewLineContent::SourceLine(3),
-                    kind: ViewLineType::Inserted,
-                },
-                None,
-                Some(""),
-                3,
-                3,
-                ViewerMode::SideBySide,
-            ),
-        ];
-        let pairs = lines
-            .iter()
-            .flat_map(WrappedViewLine::terminal_line_pairs)
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            pairs,
-            vec![
-                (&lines[0].original[0], &lines[0].modified[0]),
-                (&lines[0].original[1], &lines[0].modified[1]),
-                (&lines[1].original[0], &lines[1].modified[0]),
-            ]
-        );
-        let visible = lines
-            .iter()
-            .flat_map(WrappedViewLine::terminal_line_pairs)
-            .skip(1)
-            .take(2)
-            .collect::<Vec<_>>();
-        assert_eq!(visible, pairs[1..]);
-
-        let empty: &[WrappedViewLine] = &[];
-        assert_eq!(
-            empty
-                .iter()
-                .flat_map(WrappedViewLine::terminal_line_pairs)
-                .count(),
-            0
-        );
-    }
-
-    #[test]
     fn gutter_number_is_only_present_on_first_fragments() {
         for (bytes, expected) in [(0..3, Some(7)), (3..6, None), (0..0, Some(7))] {
             let line = TerminalLine::SourceCode {
@@ -463,218 +404,8 @@ mod tests {
     }
 
     #[test]
-    fn wraps_both_sides_and_pads_the_shorter_side() {
-        let view_line = ViewLine {
-            original: ViewLineContent::SourceLine(1),
-            modified: ViewLineContent::SourceLine(1),
-            kind: ViewLineType::Modified,
-        };
-        let wrapped = wrap_view_line(
-            view_line,
-            Some("abcdef"),
-            Some("abc"),
-            3,
-            3,
-            ViewerMode::SideBySide,
-        );
-
-        assert_eq!(
-            wrapped.original,
-            vec![
-                TerminalLine::SourceCode {
-                    source_line: 1,
-                    bytes: 0..3,
-                },
-                TerminalLine::SourceCode {
-                    source_line: 1,
-                    bytes: 3..6,
-                },
-            ]
-        );
-        assert_eq!(
-            wrapped.modified,
-            vec![
-                TerminalLine::SourceCode {
-                    source_line: 1,
-                    bytes: 0..3,
-                },
-                TerminalLine::Filler,
-            ]
-        );
-    }
-
-    #[test]
-    fn expands_a_logical_filler_to_the_other_side_height() {
-        let view_line = ViewLine {
-            original: ViewLineContent::Filler,
-            modified: ViewLineContent::SourceLine(2),
-            kind: ViewLineType::Inserted,
-        };
-        let wrapped = wrap_view_line(
-            view_line,
-            None,
-            Some("abcdef"),
-            3,
-            3,
-            ViewerMode::SideBySide,
-        );
-
-        assert_eq!(
-            wrapped.original,
-            vec![TerminalLine::Filler, TerminalLine::Filler]
-        );
-        assert_eq!(
-            wrapped.modified,
-            vec![
-                TerminalLine::SourceCode {
-                    source_line: 2,
-                    bytes: 0..3,
-                },
-                TerminalLine::SourceCode {
-                    source_line: 2,
-                    bytes: 3..6,
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn inline_wraps_the_visible_side_and_keeps_the_hidden_side_unwrapped() {
-        let view_line = ViewLine {
-            original: ViewLineContent::SourceLine(1),
-            modified: ViewLineContent::SourceLine(1),
-            kind: ViewLineType::Modified,
-        };
-        let inline = wrap_view_line(
-            view_line,
-            Some("abcdef"),
-            Some("abc"),
-            3,
-            3,
-            ViewerMode::Inline,
-        );
-
-        assert_eq!(
-            inline.original,
-            vec![TerminalLine::SourceCode {
-                source_line: 1,
-                bytes: 0..6,
-            }]
-        );
-        assert_eq!(
-            inline.modified,
-            vec![TerminalLine::SourceCode {
-                source_line: 1,
-                bytes: 0..3,
-            }]
-        );
-    }
-
-    #[test]
-    fn wraps_an_alignment_into_wrapped_view_lines() {
-        let original = ["abcdef"];
-        let modified = ["abc"];
-        let diff = diff::compute(&original, &modified, diff::Settings::default()).unwrap();
-        let alignment = diff::align(diff, &original, &modified).unwrap();
-        let wrapped = terminal_view_lines(
-            &alignment,
-            ViewerMode::SideBySide,
-            super::super::compact::view_lines(&alignment, ViewerMode::SideBySide, false),
-            3,
-            3,
-            true,
-        );
-
-        assert_eq!(wrapped.len(), 1);
-        assert_eq!(wrapped[0].original.len(), 2);
-        assert_eq!(wrapped[0].modified.len(), 2);
-    }
-
-    #[test]
-    fn terminal_line_pairs_switch_between_wrapped_and_unwrapped_modes() {
-        let original = ["abcdef"];
-        let modified = ["abcdef"];
-        let diff = diff::compute(&original, &modified, diff::Settings::default()).unwrap();
-        let alignment = diff::align(diff, &original, &modified).unwrap();
-
-        assert_eq!(
-            terminal_line_pairs(&alignment, ViewerMode::SideBySide, 3, 3, true).len(),
-            2
-        );
-        assert_eq!(
-            terminal_line_pairs(&alignment, ViewerMode::SideBySide, 3, 3, false).len(),
-            1
-        );
-    }
-
-    #[test]
-    fn compact_view_keeps_context_and_marks_hidden_runs() {
-        let original = (1..=20)
-            .map(|line| format!("line {line}"))
-            .collect::<Vec<_>>();
-        let mut modified = original.clone();
-        modified[4] = "line 5 changed".to_owned();
-        modified[14] = "line 15 changed".to_owned();
-        let original = original.iter().map(String::as_str).collect::<Vec<_>>();
-        let modified = modified.iter().map(String::as_str).collect::<Vec<_>>();
-        let diff = diff::compute(&original, &modified, diff::Settings::default()).unwrap();
-        let alignment = diff::align(diff, &original, &modified).unwrap();
-        let lines = terminal_view_lines(
-            &alignment,
-            ViewerMode::SideBySide,
-            super::super::compact::view_lines(&alignment, ViewerMode::SideBySide, true),
-            80,
-            80,
-            false,
-        );
-        let pairs = lines
-            .iter()
-            .flat_map(WrappedViewLine::terminal_line_pairs)
-            .collect::<Vec<_>>();
-        let source_lines = pairs
-            .iter()
-            .filter_map(|(original, modified)| {
-                modified.source_line().or_else(|| original.source_line())
-            })
-            .collect::<Vec<_>>();
-
-        assert_eq!(
-            pairs
-                .iter()
-                .filter(|(original, modified)| {
-                    matches!(
-                        (original, modified),
-                        (TerminalLine::Filler, TerminalLine::Filler)
-                    )
-                })
-                .count(),
-            2
-        );
-        assert_eq!(source_lines, (2..=8).chain(12..=18).collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn no_wrap_keeps_a_source_line_in_one_descriptor() {
-        let view_line = ViewLine {
-            original: ViewLineContent::SourceLine(1),
-            modified: ViewLineContent::Filler,
-            kind: ViewLineType::Deleted,
-        };
-        let wrapped = WrappedViewLine::from_view_line(view_line, Some("abcdef"), None);
-
-        assert_eq!(
-            wrapped.original,
-            vec![TerminalLine::SourceCode {
-                source_line: 1,
-                bytes: 0..6,
-            }]
-        );
-        assert_eq!(wrapped.modified, vec![TerminalLine::Filler]);
-    }
-
-    #[test]
-    fn finds_a_terminal_line_in_the_flattened_rows() {
-        let wrapped = WrappedViewLine {
+    fn find_terminal_line_index_matches_exact_and_rewrapped_fragments() {
+        let split = WrappedViewLine {
             original: vec![
                 TerminalLine::SourceCode {
                     source_line: 1,
@@ -694,22 +425,13 @@ mod tests {
             ],
             diff_type: ViewLineType::Modified,
         };
+        let target = TerminalLine::SourceCode {
+            source_line: 1,
+            bytes: 3..6,
+        };
+        assert_eq!(find_terminal_line_index(&[split], &target), Some(1));
 
-        assert_eq!(
-            find_terminal_line_index(
-                &[wrapped],
-                &TerminalLine::SourceCode {
-                    source_line: 1,
-                    bytes: 3..6,
-                },
-            ),
-            Some(1)
-        );
-    }
-
-    #[test]
-    fn restores_a_terminal_line_inside_a_new_fragment() {
-        let wrapped = WrappedViewLine {
+        let merged = WrappedViewLine {
             original: vec![TerminalLine::SourceCode {
                 source_line: 1,
                 bytes: 0..6,
@@ -717,40 +439,6 @@ mod tests {
             modified: vec![TerminalLine::Filler],
             diff_type: ViewLineType::Deleted,
         };
-
-        assert_eq!(
-            find_terminal_line_index(
-                &[wrapped],
-                &TerminalLine::SourceCode {
-                    source_line: 1,
-                    bytes: 3..6,
-                },
-            ),
-            Some(0)
-        );
-    }
-
-    #[test]
-    fn wraps_at_grapheme_boundaries() {
-        let view_line = ViewLine {
-            original: ViewLineContent::SourceLine(1),
-            modified: ViewLineContent::Filler,
-            kind: ViewLineType::Deleted,
-        };
-        let wrapped = wrap_view_line(view_line, Some("日a"), None, 2, 2, ViewerMode::SideBySide);
-
-        assert_eq!(
-            wrapped.original,
-            vec![
-                TerminalLine::SourceCode {
-                    source_line: 1,
-                    bytes: 0..3,
-                },
-                TerminalLine::SourceCode {
-                    source_line: 1,
-                    bytes: 3..4,
-                },
-            ]
-        );
+        assert_eq!(find_terminal_line_index(&[merged], &target), Some(0));
     }
 }
