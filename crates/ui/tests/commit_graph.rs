@@ -742,3 +742,79 @@ fn clipped_cells_trims_trailing_blanks_caps_at_one_third_and_rescues_clipped_com
     let r3_bx = built.clipped_cells(3, &commits, 30, None, SymbolSet::BoxDrawing);
     assert_eq!((r3_bx[4].node, r3_bx[4].link), ("┈", "○"));
 }
+
+#[test]
+fn jump_target_resolves_fork_base_on_merges_and_side_branches_including_foxtrot_and_out_of_slice() {
+    // 1. Standard trunk merge + multi-commit side branch + root commit
+    let mut head = commit("head", &["m1"]);
+    head.current = true;
+    head.branches = vec!["main".to_owned()];
+    let m1 = commit("m1", &["t2", "s2"]);
+    let s2 = commit("s2", &["s1"]);
+    let s1 = commit("s1", &["fork_base"]);
+    let t2 = commit("t2", &["t1"]);
+    let t1 = commit("t1", &["fork_base"]);
+    let fork_base = commit("fork_base", &["root"]);
+    let root = commit("root", &[]);
+
+    let commits = vec![head, m1, s2, s1, t2, t1, fork_base, root];
+    let graph = CommitGraph::new(&commits);
+
+    // Regular trunk commit -> immediate parent
+    assert_eq!(graph.jump_target(0, &commits), Some(CommitHash::new("m1")));
+    // Trunk merge commit -> fork_base where s2..s1 diverged from trunk!
+    assert_eq!(
+        graph.jump_target(1, &commits),
+        Some(CommitHash::new("fork_base"))
+    );
+    // Top of contiguous side branch `s2` (parent `s1` is adjacent at index 3) -> teleports to `fork_base`!
+    assert_eq!(
+        graph.jump_target(2, &commits),
+        Some(CommitHash::new("fork_base"))
+    );
+    // `s1` (parent `fork_base` is non-adjacent at index 6) -> jumps directly to `fork_base`!
+    assert_eq!(
+        graph.jump_target(3, &commits),
+        Some(CommitHash::new("fork_base"))
+    );
+    // `fork_base` -> `root`; `root` -> None
+    assert_eq!(
+        graph.jump_target(6, &commits),
+        Some(CommitHash::new("root"))
+    );
+    assert_eq!(graph.jump_target(7, &commits), None);
+
+    // 2. Foxtrot merge on trunk (`parents[0]` is topic, `parents[1]` is mainline trunk):
+    //    `jump_target` traces the non-trunk topic parent (`topic1`) to its fork base (`main1`)!
+    let mut fox_merge = commit("fox_merge", &["topic1", "main1"]);
+    fox_merge.current = true;
+    fox_merge.branches = vec!["main".to_owned()];
+    let topic1 = commit("topic1", &["topic0"]);
+    let topic0 = commit("topic0", &["main1"]);
+    let mut main1 = commit("main1", &["main0"]);
+    main1.tags = vec!["v1.0.0".to_owned()];
+    let main0 = commit("main0", &[]);
+    let fox_commits = vec![fox_merge, topic1, topic0, main1, main0];
+    let fox_graph = CommitGraph::new(&fox_commits);
+    assert_eq!(
+        fox_graph.jump_target(0, &fox_commits),
+        Some(CommitHash::new("main1"))
+    );
+
+    // 3. Out-of-slice parent hash returned when side branch exits loaded window
+    let mut slice_merge = commit("slice_merge", &["trunk_1", "side_top"]);
+    slice_merge.current = true;
+    slice_merge.branches = vec!["main".to_owned()];
+    let side_top = commit("side_top", &["unloaded_fork_base"]);
+    let trunk_1 = commit("trunk_1", &["unloaded_trunk"]);
+    let slice = vec![slice_merge, side_top, trunk_1];
+    let slice_graph = CommitGraph::new(&slice);
+    assert_eq!(
+        slice_graph.jump_target(0, &slice),
+        Some(CommitHash::new("unloaded_fork_base"))
+    );
+    assert_eq!(
+        slice_graph.jump_target(1, &slice),
+        Some(CommitHash::new("unloaded_fork_base"))
+    );
+}
