@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use file_types::CommitHash;
 use ui::Commit;
 use ui::components::revision_picker::commit_graph::{
-    CommitGraph, DEFAULT_COLOR, DEFAULT_MAX_EDGE_SPAN, GraphCell, HIGHLIGHT_COLOR, SymbolSet,
-    format_cells,
+    CommitGraph, DEFAULT_COLOR, DEFAULT_MAX_EDGE_SPAN, GraphCell, HIGHLIGHT_COLOR, SpotlightTarget,
+    SymbolSet, format_cells,
 };
 
 fn commit(hash: &str, parents: &[&str]) -> Commit {
@@ -817,4 +817,189 @@ fn jump_target_resolves_fork_base_on_merges_and_side_branches_including_foxtrot_
         slice_graph.jump_target(1, &slice),
         Some(CommitHash::new("unloaded_fork_base"))
     );
+}
+
+#[test]
+fn spotlight_lights_side_branch_merges_fork_base_and_both_elided_fade_stubs_while_dimming_unrelated()
+ {
+    // Build a graph with:
+    // - `head` (0, trunk) -> `m_side` (1, trunk merge of `side_2` -> `side_1` -> `fork_base`)
+    // - `m_other` (4, trunk merge of unrelated `other_1` -> `t_mid`)
+    // - 35 trunk commits so `side_1 -> fork_base` elides with `FadeOut` (`\u{f5d4}`) and `FadeIn` (`\u{f5d5}`)!
+    let mut commits = Vec::new();
+    let mut head = commit("head", &["m_side"]);
+    head.current = true;
+    head.branches = vec!["main".to_owned()];
+    commits.push(head); // 0
+    commits.push(commit("m_side", &["m_other", "side_2"])); // 1
+    commits.push(commit("side_2", &["side_1"])); // 2
+    commits.push(commit("side_1", &["fork_base"])); // 3 (long edge > 30!)
+    commits.push(commit("m_other", &["t_01", "other_1"])); // 4
+    commits.push(commit("other_1", &["t_02"])); // 5
+
+    for idx in 1..=35 {
+        let cur = format!("t_{idx:02}");
+        let next = if idx < 35 {
+            format!("t_{:02}", idx + 1)
+        } else {
+            "fork_base".to_owned()
+        };
+        commits.push(commit(&cur, &[&next]));
+    }
+    let fork_base_idx = commits.len();
+    commits.push(commit("fork_base", &["root"]));
+    let root_idx = commits.len();
+    commits.push(commit("root", &[]));
+
+    let graph = CommitGraph::with_max_edge_span(&commits, 20);
+    let spot = graph.spotlight(
+        &commits,
+        SpotlightTarget {
+            commit_index: 2, // `side_2`
+            lane: None,
+        },
+    );
+    assert!(spot.is_active());
+
+    // Side branch (`side_2`, `side_1`), trunk merge (`m_side`), and trunk fork base (`fork_base`) are ALL lit!
+    assert!(spot.contains_commit(1), "trunk merge m_side must be lit");
+    assert!(spot.contains_commit(2), "side_2 must be lit");
+    assert!(spot.contains_commit(3), "side_1 must be lit");
+    assert!(spot.contains_commit(fork_base_idx), "fork_base must be lit");
+
+    // Unrelated commits (`head`, `m_other`, `other_1`, intermediate trunk, `root`) are dimmed!
+    assert!(!spot.contains_commit(0));
+    assert!(!spot.contains_commit(4));
+    assert!(!spot.contains_commit(5));
+    assert!(!spot.contains_commit(10));
+    assert!(!spot.contains_commit(root_idx));
+
+    // Verify `FadeOut` (`\u{f5d4}`) and `FadeIn` (`\u{f5d5}`) stubs of `side_1 -> fork_base` are NOT dimmed,
+    // while trunk pass-through pipes on intermediate commits ARE dimmed!
+    let mut saw_lit_fade_out = false;
+    let mut saw_lit_fade_in = false;
+    for idx in 0..commits.len() {
+        let cells = graph.spotlight_cells(idx, &commits, None, &spot, SymbolSet::BranchDrawing);
+        for cell in cells.iter() {
+            if cell.node == "\u{f5d4}" {
+                assert!(
+                    !cell.node_dimmed,
+                    "FadeOut stub at index {idx} must stay bright"
+                );
+                saw_lit_fade_out = true;
+            }
+            if cell.node == "\u{f5d5}" {
+                assert!(
+                    !cell.node_dimmed,
+                    "FadeIn stub at index {idx} must stay bright"
+                );
+                saw_lit_fade_in = true;
+            }
+        }
+    }
+    assert!(saw_lit_fade_out, "expected elided FadeOut stub");
+    assert!(saw_lit_fade_in, "expected elided FadeIn stub");
+
+    // Also verify hovering the pass-through pipe of `side_1` at commit 4 (`m_other`, lane 1)
+    // spotlights the exact same side branch (`side_2`, `side_1`, `m_side`, `fork_base`)!
+    let lane_spot = graph.spotlight(
+        &commits,
+        SpotlightTarget {
+            commit_index: 4,
+            lane: Some(1),
+        },
+    );
+    assert!(lane_spot.contains_commit(1));
+    assert!(lane_spot.contains_commit(2));
+    assert!(lane_spot.contains_commit(3));
+    assert!(lane_spot.contains_commit(fork_base_idx));
+    assert!(!lane_spot.contains_commit(5));
+}
+
+#[test]
+fn coalesced_shared_pipe_and_crossing_z_order_stay_bright_for_participating_branch() {
+    // Two side branches `branch_a` (lane 1) and `branch_b` (lane 2 -> coalesces into lane 1!)
+    // both fork from `fork_base` (index 8), while `branch_c` (lane 2/3) merges at `m_c` (index 3)
+    // and forks from `t_mid` (index 7), crossing horizontally over lane 1!
+    let mut head = commit("head", &["m_a"]);
+    head.current = true;
+    head.branches = vec!["main".to_owned()];
+    let m_a = commit("m_a", &["m_b", "branch_a"]); // 1: lane 0 -> starts pipe to branch_a on lane 1
+    let m_b = commit("m_b", &["m_c", "branch_b"]); // 2: lane 0 -> starts pipe to branch_b on lane 2
+    let m_c = commit("m_c", &["t_mid", "branch_c"]); // 3: lane 0 -> starts pipe to branch_c on lane 3
+    let branch_a = commit("branch_a", &["fork_base"]); // 4: lane 1 -> starts pipe to fork_base on lane 1
+    let branch_b = commit("branch_b", &["fork_base"]); // 5: lane 2 -> coalesces into lane 1 pipe!
+    let branch_c = commit("branch_c", &["t_mid"]); // 6: lane >= 2 -> crosses lane 1 pipe!
+    let mut t_mid = commit("t_mid", &["fork_base"]); // 7: lane 0
+    t_mid.tags = vec!["v1.0.0".to_owned()];
+    let fork_base = commit("fork_base", &[]); // 8: lane 0
+
+    let commits = vec![
+        head, m_a, m_b, m_c, branch_a, branch_b, branch_c, t_mid, fork_base,
+    ];
+    let graph = CommitGraph::new(&commits);
+    assert_eq!(graph.commit_lane(4), Some(1));
+    assert_eq!(graph.commit_lane(5), Some(2));
+    assert_eq!(graph.commit_lane(7), Some(0));
+
+    // 1. Spotlighting `branch_b` (index 5, which coalesced into `branch_a`'s lane 1 pipe!)
+    //    must keep the shared segment on lane 1 at indices 5, 6, 7 down to `fork_base` (8) BRIGHT!
+    let spot_b = graph.spotlight(
+        &commits,
+        SpotlightTarget {
+            commit_index: 5,
+            lane: None,
+        },
+    );
+    assert!(spot_b.contains_commit(2)); // m_b
+    assert!(spot_b.contains_commit(5)); // branch_b
+    assert!(spot_b.contains_commit(8)); // fork_base
+    assert!(!spot_b.contains_commit(4)); // branch_a is NOT lit
+
+    for idx in [5usize, 6, 7, 8] {
+        let cells = graph.spotlight_cells(idx, &commits, None, &spot_b, SymbolSet::BranchDrawing);
+        assert!(
+            !cells[1].node_dimmed,
+            "shared coalesced pipe at index {idx} lane 1 must stay lit for branch_b: {cells:?}"
+        );
+    }
+
+    // 2. Spotlighting `branch_a` (index 4) ALSO keeps the shared pipe at indices 4..=8 BRIGHT!
+    let spot_a = graph.spotlight(
+        &commits,
+        SpotlightTarget {
+            commit_index: 4,
+            lane: None,
+        },
+    );
+    for idx in [4usize, 5, 6, 7, 8] {
+        let cells = graph.spotlight_cells(idx, &commits, None, &spot_a, SymbolSet::BranchDrawing);
+        assert!(
+            !cells[1].node_dimmed,
+            "shared coalesced pipe at index {idx} lane 1 must stay lit for branch_a: {cells:?}"
+        );
+    }
+
+    // 3. Crossing Z-order: spotlighting `branch_c` (index 6) makes its horizontal merge/fork
+    //    pipes at `m_c` (index 3) and `t_mid` (index 7) cross lane 1 (`branch_a`/`branch_b` dimmed vertical pipe)
+    //    and paint `PassOver` (`\u{f5d0}` in BranchDrawing, `─` in BoxDrawing) UNDIMMED on top!
+    let spot_c = graph.spotlight(
+        &commits,
+        SpotlightTarget {
+            commit_index: 6,
+            lane: None,
+        },
+    );
+    for cross_idx in [3usize, 7] {
+        let br =
+            graph.spotlight_cells(cross_idx, &commits, None, &spot_c, SymbolSet::BranchDrawing);
+        assert_eq!(br[1].node, "\u{f5d0}", "index {cross_idx}");
+        assert!(!br[1].node_dimmed, "index {cross_idx}");
+        assert!(!br[1].link_dimmed, "index {cross_idx}");
+
+        let bx = graph.spotlight_cells(cross_idx, &commits, None, &spot_c, SymbolSet::BoxDrawing);
+        assert_eq!(bx[1].node, "─", "index {cross_idx}");
+        assert!(!bx[1].node_dimmed, "index {cross_idx}");
+        assert!(!bx[1].link_dimmed, "index {cross_idx}");
+    }
 }

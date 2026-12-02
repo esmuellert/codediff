@@ -551,3 +551,164 @@ fn search_mode_treats_p_and_backspace_as_query_edits_without_jumping() {
     h.press(key!(backspace)).force_draw();
     assert!(selected_row_containing(&mut h, "fb0d76c").is_some());
 }
+
+#[test]
+fn single_owner_spotlight_dims_unrelated_branches_via_blend_and_never_fights_stationary_mouse() {
+    use loom::crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+    use loom::{Node, Scope, Tree, component, rsx};
+    use ratatui::buffer::Buffer as Cells;
+    use ratatui::layout::Rect;
+    use ui::components::{Context, RevisionPicker, Ui, UiProps};
+    use ui::theme::{Rgb, blend};
+
+    // Build two branches:
+    // - `head` (index 0, trunk) -> `m1` (index 1, merges `side_a` -> `base`)
+    // - `m2` (index 3, merges `side_b` -> `base`)
+    let mut head = commit("head000", &["merge_a"], "head trunk commit");
+    head.current = true;
+    head.branches = vec!["main".to_owned()];
+    let merge_a = commit("merge_a", &["merge_b", "side_aa"], "merge branch A");
+    let side_aa = commit("side_aa", &["base000"], "side branch A commit");
+    let merge_b = commit("merge_b", &["base000", "side_bb"], "merge branch B");
+    let side_bb = commit("side_bb", &["base000"], "side branch B commit");
+    let base000 = commit("base000", &[], "shared base");
+
+    let commits_for_vcs = [head, merge_a, side_aa, merge_b, side_bb, base000];
+    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let vcs = Rc::new(ui::services::VcsService::fake(
+        move || {
+            let _ = redraw_tx.send(());
+        },
+        |_, _| Ok(crate::common::fake_worktree_files(2)),
+        move |_, _, limit| Ok(commits_for_vcs.iter().take(limit).cloned().collect()),
+    ));
+    vcs.warm_commits(&Rc::from(std::path::Path::new("/repo")));
+    let watcher = Rc::new(ui::services::WatcherService::fake());
+
+    #[component]
+    fn SpotlightHost(
+        scope: &mut Scope,
+        vcs: Rc<ui::services::VcsService>,
+        watcher: Rc<ui::services::WatcherService>,
+    ) -> Node {
+        let _ = scope;
+        rsx! {
+            Ui {
+                value: Context {
+                    theme: Rc::new(Theme::DARK),
+                    repo: Rc::from(std::path::Path::new("/repo")),
+                    branch_drawing: true,
+                    vcs: Some(Rc::clone(vcs)),
+                    watcher: Some(Rc::clone(watcher)),
+                    ..Context::default()
+                },
+                RevisionPicker {}
+            }
+        }
+    }
+
+    let area = Rect::new(0, 0, 100, 12);
+    let mut tree = Tree::new::<SpotlightHost>(SpotlightHostProps {
+        vcs: Rc::clone(&vcs),
+        watcher,
+    });
+    let mut buf = Cells::empty(area);
+    let draw = |tree: &mut Tree, buf: &mut Cells| {
+        for _ in 0..3 {
+            *buf = Cells::empty(area);
+            tree.draw(buf, area);
+        }
+    };
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let idle = !vcs.is_busy();
+        while redraws.try_recv().is_ok() {}
+        tree.redraw_all();
+        draw(&mut tree, &mut buf);
+        if idle && !vcs.is_busy() && redraws.try_recv().is_err() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "vcs never settled");
+        let _ = redraws.recv_timeout(std::time::Duration::from_millis(20));
+    }
+    let send_move = |tree: &mut Tree, column: u16, line: u16| {
+        tree.mouse(MouseEvent {
+            kind: MouseEventKind::Moved,
+            column,
+            row: line,
+            modifiers: KeyModifiers::NONE,
+        });
+    };
+
+    draw(&mut tree, &mut buf);
+    let theme = Theme::DARK;
+    let normal_fg = theme.tree.name;
+    let (Color::Rgb(fr, fg_g, fb), Some(Color::Rgb(br, bg_g, bb))) = (normal_fg, theme.normal.bg)
+    else {
+        panic!("expected RGB Mocha theme");
+    };
+    let dimmed_subject_fg = Color::from(blend(Rgb(fr, fg_g, fb), Rgb(br, bg_g, bb), 30));
+
+    // Screen layout:
+    // y=0: header
+    // y=1: Working tree (initially selected -> NO spotlight dimming!)
+    // y=2: separator
+    // y=3: head000 (index 0)
+    // y=4: merge_a (index 1)
+    // y=5: side_aa (index 2)
+    // y=6: merge_b (index 3)
+    // y=7: side_bb (index 4)
+    // y=8: base000 (index 5)
+    let subject_x = |buf: &Cells, y: u16, needle: &str| -> u16 {
+        let line: String = (0..area.width)
+            .map(|x| buf.cell((x, y)).unwrap().symbol())
+            .collect();
+        line[..line.find(needle).unwrap()].chars().count() as u16
+    };
+
+    // 1. When Working tree is selected (y=1), ALL commits render at 100% normal color!
+    let side_a_col = subject_x(&buf, 5, "side branch A");
+    let side_b_col = subject_x(&buf, 7, "side branch B");
+    assert_eq!(buf.cell((side_a_col, 5)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, normal_fg);
+
+    // 2. Press `j` three times -> selects `side_aa` (y=5, keyboard owns spotlight):
+    //    `merge_a` (y=4) and `base000` (y=8) stay 100% normal_fg, while `side_bb` (y=7) and `head000` (y=3) dim to ~30% blended RGB!
+    tree.press(key!(j));
+    tree.press(key!(j));
+    tree.press(key!(j));
+    draw(&mut tree, &mut buf);
+
+    let merge_a_col = subject_x(&buf, 4, "merge branch A");
+    let base_col = subject_x(&buf, 8, "shared base");
+    assert_eq!(buf.cell((merge_a_col, 4)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((base_col, 8)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, dimmed_subject_fg);
+
+    // 3. Move mouse to `side_bb` (y=7, x=15) -> MouseHover claims spotlight:
+    //    `side_bb` (y=7) and `merge_b` (y=6) light up to 100% normal_fg, while `merge_a` (y=4) dims!
+    send_move(&mut tree, 15, 7);
+    draw(&mut tree, &mut buf);
+    let merge_b_col = subject_x(&buf, 6, "merge branch B");
+    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((merge_b_col, 6)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((merge_a_col, 4)).unwrap().fg, dimmed_subject_fg);
+
+    // 4. Press `k` (moves selection from `side_aa` up to `merge_a` at y=4):
+    //    Keyboard IMMEDIATELY reclaims spotlight! And even if a duplicate/stationary mouse event
+    //    fires at the exact same `(15, 7)` cell, MouseHover does NOT steal spotlight back!
+    tree.press(key!(k));
+    send_move(&mut tree, 15, 7); // stationary cell (15, 7) — must be ignored!
+    draw(&mut tree, &mut buf);
+    assert_eq!(buf.cell((side_a_col, 5)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, dimmed_subject_fg);
+
+    // 5. Moving mouse to a genuinely new cell — hovering the pass-through pipe of `side_aa`
+    //    at `merge_b` (y=6, lane 1 -> x=3) — spotlights branch A (`side_aa` + `merge_a`)!
+    send_move(&mut tree, 3, 6);
+    draw(&mut tree, &mut buf);
+    assert_eq!(buf.cell((side_a_col, 5)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((merge_a_col, 4)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, dimmed_subject_fg);
+}

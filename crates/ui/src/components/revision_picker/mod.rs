@@ -21,8 +21,12 @@ use loom::{
 };
 
 use self::build::{ListItem, PickerPool, RevisionList, build_list};
-use self::commit_graph::{CommitGraph, DEFAULT_MAX_EDGE_SPAN, SymbolSet};
-use self::entry::{ContinuationEntry, ContinuationEntryProps, Entry, EntryProps};
+use self::commit_graph::{
+    CommitGraph, DEFAULT_MAX_EDGE_SPAN, Spotlight, SpotlightTarget, SymbolSet,
+};
+use self::entry::{
+    ContinuationEntry, ContinuationEntryProps, Entry, EntryProps, max_graph_width_for_pane,
+};
 use self::header::header;
 use self::worktree::{WorktreeEntry, WorktreeEntryProps};
 use self::worktree_summary::use_worktree_summary;
@@ -62,6 +66,16 @@ struct PendingJump {
     batches_used: usize,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum SpotlightOwner {
+    #[default]
+    Keyboard,
+    MouseHover {
+        item_index: usize,
+        lane: Option<usize>,
+    },
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct PickerState {
     scope: CommitScope,
@@ -72,6 +86,8 @@ struct PickerState {
     saved_browse: Option<SavedBrowse>,
     jump_stack: Vec<JumpEntry>,
     pending_jump: Option<PendingJump>,
+    spotlight_owner: SpotlightOwner,
+    last_mouse_cell: Option<(u16, u16)>,
 }
 
 impl PickerState {
@@ -92,12 +108,14 @@ impl PickerState {
         }
         self.jump_stack.clear();
         self.pending_jump = None;
+        self.spotlight_owner = SpotlightOwner::Keyboard;
         self.selected = 0;
         self.scope = toggle_commit_scope(self.scope);
     }
 
     fn open_search(&mut self, initial: Option<&Rev>, current_list: &RevisionList, top_line: u32) {
         self.pending_jump = None;
+        self.spotlight_owner = SpotlightOwner::Keyboard;
         let current = self.active_index(initial, current_list);
         self.selected = current;
         if self.browse_anchor.is_none() {
@@ -114,6 +132,7 @@ impl PickerState {
 
     fn close_search(&mut self, browse_list: RevisionList, scroll: ScrollHandle) {
         self.pending_jump = None;
+        self.spotlight_owner = SpotlightOwner::Keyboard;
         let restored = if let Some(saved) = self.saved_browse.take() {
             scroll.scroll_to(saved.scroll_offset);
             clamp_index(saved.selected, browse_list.candidates.len())
@@ -175,6 +194,7 @@ impl PickerState {
         scroll: ScrollHandle,
     ) {
         self.pending_jump = None;
+        self.spotlight_owner = SpotlightOwner::Keyboard;
         let total = current_list.candidates.len();
         if total == 0 {
             return;
@@ -196,6 +216,7 @@ impl PickerState {
 
     fn jump_to(&mut self, to_end: bool, current_list: &RevisionList, scroll: ScrollHandle) {
         self.pending_jump = None;
+        self.spotlight_owner = SpotlightOwner::Keyboard;
         let total = current_list.candidates.len();
         if total == 0 {
             return;
@@ -219,6 +240,7 @@ impl PickerState {
         scroll: ScrollHandle,
     ) -> Option<ScrollOffset> {
         let (graph, commits, can_load_more) = graph;
+        self.spotlight_owner = SpotlightOwner::Keyboard;
         if !self.query.trim().is_empty() {
             return None;
         }
@@ -276,6 +298,7 @@ impl PickerState {
         scroll: ScrollHandle,
     ) -> Option<ScrollOffset> {
         self.pending_jump = None;
+        self.spotlight_owner = SpotlightOwner::Keyboard;
         let entry = self.jump_stack.pop()?;
         if let Some(candidate) = current_list
             .candidates
@@ -371,6 +394,46 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
         Some(Rev::Commit(hash)) => Some(hash.as_str()),
         _ => None,
     };
+
+    let spotlight_target: Option<SpotlightTarget> = if filtering || picker.searching {
+        None
+    } else {
+        match picker.spotlight_owner {
+            SpotlightOwner::Keyboard => match list
+                .item_for_candidate(active_selected)
+                .and_then(|idx| list.items.get(idx))
+            {
+                Some(ListItem::Commit {
+                    graph_index: Some(graph_idx),
+                    ..
+                }) => Some(SpotlightTarget {
+                    commit_index: *graph_idx,
+                    lane: None,
+                }),
+                _ => None,
+            },
+            SpotlightOwner::MouseHover { item_index, lane } => match list.items.get(item_index) {
+                Some(ListItem::Commit {
+                    graph_index: Some(graph_idx),
+                    ..
+                }) => Some(SpotlightTarget {
+                    commit_index: *graph_idx,
+                    lane,
+                }),
+                _ => None,
+            },
+        }
+    };
+    let graph_for_spotlight = Rc::clone(&graph);
+    let commits_for_spotlight = Rc::clone(commits);
+    let spotlight = use_memo(
+        scope,
+        (Rc::clone(&graph), Rc::clone(commits), spotlight_target),
+        move || match spotlight_target {
+            Some(target) => graph_for_spotlight.spotlight(&commits_for_spotlight, target),
+            None => Spotlight::NONE,
+        },
+    );
 
     let has_continuation = !filtering && graph.has_continuation();
     let show_loading_row = !filtering && commits_loading && !list.items.is_empty();
@@ -566,15 +629,19 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                     graph_index,
                     candidate_index,
                 } => {
-                    let cells = match graph_index {
-                        Some(index) => graph.clipped_cells(
-                            *index,
-                            commits,
-                            size.width,
-                            selected_hash,
-                            symbol_set,
+                    let (cells, dimmed) = match graph_index {
+                        Some(index) => (
+                            graph.clipped_spotlight_cells(
+                                *index,
+                                commits,
+                                size.width,
+                                selected_hash,
+                                &spotlight,
+                                symbol_set,
+                            ),
+                            !spotlight.contains_commit(*index),
                         ),
-                        None => Rc::from([]),
+                        None => (Rc::from([]), false),
                     };
                     rsx! {
                         Entry {
@@ -582,6 +649,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                             commit: list.commits[*commit_index].clone(),
                             cells,
                             selected: *candidate_index == active_selected,
+                            dimmed,
                         }
                     }
                 }
@@ -596,7 +664,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
         entries.push(rsx! {
             ContinuationEntry {
                 key: list.items.len(),
-                cells: graph.continuation_cells(symbol_set),
+                cells: graph.continuation_spotlight_cells(commits.len(), &spotlight, symbol_set),
             }
         });
     }
@@ -813,44 +881,75 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     let list_for_mouse = Rc::clone(&list);
     let revision_range_for_mouse = ctx.revision_range.clone();
     let initial_for_mouse = initial.clone();
-    let list_mouse_listeners = Listeners::new().on_mouse_down(move |mouse| {
-        if mouse.button != Some(MouseButton::Left) {
-            return Bubble::Continue;
-        }
-        let item_index = (top_line + u32::from(mouse.local.y)) as usize;
-        let Some(candidate) = list_for_mouse.candidate_at_item(item_index) else {
-            return Bubble::Stop;
-        };
-        let mut opened: Option<Rev> = None;
-        set_picker.update(|state| {
-            state.pending_jump = None;
-            let prev = state.active_index(initial_for_mouse.as_ref(), &list_for_mouse);
-            if candidate == prev {
-                opened = list_for_mouse.candidates.get(candidate).cloned();
-            } else {
-                state.selected = candidate;
-                if state.query.trim().is_empty() {
-                    state.browse_anchor = list_for_mouse.candidates.get(candidate).cloned();
+    let list_for_hover = Rc::clone(&list);
+    let graph_for_hover = Rc::clone(&graph);
+    let commits_for_hover = Rc::clone(commits);
+    let pane_width = size.width;
+    let list_mouse_listeners = Listeners::new()
+        .on_mouse_move(move |mouse| {
+            if mouse.button.is_some() {
+                return Bubble::Continue;
+            }
+            let cell = (mouse.at.x, mouse.at.y);
+            let item_index = (top_line + u32::from(mouse.local.y)) as usize;
+            let lane = hovered_graph_lane(
+                mouse.local.x,
+                pane_width,
+                symbol_set,
+                list_for_hover.items.get(item_index),
+                &graph_for_hover,
+                &commits_for_hover,
+            );
+            set_picker.update(|state| {
+                if state.last_mouse_cell == Some(cell) {
+                    return;
+                }
+                state.last_mouse_cell = Some(cell);
+                state.spotlight_owner = SpotlightOwner::MouseHover { item_index, lane };
+            });
+            Bubble::Continue
+        })
+        .on_mouse_down(move |mouse| {
+            if mouse.button != Some(MouseButton::Left) {
+                return Bubble::Continue;
+            }
+            let cell = (mouse.at.x, mouse.at.y);
+            let item_index = (top_line + u32::from(mouse.local.y)) as usize;
+            let Some(candidate) = list_for_mouse.candidate_at_item(item_index) else {
+                return Bubble::Stop;
+            };
+            let mut opened: Option<Rev> = None;
+            set_picker.update(|state| {
+                state.pending_jump = None;
+                state.last_mouse_cell = Some(cell);
+                state.spotlight_owner = SpotlightOwner::Keyboard;
+                let prev = state.active_index(initial_for_mouse.as_ref(), &list_for_mouse);
+                if candidate == prev {
+                    opened = list_for_mouse.candidates.get(candidate).cloned();
+                } else {
+                    state.selected = candidate;
+                    if state.query.trim().is_empty() {
+                        state.browse_anchor = list_for_mouse.candidates.get(candidate).cloned();
+                    }
+                }
+            });
+            if let Some(rev) = opened {
+                if let (Some(side), Some(set_range)) = (picking, set_revision_range)
+                    && let Some(next_range) = apply_picked_revision(
+                        side,
+                        rev,
+                        &revision_range_for_mouse,
+                        &list_for_mouse.commits,
+                    )
+                {
+                    set_range.set(next_range);
+                }
+                if let Some(set_picking) = set_picking {
+                    set_picking.set(None);
                 }
             }
+            Bubble::Stop
         });
-        if let Some(rev) = opened {
-            if let (Some(side), Some(set_range)) = (picking, set_revision_range)
-                && let Some(next_range) = apply_picked_revision(
-                    side,
-                    rev,
-                    &revision_range_for_mouse,
-                    &list_for_mouse.commits,
-                )
-            {
-                set_range.set(next_range);
-            }
-            if let Some(set_picking) = set_picking {
-                set_picking.set(None);
-            }
-        }
-        Bubble::Stop
-    });
 
     let list_for_scope = Rc::clone(&list);
     let initial_for_scope = initial.clone();
@@ -992,4 +1091,46 @@ fn projected_scroll_offset(
         x: current.x,
         y: top.min(last_top),
     }
+}
+
+fn hovered_graph_lane(
+    local_x: u16,
+    pane_width: u16,
+    symbol_set: SymbolSet,
+    item: Option<&ListItem>,
+    graph: &CommitGraph,
+    commits: &[crate::Commit],
+) -> Option<usize> {
+    let Some(ListItem::Commit {
+        graph_index: Some(graph_idx),
+        ..
+    }) = item
+    else {
+        return None;
+    };
+    if local_x < 1 {
+        return None;
+    }
+    let max_graph_width = max_graph_width_for_pane(pane_width);
+    let right = 1u16.saturating_add(max_graph_width);
+    if local_x >= right {
+        return None;
+    }
+    let cells = graph.clipped_cells(*graph_idx, commits, pane_width, None, symbol_set);
+    let offset = local_x - 1;
+    let lane = usize::from(offset / 2);
+    let cell = cells.get(lane)?;
+    let fade_glyph = match symbol_set {
+        SymbolSet::BranchDrawing => "\u{f5d2}",
+        SymbolSet::BoxDrawing => "┈",
+    };
+    if cell.node == fade_glyph {
+        return graph.commit_lane(*graph_idx).filter(|&cl| cl >= lane);
+    }
+    let on_glyph = if offset.is_multiple_of(2) {
+        cell.node != " "
+    } else {
+        cell.link != " " && local_x < right
+    };
+    on_glyph.then_some(lane)
 }
