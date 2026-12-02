@@ -265,6 +265,34 @@ fn real_directory_cards_keep_every_row_when_scrolled_down_and_back_up() {
             terminal.parser.screen().contents(),
         )
         .unwrap();
+        let card_tops: Vec<usize> = reference
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, row)| row_text(row).starts_with('╭').then_some(idx))
+            .collect();
+        let card_bottoms: Vec<usize> = reference
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, row)| row_text(row).starts_with('╰').then_some(idx))
+            .collect();
+        assert_eq!(card_tops.len(), 2);
+        assert_eq!(card_bottoms.len(), 2);
+        let expected_window = |top: usize, height: usize| -> Vec<Row> {
+            let idx = card_tops.partition_point(|&t| t <= top) - 1;
+            let c_top = card_tops[idx];
+            let c_bot = card_bottoms[idx];
+            let c_height = c_bot - c_top + 1;
+            let mut ys: Vec<usize> = (top..top + height).collect();
+            if c_height >= 4 && c_top < top {
+                if top + 2 <= c_bot {
+                    ys[0] = c_top;
+                    ys[1] = c_top + 1;
+                } else if top + 1 == c_bot {
+                    ys[0] = c_top + 1;
+                }
+            }
+            ys.into_iter().map(|ry| reference[ry].clone()).collect()
+        };
         terminal.resize(ROWS);
         let viewport_height = usize::from(ROWS - 4);
         let max_top = content_height - viewport_height;
@@ -272,13 +300,13 @@ fn real_directory_cards_keep_every_row_when_scrolled_down_and_back_up() {
         for direction in [1, -1] {
             loop {
                 if top == 15 {
-                    let expected: Vec<_> = reference[top..top + 20].iter().map(row_text).collect();
+                    let expected: Vec<_> = expected_window(top, 20).iter().map(row_text).collect();
                     terminal.resize(24);
                     terminal.wait_for_pane(24, &expected);
                     let resized: Vec<_> = terminal.pane(24).iter().map(row_text).collect();
                     assert_eq!(resized, expected, "resized at {top}: {layout} wrap={wrap}");
                     terminal.resize(ROWS);
-                    let expected = &reference[top..top + viewport_height];
+                    let expected = expected_window(top, viewport_height);
                     let expected_text: Vec<_> = expected.iter().map(row_text).collect();
                     for expanded in [false, true] {
                         terminal.send(b"\x1b[<0;4;4M\x1b[<0;4;4m");
@@ -307,7 +335,7 @@ fn real_directory_cards_keep_every_row_when_scrolled_down_and_back_up() {
                         }
                     }
                 }
-                let expected = &reference[top..top + viewport_height];
+                let expected = expected_window(top, viewport_height);
                 let expected_text: Vec<_> = expected.iter().map(row_text).collect();
                 terminal.wait_for_pane(ROWS, &expected_text);
                 let actual = terminal.pane(ROWS);
@@ -330,7 +358,7 @@ fn real_directory_cards_keep_every_row_when_scrolled_down_and_back_up() {
                     "terminal lost rows: layout={layout} top={top} direction={direction}; captures: {}",
                     artifacts.display()
                 );
-                for (y, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                for (y, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
                     for (x, (actual, expected)) in actual.iter().zip(expected).enumerate() {
                         assert_eq!(
                             actual.fgcolor(),

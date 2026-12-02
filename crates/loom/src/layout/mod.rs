@@ -36,6 +36,10 @@ pub struct Layout {
     pub fill: Option<Style>,
     /// `overflow: hidden` — children get rectangles no larger than this node's.
     pub clip: bool,
+    /// `position: sticky` — pins to the enclosing scroll viewport's top edge
+    /// (stacking below any earlier pinned sibling), bounded by its parent's
+    /// bottom edge.
+    pub sticky: bool,
     /// Removes the node from layout and paint while retaining its scope.
     pub hidden: bool,
 }
@@ -55,6 +59,7 @@ impl Default for Layout {
             pad: Edges::default(),
             fill: None,
             clip: false,
+            sticky: false,
             hidden: false,
         }
     }

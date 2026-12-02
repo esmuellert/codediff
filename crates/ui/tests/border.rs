@@ -68,7 +68,7 @@ fn a_border_draws_rounded_corners() {
 }
 
 #[component]
-fn ScrolledBorder(scope: &mut Scope) -> Node {
+fn ScrolledBorder(scope: &mut Scope, sticky: bool) -> Node {
     let (view, handle) = use_scroll(scope, || ScrollOffset::ZERO);
     rsx! {
         Scroll {
@@ -78,7 +78,12 @@ fn ScrolledBorder(scope: &mut Scope) -> Node {
             layout: Layout { grow: 1, ..Default::default() },
             ..,
             Border {
-                layout: Layout { basis: Basis::Length(7), shrink: 0, ..Default::default() },
+                layout: Layout {
+                    basis: Basis::Length(7),
+                    shrink: 0,
+                    sticky: *sticky,
+                    ..Default::default()
+                },
                 Column {
                     layout: Layout { grow: 1, ..Default::default() },
                     ..,
@@ -93,7 +98,8 @@ fn ScrolledBorder(scope: &mut Scope) -> Node {
 
 #[test]
 fn a_scrolled_border_does_not_draw_its_offscreen_top_edge() {
-    let mut h = Harness::new::<ScrolledBorder>(ScrolledBorderProps {}, 10, 4).provide::<Ui>(ctx());
+    let mut h = Harness::new::<ScrolledBorder>(ScrolledBorderProps { sticky: false }, 10, 4)
+        .provide::<Ui>(ctx());
     h.force_draw().force_draw();
     assert!(h.screen_line(0).starts_with('╭'));
 
@@ -101,6 +107,35 @@ fn a_scrolled_border_does_not_draw_its_offscreen_top_edge() {
     let top = h.screen_line(0);
     assert!(top.starts_with('│'), "{top:?}");
     assert!(top.ends_with('│'), "{top:?}");
+}
+
+#[test]
+fn a_sticky_border_pins_its_top_edge_until_its_bottom_edge_pushes_it_off() {
+    let mut h = Harness::new::<ScrolledBorder>(ScrolledBorderProps { sticky: true }, 10, 4)
+        .provide::<Ui>(ctx());
+    h.force_draw().force_draw();
+    assert!(h.screen_line(0).starts_with('╭'));
+
+    // `ScrolledBorder` has height 11 (`7 + 4`), `wheel_step: 3` -> at `scroll_y = 3`, `bottom = 7 >= 2`:
+    // top edge stays pinned at row 0!
+    h.wheel(1, 1, 1).force_draw();
+    let top = h.screen_line(0);
+    assert!(top.starts_with('╭') && top.ends_with('╮'), "{top:?}");
+
+    // Resize viewport to 2 (`max_y = 9`) and scroll to `scroll_y = 9` (`bottom = 1`, right above `╰───╯` at row 1):
+    // top edge pushes off to reveal `│...│`!
+    h.resize(10, 2).force_draw();
+    h.wheel(1, 1, 1).wheel(1, 1, 1).force_draw();
+    let push_off_top = h.screen_line(0);
+    let push_off_bottom = h.screen_line(1);
+    assert!(
+        push_off_top.starts_with('│') && push_off_top.ends_with('│'),
+        "{push_off_top:?}"
+    );
+    assert!(
+        push_off_bottom.starts_with('╰') && push_off_bottom.ends_with('╯'),
+        "{push_off_bottom:?}"
+    );
 }
 
 #[test]
@@ -143,4 +178,33 @@ fn a_focused_border_has_a_different_colour() {
         focused_corner.fg, unfocused_corner.fg,
         "focused and unfocused borders have different colours"
     );
+}
+
+#[test]
+fn focusing_an_inner_border_leaves_an_outer_border_unfocused() {
+    let mut nested = Harness::new::<Border>(
+        BorderProps {
+            layout: Layout {
+                grow: 1,
+                ..Default::default()
+            },
+            children: vec![rsx! {
+                Border {
+                    layout: Layout { grow: 1, ..Default::default() },
+                    Focusable {}
+                }
+            }],
+        },
+        14,
+        7,
+    )
+    .provide::<Ui>(ctx());
+    for _ in 0..4 {
+        nested.force_draw();
+    }
+
+    let focused_fg = Theme::DARK.normal.patch(Theme::DARK.border_focused).fg;
+    let unfocused_fg = Theme::DARK.normal.patch(Theme::DARK.border).fg;
+    assert_eq!(nested.style_at(0, 0).fg, unfocused_fg);
+    assert_eq!(nested.style_at(1, 1).fg, focused_fg);
 }

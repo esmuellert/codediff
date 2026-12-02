@@ -229,11 +229,12 @@ fn a_change_that_leaves_the_text_the_same_keeps_the_directory_cards_in_place() {
         codediff.press(b"\x1b[<65;90;15M", &[]);
     }
     wait_until("the cards to scroll", || {
-        codediff
-            .screen()
-            .lines()
-            .nth(3)
-            .is_some_and(|line| line.contains(" 14 a line 14 "))
+        let screen = codediff.screen();
+        let mut lines = screen.lines();
+        lines.nth(4).is_some_and(|line| line.contains("M src/a.rs"))
+            && lines
+                .next()
+                .is_some_and(|line| line.contains(" 16 a line 16 "))
     });
     let screen_before = codediff.screen();
     let listings = codediff.count_in_log("listed files");
