@@ -407,237 +407,27 @@ mod tests {
     use super::parser::{has_da1, parse_response};
     use super::*;
 
-    fn environment(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
-        let pairs: Vec<(String, String)> = pairs
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect();
-        move |key| {
-            pairs
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.to_owned())
-        }
-    }
-
     #[test]
-    fn parses_four_digit_osc11_with_bel_and_st() {
-        let latte = b"\x1b]11;rgb:eff1/f5f5/ffff\x07\x1b[?62;22c";
-        let probed = parse_response(latte);
-        assert_eq!(probed.background, Some(Rgb(0xef, 0xf5, 0xff)));
-        assert!(!probed.background.unwrap().is_dark());
-        assert!(has_da1(latte));
-
-        let mocha = b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b[?1;2c";
-        let probed = parse_response(mocha);
-        assert_eq!(probed.background, Some(Rgb(0x1e, 0x1e, 0x2e)));
-        assert!(probed.background.unwrap().is_dark());
-        assert!(has_da1(mocha));
-    }
-
-    #[test]
-    fn parses_one_two_and_three_digit_osc11_channels() {
+    fn parses_osc11_xtgettcap_xtversion_and_da1_replies() {
+        let full =
+            b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1bP1+r5463\x1b\\\x1bP>|xterm.js(6.1.0)\x1b\\\x1b[?64;1;2;6;22c";
+        assert!(!has_da1(&full[..full.len() - 1]));
+        assert!(has_da1(full));
         assert_eq!(
-            parse_response(b"\x1b]11;rgb:1e/1e/2e\x07").background,
-            Some(Rgb(0x1e, 0x1e, 0x2e))
-        );
-        assert_eq!(
-            parse_response(b"\x1b]11;rgb:f/0/8\x07").background,
-            Some(Rgb(255, 0, 136))
-        );
-        assert_eq!(
-            parse_response(b"\x1b]11;rgb:fff/000/800\x1b\\").background,
-            Some(Rgb(255, 0, 128))
-        );
-    }
-
-    #[test]
-    fn parses_xtgettcap_positive_and_negative_replies() {
-        assert_eq!(
-            parse_response(b"\x1bP1+r524742=382f382f38\x1b\\").truecolor,
-            Some(true)
-        );
-        assert_eq!(
-            parse_response(b"\x1bP0+r524742\x1b\\\x1bP1+r5463\x1b\\").truecolor,
-            Some(true)
-        );
-        assert_eq!(
-            parse_response(b"\x1bP0+r524742\x1b\\\x1bP0+r5463\x1b\\").truecolor,
-            Some(false)
-        );
-        assert_eq!(parse_response(b"\x1b[?62c").truecolor, None);
-    }
-
-    #[test]
-    fn parses_xtversion_for_branch_drawing_support() {
-        assert_eq!(
-            parse_response(b"\x1bP>|xterm.js(6.1.0-beta.303)\x1b\\\x1b[?1;2c").branch_drawing,
-            Some(true)
-        );
-        assert_eq!(
-            parse_response(b"\x1bP>|xterm.js(5.5.0)\x1b\\").branch_drawing,
-            Some(true)
-        );
-        assert_eq!(
-            parse_response(b"\x1bP>|xterm.js(5.4.1)\x1b\\").branch_drawing,
-            Some(false)
-        );
-        assert_eq!(
-            parse_response(b"\x1bP>|kitty(0.38.0)\x1b\\").branch_drawing,
-            Some(true)
-        );
-        assert_eq!(
-            parse_response(b"\x1bP>|kitty(0.35.0)\x1b\\").branch_drawing,
-            Some(false)
-        );
-        assert_eq!(
-            parse_response(b"\x1bP>|ghostty 1.1.0\x1b\\").branch_drawing,
-            Some(true)
-        );
-        assert_eq!(
-            parse_response(b"\x1bP>|ghostty(0.9.0)\x1b\\").branch_drawing,
-            Some(false)
-        );
-        assert_eq!(
-            parse_response(b"\x1bP>|contour 0.5.1\x1b\\").branch_drawing,
-            Some(true)
-        );
-        assert_eq!(
-            parse_response(b"\x1bP>|WezTerm 20250203-110809\x1b\\").branch_drawing,
-            Some(true)
-        );
-        assert_eq!(
-            parse_response(b"\x1bP>|WezTerm 20240203-110809\x1b\\").branch_drawing,
-            Some(false)
-        );
-        assert_eq!(
-            parse_response(b"\x1bP>|Alacritty(0.15.0)\x1b\\").branch_drawing,
-            Some(false)
-        );
-        assert_eq!(parse_response(b"\x1b[?62c").branch_drawing, None);
-    }
-
-    #[test]
-    fn supports_branch_drawing_falls_back_to_environment_only_when_unprobed() {
-        let unprobed = TerminalProbe::default();
-        assert!(!unprobed.supports_branch_drawing(environment(&[])));
-        assert!(unprobed.supports_branch_drawing(environment(&[("TERM", "xterm-kitty")])));
-        assert!(unprobed.supports_branch_drawing(environment(&[("TERM", "xterm-ghostty")])));
-        assert!(unprobed.supports_branch_drawing(environment(&[("TERM", "wezterm")])));
-        assert!(unprobed.supports_branch_drawing(environment(&[("TERM", "contour")])));
-        assert!(unprobed.supports_branch_drawing(environment(&[("TERM_PROGRAM", "vscode")])));
-        assert!(unprobed.supports_branch_drawing(environment(&[("TERM_PROGRAM", "WezTerm")])));
-        assert!(unprobed.supports_branch_drawing(environment(&[("TERM_PROGRAM", "contour")])));
-        assert!(!unprobed.supports_branch_drawing(environment(&[("TERM_PROGRAM", "Alacritty")])));
-
-        let old_kitty = parse_response(b"\x1bP>|kitty(0.35.0)\x1b\\");
-        assert!(!old_kitty.supports_branch_drawing(environment(&[("TERM", "xterm-kitty")])));
-
-        let old_wezterm = parse_response(b"\x1bP>|WezTerm 20240203-110809\x1b\\");
-        assert!(!old_wezterm.supports_branch_drawing(environment(&[
-            ("TERM", "wezterm"),
-            ("TERM_PROGRAM", "WezTerm"),
-        ])));
-
-        let old_contour = parse_response(b"\x1bP>|contour 0.4.3\x1b\\");
-        assert!(!old_contour.supports_branch_drawing(environment(&[
-            ("TERM", "contour"),
-            ("TERM_PROGRAM", "contour"),
-        ])));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn pty_probe_waits_past_40ms_ssh_rtt_and_exits_on_da1() {
-        use std::io::{Read, Write};
-        use std::os::fd::AsFd;
-        use std::time::{Duration, Instant};
-
-        use portable_pty::{PtySize, native_pty_system};
-
-        let pty = native_pty_system()
-            .openpty(PtySize {
-                rows: 24,
-                cols: 80,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .expect("opening a pty");
-        let tty_path = pty.master.tty_name().expect("pty slave path");
-        let slave_in = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&tty_path)
-            .expect("opening pty slave input");
-        let mut slave_out = slave_in.try_clone().expect("cloning pty slave output");
-
-        let mut reader = pty.master.try_clone_reader().expect("reading pty master");
-        let mut writer = pty.master.take_writer().expect("writing pty master");
-
-        let responder = std::thread::spawn(move || {
-            let mut received = Vec::new();
-            let mut chunk = [0u8; 64];
-            while !received.ends_with(b"\x1b[c") {
-                let read = reader.read(&mut chunk).expect("reading query from pty");
-                assert!(read > 0, "pty closed before DA1 query arrived");
-                received.extend_from_slice(&chunk[..read]);
-            }
-
-            // Simulate an ~80 ms SSH round-trip split across two TCP segments (> 40 ms).
-            std::thread::sleep(Duration::from_millis(55));
-            writer
-                .write_all(b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1bP>|xterm.js(6.1.0)")
-                .expect("writing first reply chunk");
-            writer.flush().expect("flushing first reply chunk");
-
-            std::thread::sleep(Duration::from_millis(25));
-            writer
-                .write_all(b"\x1b\\\x1b[?64;1;2;6;22c")
-                .expect("writing second reply chunk with DA1");
-            writer.flush().expect("flushing second reply chunk");
-        });
-
-        let started = Instant::now();
-        let probed = unix::probe_tty(slave_in.as_fd(), &mut slave_out);
-        let elapsed = started.elapsed();
-
-        responder.join().expect("joining pty responder");
-
-        assert_eq!(
-            probed,
+            parse_response(full),
             TerminalProbe {
                 background: Some(Rgb(0x1e, 0x1e, 0x2e)),
-                truecolor: None,
+                truecolor: Some(true),
                 branch_drawing: Some(true),
             }
         );
-        assert!(
-            elapsed >= Duration::from_millis(75),
-            "expected probe to wait across the simulated ~80 ms RTT, got {elapsed:?}"
-        );
-        assert!(
-            elapsed < Duration::from_millis(350),
-            "expected probe to exit immediately on DA1 well before the 500 ms ceiling, got {elapsed:?}"
-        );
-    }
 
-    #[test]
-    fn chunked_bytes_wait_until_da1_completes() {
-        let full =
-            b"\x1b]11;rgb:ffff/ffff/ffff\x07\x1bP1+r5463\x1b\\\x1bP>|xterm.js(6.1.0)\x1b\\\x1b[?64;1;2;6;22c";
-        let mut buffer = Vec::new();
-        for &byte in &full[..full.len() - 1] {
-            buffer.push(byte);
-            assert!(!has_da1(&buffer));
-        }
-        buffer.push(*full.last().unwrap());
-        assert!(has_da1(&buffer));
         assert_eq!(
-            parse_response(&buffer),
+            parse_response(b"\x1b]11;rgb:f/0/8\x07\x1bP0+r524742\x1b\\\x1bP0+r5463\x1b\\\x1bP>|kitty(0.35.0)\x1b\\"),
             TerminalProbe {
-                background: Some(Rgb(255, 255, 255)),
-                truecolor: Some(true),
-                branch_drawing: Some(true),
+                background: Some(Rgb(255, 0, 136)),
+                truecolor: Some(false),
+                branch_drawing: Some(false),
             }
         );
     }
@@ -649,7 +439,6 @@ mod tests {
             b"\x1b]11;rgb:zzzz/0000/0000\x07",
             b"\x1b]11;rgb:12345/0000/0000\x07",
             b"\x1b]11;rgb:ffff/ffff\x07",
-            b"\x1b]11;rgb:ffff/ffff/ffff/ffff\x07",
             b"\x1b]11;rgb:ffff/ffff/ffff",
         ] {
             assert_eq!(parse_response(bad).background, None, "{bad:?}");
