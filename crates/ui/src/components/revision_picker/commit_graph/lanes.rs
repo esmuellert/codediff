@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use super::trunk::Trunk;
 use crate::Commit;
 
-pub const LANE_COLOUR_COUNT: usize = 6;
-pub const LONG_EDGE_THRESHOLD: usize = 30;
-const MIN_FADE_REMAINING_ROWS: usize = 3;
+pub const LANE_COLOR_COUNT: usize = 6;
+pub const DEFAULT_MAX_EDGE_SPAN: usize = 30;
+const MIN_FADE_REMAINING_SPAN: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum PipeStep {
@@ -20,12 +20,12 @@ pub(super) enum PipeStep {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct GraphPipe {
-    pub(super) source_row: Option<usize>,
+    pub(super) source: Option<usize>,
     pub(super) has_target: bool,
     pub(super) from: usize,
     pub(super) to: usize,
     pub(super) step: PipeStep,
-    pub(super) colour: u8,
+    pub(super) color: u8,
     pub(super) coalesced: bool,
 }
 
@@ -41,19 +41,19 @@ impl GraphPipe {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ActivePipe {
-    source_row: Option<usize>,
-    target_row: usize,
+    source: Option<usize>,
+    target: usize,
     lane: usize,
-    colour: u8,
+    color: u8,
     pending_fade: bool,
     is_trunk: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Reentry {
-    source_row: Option<usize>,
-    target_row: usize,
-    colour: u8,
+struct DeferredFadeIn {
+    source: Option<usize>,
+    target: usize,
+    color: u8,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -91,166 +91,166 @@ impl LaneSet {
 
 /// Precomputed topological pipe sets across a slice of commits.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Graph {
+pub struct CommitGraph {
     pub(super) lane_count: usize,
     pub(super) pipe_sets: Vec<Vec<GraphPipe>>,
-    pub(super) commit_positions: Vec<usize>,
-    pub(super) boundary_pipes: Vec<(usize, u8)>,
+    pub(super) commit_lanes: Vec<usize>,
+    pub(super) continuation_pipes: Vec<(usize, u8)>,
 }
 
-impl Graph {
+impl CommitGraph {
+    pub fn new(commits: &[Commit]) -> Self {
+        Self::with_max_edge_span(commits, DEFAULT_MAX_EDGE_SPAN)
+    }
+
+    pub fn with_max_edge_span(commits: &[Commit], max_edge_span: usize) -> Self {
+        if commits.is_empty() {
+            return Self::default();
+        }
+
+        let mut commit_ids: HashMap<&str, usize> = commits
+            .iter()
+            .enumerate()
+            .map(|(index, commit)| (commit.hash.as_str(), index))
+            .collect();
+        let trunk = Trunk::compute(commits, &commit_ids);
+
+        let mut next_id = commits.len();
+        let parent_indices: Vec<Vec<usize>> = commits
+            .iter()
+            .map(|commit| {
+                commit
+                    .parents
+                    .iter()
+                    .map(|parent| {
+                        *commit_ids.entry(parent.as_str()).or_insert_with(|| {
+                            let assigned = next_id;
+                            next_id += 1;
+                            assigned
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
+
+        let reserve_from_top = trunk
+            .root_index
+            .is_some_and(|root| root > 0 && root <= max_edge_span);
+        let initial_on_lane_zero = !reserve_from_top;
+        let initial_is_trunk = trunk.root_index == Some(0);
+        let initial_color = if trunk.root_index.is_some() {
+            u8::from(!initial_is_trunk)
+        } else {
+            0
+        };
+        let initial_pipe = ActivePipe {
+            source: None,
+            target: 0,
+            lane: usize::from(!initial_on_lane_zero),
+            color: initial_color,
+            pending_fade: false,
+            is_trunk: initial_is_trunk,
+        };
+
+        let mut builder = GraphBuilder {
+            commit_count: commits.len(),
+            parent_indices: &parent_indices,
+            trunk: &trunk,
+            max_edge_span,
+            next_color: 2 - usize::from(initial_on_lane_zero),
+            active: vec![initial_pipe],
+            deferred_fade_ins: vec![Vec::new(); commits.len()],
+            graph: Self::default(),
+        };
+
+        for index in 0..commits.len() {
+            builder.step_commit(index);
+        }
+
+        builder.graph.continuation_pipes = builder
+            .active
+            .into_iter()
+            .map(|pipe| (pipe.lane, pipe.color))
+            .collect();
+        builder.graph
+    }
+
     pub fn lane_count(&self) -> usize {
         self.lane_count
     }
 
-    pub fn commit_position(&self, index: usize) -> Option<usize> {
-        self.commit_positions.get(index).copied()
+    pub fn commit_lane(&self, index: usize) -> Option<usize> {
+        self.commit_lanes.get(index).copied()
     }
 
-    pub fn has_boundary_row(&self) -> bool {
-        !self.boundary_pipes.is_empty()
+    pub fn has_continuation(&self) -> bool {
+        !self.continuation_pipes.is_empty()
     }
 }
 
-pub fn graph(commits: &[Commit]) -> Graph {
-    graph_with_threshold(commits, LONG_EDGE_THRESHOLD)
-}
-
-pub fn graph_with_threshold(commits: &[Commit], long_edge_threshold: usize) -> Graph {
-    if commits.is_empty() {
-        return Graph::default();
-    }
-
-    let mut commit_ids: HashMap<&str, usize> = commits
-        .iter()
-        .enumerate()
-        .map(|(index, commit)| (commit.hash.as_str(), index))
-        .collect();
-    let trunk = Trunk::compute(commits, &commit_ids);
-
-    let mut next_id = commits.len();
-    let parent_rows: Vec<Vec<usize>> = commits
-        .iter()
-        .map(|commit| {
-            commit
-                .parents
-                .iter()
-                .map(|parent| {
-                    *commit_ids.entry(parent.as_str()).or_insert_with(|| {
-                        let assigned = next_id;
-                        next_id += 1;
-                        assigned
-                    })
-                })
-                .collect()
-        })
-        .collect();
-
-    let reserve_from_top = trunk
-        .root_row
-        .is_some_and(|root| root > 0 && root <= long_edge_threshold);
-    let initial_on_lane_zero = !reserve_from_top;
-    let initial_is_trunk = trunk.root_row == Some(0);
-    let initial_colour = if trunk.root_row.is_some() {
-        u8::from(!initial_is_trunk)
-    } else {
-        0
-    };
-    let initial_pipe = ActivePipe {
-        source_row: None,
-        target_row: 0,
-        lane: usize::from(!initial_on_lane_zero),
-        colour: initial_colour,
-        pending_fade: false,
-        is_trunk: initial_is_trunk,
-    };
-
-    let mut builder = GraphBuilder {
-        commit_count: commits.len(),
-        parent_rows: &parent_rows,
-        trunk: &trunk,
-        long_edge_threshold,
-        next_colour: 2 - usize::from(initial_on_lane_zero),
-        active: vec![initial_pipe],
-        reentries: vec![Vec::new(); commits.len()],
-        graph: Graph::default(),
-    };
-
-    for row in 0..commits.len() {
-        builder.step_row(row);
-    }
-
-    builder.graph.boundary_pipes = builder
-        .active
-        .into_iter()
-        .map(|pipe| (pipe.lane, pipe.colour))
-        .collect();
-    builder.graph
-}
-
-struct RowStep {
-    row: usize,
+struct CommitStep {
+    commit_index: usize,
     commit_lane: usize,
     is_trunk: bool,
     lane_zero_reserved: bool,
-    absorbed_right: Option<usize>,
+    merged_right_pipe: Option<usize>,
     continuing_destinations: Vec<Option<usize>>,
     coalesced_lanes: LaneSet,
     new_starts: Vec<(usize, usize, u8)>,
-    row_pipes: Vec<GraphPipe>,
+    pipes: Vec<GraphPipe>,
 }
 
 struct GraphBuilder<'a> {
     commit_count: usize,
-    parent_rows: &'a [Vec<usize>],
+    parent_indices: &'a [Vec<usize>],
     trunk: &'a Trunk,
-    long_edge_threshold: usize,
-    next_colour: usize,
+    max_edge_span: usize,
+    next_color: usize,
     active: Vec<ActivePipe>,
-    reentries: Vec<Vec<Reentry>>,
-    graph: Graph,
+    deferred_fade_ins: Vec<Vec<DeferredFadeIn>>,
+    graph: CommitGraph,
 }
 
 impl<'a> GraphBuilder<'a> {
-    fn allocate_colour(&mut self) -> u8 {
-        let colour = (self.next_colour % LANE_COLOUR_COUNT) as u8;
-        self.next_colour += 1;
-        colour
+    fn allocate_color(&mut self) -> u8 {
+        let color = (self.next_color % LANE_COLOR_COUNT) as u8;
+        self.next_color += 1;
+        color
     }
 
-    fn reserves_lane_zero_at(&self, row: usize) -> bool {
+    fn reserves_lane_zero_at(&self, index: usize) -> bool {
         let within_horizon = self
             .trunk
-            .root_row
-            .is_some_and(|root| row < root && (root - row) <= self.long_edge_threshold);
-        within_horizon || self.active.iter().any(|pipe| pipe.is_trunk) || self.trunk.contains(row)
+            .root_index
+            .is_some_and(|root| index < root && (root - index) <= self.max_edge_span);
+        within_horizon || self.active.iter().any(|pipe| pipe.is_trunk) || self.trunk.contains(index)
     }
 
-    fn select_commit_lane(&mut self, row: usize, is_trunk: bool, min_lane: usize) -> (usize, u8) {
-        if is_trunk && Some(row) == self.trunk.root_row {
+    fn select_commit_lane(&mut self, index: usize, is_trunk: bool, min_lane: usize) -> (usize, u8) {
+        if is_trunk && Some(index) == self.trunk.root_index {
             return (0, 0);
         }
 
         let incoming = self
             .active
             .iter()
-            .find(|pipe| pipe.target_row == row && pipe.is_trunk)
+            .find(|pipe| pipe.target == index && pipe.is_trunk)
             .or_else(|| {
                 self.active
                     .iter()
-                    .find(|pipe| pipe.target_row == row && pipe.lane >= min_lane)
+                    .find(|pipe| pipe.target == index && pipe.lane >= min_lane)
             });
         if let Some(pipe) = incoming {
-            let colour = if is_trunk { 0 } else { pipe.colour };
-            return (pipe.lane, colour);
+            let color = if is_trunk { 0 } else { pipe.color };
+            return (pipe.lane, color);
         }
 
-        let colour = if is_trunk {
+        let color = if is_trunk {
             0
-        } else if let Some(displaced) = self.active.iter().find(|pipe| pipe.target_row == row) {
-            displaced.colour
+        } else if let Some(displaced) = self.active.iter().find(|pipe| pipe.target == index) {
+            displaced.color
         } else {
-            self.allocate_colour()
+            self.allocate_color()
         };
         let next_lane = self
             .active
@@ -259,18 +259,18 @@ impl<'a> GraphBuilder<'a> {
             .max()
             .unwrap_or(min_lane)
             .max(min_lane);
-        (next_lane, colour)
+        (next_lane, color)
     }
 
-    fn ordered_parents(&self, row: usize, is_trunk: bool) -> Vec<usize> {
-        let mut parents = self.parent_rows[row].clone();
-        if let Some(trunk_next) = is_trunk.then(|| self.trunk.next_row(row)).flatten()
-            && let Some(index) = parents
+    fn ordered_parents(&self, index: usize, is_trunk: bool) -> Vec<usize> {
+        let mut parents = self.parent_indices[index].clone();
+        if let Some(trunk_next) = is_trunk.then(|| self.trunk.next_index(index)).flatten()
+            && let Some(pos) = parents
                 .iter()
                 .position(|&parent| parent == trunk_next)
-                .filter(|&index| index != 0)
+                .filter(|&pos| pos != 0)
         {
-            let trunk_parent = parents.remove(index);
+            let trunk_parent = parents.remove(pos);
             parents.insert(0, trunk_parent);
         }
         parents
@@ -278,36 +278,37 @@ impl<'a> GraphBuilder<'a> {
 
     fn find_coalesce_target(
         &self,
-        row: usize,
+        commit_index: usize,
         skip_index: Option<usize>,
         target_parent: usize,
     ) -> Option<usize> {
         self.active.iter().enumerate().find_map(|(index, pipe)| {
             (Some(index) != skip_index
-                && pipe.target_row != row
+                && pipe.target != commit_index
                 && !pipe.pending_fade
                 && !pipe.is_trunk
-                && pipe.target_row == target_parent)
+                && pipe.target == target_parent)
                 .then_some(index)
         })
     }
 
-    fn step_row(&mut self, row: usize) {
-        let is_trunk = self.trunk.contains(row);
-        let lane_zero_reserved = self.reserves_lane_zero_at(row);
+    fn step_commit(&mut self, commit_index: usize) {
+        let is_trunk = self.trunk.contains(commit_index);
+        let lane_zero_reserved = self.reserves_lane_zero_at(commit_index);
         let min_non_trunk_lane = usize::from(lane_zero_reserved);
 
-        let (commit_lane, commit_colour) =
-            self.select_commit_lane(row, is_trunk, min_non_trunk_lane);
-        self.graph.commit_positions.push(commit_lane);
+        let (commit_lane, commit_color) =
+            self.select_commit_lane(commit_index, is_trunk, min_non_trunk_lane);
+        self.graph.commit_lanes.push(commit_lane);
 
-        let parents = self.ordered_parents(row, is_trunk);
+        let parents = self.ordered_parents(commit_index, is_trunk);
         let first_parent = parents.first().copied();
         let mut first_coalesce = first_parent
             .filter(|_| !is_trunk)
-            .and_then(|target| self.find_coalesce_target(row, None, target));
-        let absorbed_right = first_coalesce.filter(|&index| self.active[index].lane > commit_lane);
-        if absorbed_right.is_some() {
+            .and_then(|target| self.find_coalesce_target(commit_index, None, target));
+        let merged_right_pipe =
+            first_coalesce.filter(|&index| self.active[index].lane > commit_lane);
+        if merged_right_pipe.is_some() {
             first_coalesce = None;
         }
 
@@ -320,74 +321,74 @@ impl<'a> GraphBuilder<'a> {
             continuing_mask.insert(0);
         }
         for (index, pipe) in self.active.iter().enumerate() {
-            if pipe.target_row != row && Some(index) != absorbed_right {
+            if pipe.target != commit_index && Some(index) != merged_right_pipe {
                 continuing_mask.insert(pipe.lane);
             }
         }
 
-        let mut row_pipes = Vec::new();
+        let mut pipes = Vec::new();
         let mut new_starts = Vec::new();
         if first_parent.is_none() {
-            row_pipes.push(GraphPipe {
-                source_row: Some(row),
+            pipes.push(GraphPipe {
+                source: Some(commit_index),
                 has_target: false,
                 from: commit_lane,
                 to: commit_lane,
                 step: PipeStep::Starts,
-                colour: commit_colour,
+                color: commit_color,
                 coalesced: false,
             });
         } else if first_coalesce.is_none()
-            && let Some(target_row) = first_parent
+            && let Some(target) = first_parent
         {
-            row_pipes.push(GraphPipe {
-                source_row: Some(row),
+            pipes.push(GraphPipe {
+                source: Some(commit_index),
                 has_target: true,
                 from: commit_lane,
                 to: commit_lane,
                 step: PipeStep::Starts,
-                colour: commit_colour,
+                color: commit_color,
                 coalesced: false,
             });
             taken_lanes.insert(commit_lane);
             traversed_lanes.insert(commit_lane);
-            new_starts.push((commit_lane, target_row, commit_colour));
+            new_starts.push((commit_lane, target, commit_color));
 
-            if let Some(absorbed) = absorbed_right.map(|index| self.active[index]) {
-                row_pipes.push(GraphPipe {
-                    source_row: absorbed.source_row,
+            if let Some(merged) = merged_right_pipe.map(|index| self.active[index]) {
+                pipes.push(GraphPipe {
+                    source: merged.source,
                     has_target: false,
-                    from: absorbed.lane,
+                    from: merged.lane,
                     to: commit_lane,
                     step: PipeStep::Terminates,
-                    colour: absorbed.colour,
+                    color: merged.color,
                     coalesced: false,
                 });
-                traversed_lanes.insert_span(absorbed.lane, commit_lane);
+                traversed_lanes.insert_span(merged.lane, commit_lane);
                 taken_lanes.insert(commit_lane);
             }
         }
 
         let mut continuing_destinations = vec![None; self.active.len()];
         for (index, &pipe) in self.active.iter().enumerate() {
-            if Some(index) == absorbed_right {
+            if Some(index) == merged_right_pipe {
                 continue;
             }
-            if pipe.target_row == row {
-                row_pipes.push(GraphPipe {
-                    source_row: pipe.source_row,
+            if pipe.target == commit_index {
+                pipes.push(GraphPipe {
+                    source: pipe.source,
                     has_target: false,
                     from: pipe.lane,
                     to: commit_lane,
                     step: PipeStep::Terminates,
-                    colour: pipe.colour,
+                    color: pipe.color,
                     coalesced: false,
                 });
                 traversed_lanes.insert_span(pipe.lane, commit_lane);
                 taken_lanes.insert(commit_lane);
             } else if pipe.lane < commit_lane || (is_trunk && commit_lane == 0 && pipe.lane == 0) {
                 let keep_straight = pipe.lane >= min_non_trunk_lane
-                    && (pipe.pending_fade || parents.contains(&pipe.target_row))
+                    && (pipe.pending_fade || parents.contains(&pipe.target))
                     && !taken_lanes.contains(pipe.lane);
                 let destination = if pipe.is_trunk && pipe.lane == 0 {
                     0
@@ -404,10 +405,10 @@ impl<'a> GraphBuilder<'a> {
 
         let mut reserved_right_straight = vec![false; self.active.len()];
         for (index, &pipe) in self.active.iter().enumerate() {
-            if Some(index) != absorbed_right
-                && pipe.target_row != row
+            if Some(index) != merged_right_pipe
+                && pipe.target != commit_index
                 && pipe.lane > commit_lane
-                && (pipe.pending_fade || parents.contains(&pipe.target_row))
+                && (pipe.pending_fade || parents.contains(&pipe.target))
                 && !taken_lanes.contains(pipe.lane)
             {
                 reserved_right_straight[index] = true;
@@ -418,13 +419,13 @@ impl<'a> GraphBuilder<'a> {
         if let Some(target_index) = first_coalesce {
             let destination =
                 continuing_destinations[target_index].unwrap_or(self.active[target_index].lane);
-            row_pipes.push(GraphPipe {
-                source_row: Some(row),
+            pipes.push(GraphPipe {
+                source: Some(commit_index),
                 has_target: true,
                 from: commit_lane,
                 to: destination,
                 step: PipeStep::Starts,
-                colour: commit_colour,
+                color: commit_color,
                 coalesced: true,
             });
             traversed_lanes.insert_span(commit_lane, destination);
@@ -439,27 +440,27 @@ impl<'a> GraphBuilder<'a> {
             }
             started_parents.push(secondary_parent);
 
-            let (destination, colour, coalesced) = if let Some(target_index) =
-                self.find_coalesce_target(row, absorbed_right, secondary_parent)
+            let (destination, color, coalesced) = if let Some(target_index) =
+                self.find_coalesce_target(commit_index, merged_right_pipe, secondary_parent)
             {
                 let destination =
                     continuing_destinations[target_index].unwrap_or(self.active[target_index].lane);
                 coalesced_lanes.insert(destination);
-                (destination, self.active[target_index].colour, true)
+                (destination, self.active[target_index].color, true)
             } else {
                 let available = taken_lanes.first_free(&continuing_mask, min_non_trunk_lane);
-                let colour = self.allocate_colour();
-                new_starts.push((available, secondary_parent, colour));
-                (available, colour, false)
+                let color = self.allocate_color();
+                new_starts.push((available, secondary_parent, color));
+                (available, color, false)
             };
 
-            row_pipes.push(GraphPipe {
-                source_row: Some(row),
+            pipes.push(GraphPipe {
+                source: Some(commit_index),
                 has_target: true,
                 from: commit_lane,
                 to: destination,
                 step: PipeStep::Starts,
-                colour,
+                color,
                 coalesced,
             });
             traversed_lanes.insert_span(commit_lane, destination);
@@ -467,7 +468,10 @@ impl<'a> GraphBuilder<'a> {
         }
 
         for (index, &pipe) in self.active.iter().enumerate() {
-            if Some(index) == absorbed_right || pipe.target_row == row || pipe.lane <= commit_lane {
+            if Some(index) == merged_right_pipe
+                || pipe.target == commit_index
+                || pipe.lane <= commit_lane
+            {
                 continue;
             }
             let destination = if reserved_right_straight[index] {
@@ -485,47 +489,48 @@ impl<'a> GraphBuilder<'a> {
             taken_lanes.insert(destination);
         }
 
-        let mut step = RowStep {
-            row,
+        let mut step = CommitStep {
+            commit_index,
             commit_lane,
             is_trunk,
             lane_zero_reserved,
-            absorbed_right,
+            merged_right_pipe,
             continuing_destinations,
             coalesced_lanes,
             new_starts,
-            row_pipes,
+            pipes,
         };
         self.advance_active_pipes(&mut step);
-        let mut row_pipes = step.row_pipes;
+        let mut pipes = step.pipes;
 
-        row_pipes.sort_by(|left, right| {
+        pipes.sort_by(|left, right| {
             left.to
                 .cmp(&right.to)
                 .then_with(|| left.step.cmp(&right.step))
         });
-        let row_max_lane = row_pipes
+        let max_lane = pipes
             .iter()
             .map(|pipe| pipe.right())
             .max()
             .unwrap_or(commit_lane)
             + 1;
-        self.graph.lane_count = self.graph.lane_count.max(row_max_lane);
-        self.graph.pipe_sets.push(row_pipes);
+        self.graph.lane_count = self.graph.lane_count.max(max_lane);
+        self.graph.pipe_sets.push(pipes);
     }
 
-    fn advance_active_pipes(&mut self, step: &mut RowStep) {
-        let row = step.row;
+    fn advance_active_pipes(&mut self, step: &mut CommitStep) {
+        let commit_index = step.commit_index;
         let commit_lane = step.commit_lane;
         let is_trunk = step.is_trunk;
         let lane_zero_reserved = step.lane_zero_reserved;
-        let absorbed_right = step.absorbed_right;
+        let merged_right_pipe = step.merged_right_pipe;
         let continuing_destinations = &step.continuing_destinations;
         let coalesced_lanes = &step.coalesced_lanes;
         let new_starts = std::mem::take(&mut step.new_starts);
-        let row_pipes = &mut step.row_pipes;
+        let pipes = &mut step.pipes;
+
         let mut crossed_horizontally = LaneSet::default();
-        for pipe in row_pipes.iter().filter(|pipe| pipe.from != pipe.to) {
+        for pipe in pipes.iter().filter(|pipe| pipe.from != pipe.to) {
             crossed_horizontally.insert_span(pipe.from, pipe.to);
         }
         for (index, destination) in continuing_destinations.iter().enumerate() {
@@ -544,12 +549,12 @@ impl<'a> GraphBuilder<'a> {
         };
 
         for (index, &pipe) in self.active.iter().enumerate() {
-            if Some(index) == absorbed_right || pipe.target_row == row {
+            if Some(index) == merged_right_pipe || pipe.target == commit_index {
                 continue;
             }
             let destination = continuing_destinations[index].unwrap_or(pipe.lane);
-            let enough_remaining = pipe.target_row >= self.commit_count
-                || pipe.target_row.saturating_sub(row) >= MIN_FADE_REMAINING_ROWS;
+            let enough_remaining = pipe.target >= self.commit_count
+                || pipe.target.saturating_sub(commit_index) >= MIN_FADE_REMAINING_SPAN;
             let can_fade_here = pipe.pending_fade
                 && pipe.lane == destination
                 && !coalesced_lanes.contains(destination)
@@ -557,43 +562,43 @@ impl<'a> GraphBuilder<'a> {
                 && enough_remaining;
 
             if can_fade_here {
-                row_pipes.push(GraphPipe {
-                    source_row: pipe.source_row,
+                pipes.push(GraphPipe {
+                    source: pipe.source,
                     has_target: false,
                     from: pipe.lane,
                     to: destination,
                     step: PipeStep::FadeOut,
-                    colour: pipe.colour,
+                    color: pipe.color,
                     coalesced: false,
                 });
-                if pipe.target_row < self.commit_count {
-                    self.reentries[pipe.target_row - 1].push(Reentry {
-                        source_row: pipe.source_row,
-                        target_row: pipe.target_row,
-                        colour: pipe.colour,
+                if pipe.target < self.commit_count {
+                    self.deferred_fade_ins[pipe.target - 1].push(DeferredFadeIn {
+                        source: pipe.source,
+                        target: pipe.target,
+                        color: pipe.color,
                     });
                 }
             } else {
                 let still_pending_fade = pipe.pending_fade
-                    && (pipe.target_row >= self.commit_count
-                        || pipe.target_row.saturating_sub(row + 1) >= MIN_FADE_REMAINING_ROWS);
-                row_pipes.push(GraphPipe {
-                    source_row: pipe.source_row,
+                    && (pipe.target >= self.commit_count
+                        || pipe.target.saturating_sub(commit_index + 1) >= MIN_FADE_REMAINING_SPAN);
+                pipes.push(GraphPipe {
+                    source: pipe.source,
                     has_target: true,
                     from: pipe.lane,
                     to: destination,
                     step: PipeStep::Continues,
-                    colour: pipe.colour,
+                    color: pipe.color,
                     coalesced: false,
                 });
                 put_slot(
                     &mut next_slots,
                     destination,
                     ActivePipe {
-                        source_row: pipe.source_row,
-                        target_row: pipe.target_row,
+                        source: pipe.source,
+                        target: pipe.target,
                         lane: destination,
-                        colour: pipe.colour,
+                        color: pipe.color,
                         pending_fade: still_pending_fade,
                         is_trunk: pipe.is_trunk,
                     },
@@ -601,71 +606,71 @@ impl<'a> GraphBuilder<'a> {
             }
         }
 
-        for (lane, target_row, colour) in new_starts {
+        for (lane, target, color) in new_starts {
             let pipe_is_trunk =
-                is_trunk && self.trunk.next_row(row) == Some(target_row) && lane == 0;
-            let span = if target_row < self.commit_count {
-                target_row - row
+                is_trunk && self.trunk.next_index(commit_index) == Some(target) && lane == 0;
+            let span = if target < self.commit_count {
+                target - commit_index
             } else {
-                self.commit_count - 1 - row
+                self.commit_count - 1 - commit_index
             };
             put_slot(
                 &mut next_slots,
                 lane,
                 ActivePipe {
-                    source_row: Some(row),
-                    target_row,
+                    source: Some(commit_index),
+                    target,
                     lane,
-                    colour,
-                    pending_fade: !pipe_is_trunk && span > self.long_edge_threshold,
+                    color,
+                    pending_fade: !pipe_is_trunk && span > self.max_edge_span,
                     is_trunk: pipe_is_trunk,
                 },
             );
         }
 
-        let min_reentry_lane = usize::from(
-            (row + 1 < self.commit_count && self.reserves_lane_zero_at(row + 1))
+        let min_fade_in_lane = usize::from(
+            (commit_index + 1 < self.commit_count && self.reserves_lane_zero_at(commit_index + 1))
                 || lane_zero_reserved,
         );
         let mut seen_targets = Vec::new();
-        for reentry in std::mem::take(&mut self.reentries[row]) {
-            if seen_targets.contains(&reentry.target_row) {
+        for fade_in in std::mem::take(&mut self.deferred_fade_ins[commit_index]) {
+            if seen_targets.contains(&fade_in.target) {
                 continue;
             }
-            seen_targets.push(reentry.target_row);
+            seen_targets.push(fade_in.target);
 
             let mut occupied = LaneSet::default();
             occupied.insert(commit_lane);
-            for pipe in row_pipes.iter() {
+            for pipe in pipes.iter() {
                 occupied.insert_span(pipe.from, pipe.to);
             }
-            if min_reentry_lane > 0 {
+            if min_fade_in_lane > 0 {
                 occupied.insert(0);
             }
 
-            let mut candidate = min_reentry_lane;
+            let mut candidate = min_fade_in_lane;
             while occupied.contains(candidate)
                 || next_slots.get(candidate).and_then(Option::as_ref).is_some()
             {
                 candidate += 1;
             }
-            row_pipes.push(GraphPipe {
-                source_row: reentry.source_row,
+            pipes.push(GraphPipe {
+                source: fade_in.source,
                 has_target: true,
                 from: candidate,
                 to: candidate,
                 step: PipeStep::FadeIn,
-                colour: reentry.colour,
+                color: fade_in.color,
                 coalesced: false,
             });
             put_slot(
                 &mut next_slots,
                 candidate,
                 ActivePipe {
-                    source_row: reentry.source_row,
-                    target_row: reentry.target_row,
+                    source: fade_in.source,
+                    target: fade_in.target,
                     lane: candidate,
-                    colour: reentry.colour,
+                    color: fade_in.color,
                     pending_fade: false,
                     is_trunk: false,
                 },

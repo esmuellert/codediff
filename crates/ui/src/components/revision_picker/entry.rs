@@ -1,4 +1,4 @@
-//! One line of the commit list, painted onto cells.
+//! One commit entry in [`super::RevisionPicker`], painted onto cells.
 
 use std::rc::Rc;
 
@@ -8,7 +8,7 @@ use loom::{
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
-use super::symbols::{GraphCell, HIGHLIGHT_COLOUR};
+use super::commit_graph::{GraphCell, HIGHLIGHT_COLOR};
 use crate::Commit;
 use crate::components::context::Ui;
 use crate::theme::Theme;
@@ -37,8 +37,8 @@ fn fill_entry_background(paint: &mut Paint<'_>, area: Rect, style: Style) {
     }
 }
 
-fn pipe_style(theme: &Theme, base: Style, index: u8) -> Style {
-    if index == HIGHLIGHT_COLOUR {
+fn pipe_style(theme: &Theme, base: Style, color_index: u8) -> Style {
+    if color_index == HIGHLIGHT_COLOR {
         return base
             .fg(theme.line_number_current.fg.unwrap_or(theme.tree.name))
             .add_modifier(Modifier::BOLD);
@@ -52,7 +52,7 @@ fn pipe_style(theme: &Theme, base: Style, index: u8) -> Style {
         theme.change.untracked,
     ];
     base.fg(palette
-        .get(usize::from(index))
+        .get(usize::from(color_index))
         .copied()
         .unwrap_or(theme.tree.marker))
 }
@@ -147,21 +147,21 @@ fn paint_git_graph(
         if x >= right {
             break;
         }
-        if cell.first != " " {
+        if cell.node != " " {
             paint.set(
                 x,
                 area.y,
-                cell.first,
-                pipe_style(theme, base, cell.first_colour),
+                cell.node,
+                pipe_style(theme, base, cell.node_color),
             );
             last_drawn_end = x.saturating_add(1);
         }
-        if x.saturating_add(1) < right && cell.second != " " {
+        if x.saturating_add(1) < right && cell.link != " " {
             paint.set(
                 x + 1,
                 area.y,
-                cell.second,
-                pipe_style(theme, base, cell.second_colour),
+                cell.link,
+                pipe_style(theme, base, cell.link_color),
             );
             last_drawn_end = x.saturating_add(2);
         }
@@ -209,7 +209,7 @@ fn paint_refs_and_subject(
 
     let mut at = x;
     let mut used = 0u16;
-    for (index, (label, colour)) in labels.iter().enumerate() {
+    for (index, (label, color)) in labels.iter().enumerate() {
         let remaining = refs_budget.saturating_sub(used);
         if remaining == 0 {
             break;
@@ -229,7 +229,7 @@ fn paint_refs_and_subject(
             used += written;
         }
         let remaining = refs_budget.saturating_sub(used);
-        let written = paint.write(at, y, &truncate(label, remaining), base.fg(*colour));
+        let written = paint.write(at, y, &truncate(label, remaining), base.fg(*color));
         at += written;
         used += written;
         if cell_width(label) > remaining {
@@ -250,7 +250,7 @@ fn paint_refs_and_subject(
 }
 
 #[component]
-pub fn BoundaryEntry(scope: &mut Scope, cells: Rc<[GraphCell]>) -> LoomNode {
+pub(super) fn ContinuationEntry(scope: &mut Scope, cells: Rc<[GraphCell]>) -> LoomNode {
     let theme = use_context::<Ui>(scope).theme;
     let cells = Rc::clone(cells);
     let base = theme.normal;
@@ -276,7 +276,7 @@ pub fn BoundaryEntry(scope: &mut Scope, cells: Rc<[GraphCell]>) -> LoomNode {
     }
 }
 
-fn paint_entry_row(
+fn paint_entry(
     paint: &mut Paint<'_>,
     commit: &Commit,
     cells: &[GraphCell],
@@ -301,7 +301,7 @@ fn paint_entry_row(
         short_date(&commit.date),
         commit.hash.as_str(),
     ];
-    let colours = [theme.tree.name, theme.tree.heading, theme.tree.previous];
+    let colors = [theme.tree.name, theme.tree.heading, theme.tree.previous];
     for index in 0..3 {
         let (field_x, field_width) = fields[index];
         if field_width > 0 {
@@ -309,14 +309,14 @@ fn paint_entry_row(
                 field_x,
                 area.y,
                 &truncate(texts[index], field_width),
-                base.fg(colours[index]),
+                base.fg(colors[index]),
             );
         }
     }
 }
 
 #[component]
-pub fn Entry(
+pub(super) fn Entry(
     scope: &mut Scope,
     commit: Commit,
     cells: Rc<[GraphCell]>,
@@ -339,7 +339,7 @@ pub fn Entry(
                 ..Default::default()
             },
             paint: Rc::new(move |paint: &mut Paint<'_>| {
-                paint_entry_row(paint, &commit, &cells, &theme, base);
+                paint_entry(paint, &commit, &cells, &theme, base);
             }),
             ..
         }

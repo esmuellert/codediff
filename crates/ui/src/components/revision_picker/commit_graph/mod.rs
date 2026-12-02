@@ -1,10 +1,8 @@
-//! Topological commit graph layout, glyph resolution, and single-row painting.
+//! Topological commit graph lane layout and glyph cell routing.
 
-mod entry;
 mod lanes;
 mod symbols;
 mod trunk;
 
-pub use entry::{BoundaryEntry, BoundaryEntryProps, Entry, EntryProps};
-pub use lanes::{Graph, LANE_COLOUR_COUNT, LONG_EDGE_THRESHOLD, graph, graph_with_threshold};
-pub use symbols::{GraphCell, HIGHLIGHT_COLOUR, MARKER_COLOUR, SymbolSet, format_cells};
+pub use lanes::{CommitGraph, DEFAULT_MAX_EDGE_SPAN, LANE_COLOR_COUNT};
+pub use symbols::{DEFAULT_COLOR, GraphCell, HIGHLIGHT_COLOR, SymbolSet, format_cells};
