@@ -506,7 +506,7 @@ fn revision_matrix_matches_git_diff_across_ranges_branches_tags_renames_and_dirt
             SIZE,
             b"kkkk",
             &[
-                "src (5)",
+                "src (5 · +6 -4)",
                 " A src/added.rs",
                 " M src/keep.rs",
                 " M src/mod_me.rs",

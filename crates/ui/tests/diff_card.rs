@@ -105,8 +105,14 @@ fn card_draws_its_header_and_compact_diff() {
     assert!(screen.contains('╭'), "{screen}");
 
     let header = harness.screen_line(1);
+    let path_col = header.find("src/card.rs").expect("file path") as u16;
     let plus = header.find('+').expect("added count");
     let minus = header.find('-').expect("removed count");
+    assert_eq!(harness.style_at(path_col, 1).bg, Theme::DARK.normal.bg);
+    assert_eq!(
+        harness.style_at(path_col, 1).fg,
+        Some(Theme::DARK.tree.name)
+    );
     assert_eq!(
         harness.style_at(plus as u16, 1).fg,
         Some(Theme::DARK.change.gained)
@@ -152,7 +158,7 @@ fn card_scrolls_horizontally_without_vertical_scrolling() {
 }
 
 #[test]
-fn cards_scroll_vertically_as_one_collection() {
+fn cards_scroll_vertically_with_sticky_header_and_smooth_push_off() {
     let first_original = [
         "first old one",
         "first old two",
@@ -198,21 +204,50 @@ fn cards_scroll_vertically_as_one_collection() {
     assert!(start.contains("first.rs"), "{start}");
     assert!(!start.contains("second.rs"), "{start}");
 
-    harness.wheel(25, 6, 1).force_draw();
-    let top = harness.screen_line(0);
-    assert!(top.starts_with('│'), "{top:?}");
-    assert!(top.ends_with('│'), "{top:?}");
-    assert!(!top.contains('╭') && !top.contains('╮'), "{top:?}");
+    // Mid-card wheel scroll (even directly over row 0!): 2-row sticky header (`╭───╮` + `│ M src/first.rs ... │`)
+    // stays pinned at rows 0..2 with focused border colour!
+    let focused_fg = Theme::DARK.normal.patch(Theme::DARK.border_focused).fg;
+    harness.wheel(25, 0, 1).force_draw();
+    let row0 = harness.screen_line(0);
+    let row1 = harness.screen_line(1);
+    assert!(row0.starts_with('╭') && row0.ends_with('╮'), "{row0:?}");
+    assert!(
+        row1.starts_with('│') && row1.ends_with('│') && row1.contains("src/first.rs"),
+        "{row1:?}"
+    );
+    assert_eq!(harness.style_at(0, 0).fg, focused_fg);
+    assert_eq!(harness.style_at(0, 1).fg, focused_fg);
 
-    harness.wheel(25, 6, -1).force_draw();
-    for _ in 0..15 {
+    // Wheel back up to 0 restores exact start screen.
+    harness.wheel(25, 0, -1).force_draw();
+    assert_eq!(
+        harness.screen().join(
+            "
+"
+        ),
+        start
+    );
+
+    // `first` has 12 inline diff lines -> height = 15 (`start_y = 0`, `bottom_y = 14`).
+    // At `scroll_y = 13` (`scroll_y + 1 == bottom_y`): push-off tick!
+    // Row 0 shows `│ M src/first.rs ... │` and Row 1 shows the in-flow `╰───╯` (preventing headless code flash!).
+    for _ in 0..13 {
         harness.press(crokey::key!(j));
     }
     harness.force_draw();
-    let scrolled = harness.screen().join(
-        "
-",
+    let push0 = harness.screen_line(0);
+    let push1 = harness.screen_line(1);
+    assert!(
+        push0.starts_with('│') && push0.ends_with('│') && push0.contains("src/first.rs"),
+        "{push0:?}"
     );
-    assert!(scrolled.contains("second.rs"), "{scrolled}");
-    assert_ne!(scrolled, start);
+    assert!(push1.starts_with('╰') && push1.ends_with('╯'), "{push1:?}");
+    assert!(harness.screen_line(2).starts_with('╭'));
+    assert!(harness.screen_line(3).contains("src/second.rs"));
+
+    // One more `j` (`scroll_y = 14 == bottom_y`): sticky overlay clears (`Node::Empty`),
+    // so Row 0 is `╰───╯` of `first.rs` and Row 1 is immediately `╭───╮` of `second.rs`!
+    harness.press(crokey::key!(j)).force_draw();
+    assert!(harness.screen_line(0).starts_with('╰') && harness.screen_line(0).ends_with('╯'));
+    assert!(harness.screen_line(1).starts_with('╭'));
 }

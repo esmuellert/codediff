@@ -132,6 +132,37 @@ fn every_three_line_scroll_matches_the_complete_card_content() {
                 .unwrap()
                 + 1;
             let expected_cells = full.cells().clone();
+            let card_tops: Vec<usize> = reference
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, row)| row.starts_with('╭').then_some(idx))
+                .collect();
+            let card_bottoms: Vec<usize> = reference
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, row)| row.starts_with('╰').then_some(idx))
+                .collect();
+            assert_eq!(card_tops.len(), card_bottoms.len());
+            let expected_slice = |top: usize, rows: usize| -> (Vec<String>, Vec<u16>) {
+                let idx = card_tops.partition_point(|&t| t <= top) - 1;
+                let c_top = card_tops[idx];
+                let c_bot = card_bottoms[idx];
+                let c_height = c_bot - c_top + 1;
+                let mut cell_ys: Vec<u16> = (top..top + rows).map(|r| r as u16).collect();
+                if c_height >= 4 && c_top < top {
+                    if top + 2 <= c_bot {
+                        cell_ys[0] = c_top as u16;
+                        cell_ys[1] = (c_top + 1) as u16;
+                    } else if top + 1 == c_bot {
+                        cell_ys[0] = (c_top + 1) as u16;
+                    }
+                }
+                let lines = cell_ys
+                    .iter()
+                    .map(|&ry| reference[ry as usize].clone())
+                    .collect();
+                (lines, cell_ys)
+            };
             let mut h = harness(&files, layout, wrap, 12);
             settle(&mut h);
             let max_top = content_height - 12;
@@ -141,25 +172,26 @@ fn every_three_line_scroll_matches_the_complete_card_content() {
                     if top == 15 {
                         h.resize(72, 18);
                         settle(&mut h);
+                        let (expected_18, _) = expected_slice(top, 18);
                         assert_eq!(
                             h.screen(),
-                            reference[top..top + 18],
+                            expected_18,
                             "resized while scrolling: layout={layout:?} wrap={wrap}"
                         );
                         h.resize(72, 12);
                         settle(&mut h);
                     }
+                    let (expected_12, cell_ys) = expected_slice(top, 12);
                     let actual = h.screen();
                     assert_eq!(
-                        actual,
-                        reference[top..top + 12],
+                        actual, expected_12,
                         "layout={layout:?} wrap={wrap} top={top} direction={direction}"
                     );
-                    for y in 0..12 {
+                    for (y, ref_y) in cell_ys.into_iter().enumerate() {
                         for x in 0..72 {
                             assert_eq!(
-                                h.cells().cell((x, y)),
-                                expected_cells.cell((x, y + top as u16)),
+                                h.cells().cell((x, y as u16)),
+                                expected_cells.cell((x, ref_y)),
                                 "style at {x},{y}: layout={layout:?} wrap={wrap} top={top}"
                             );
                         }

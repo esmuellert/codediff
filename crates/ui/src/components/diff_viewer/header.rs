@@ -148,7 +148,20 @@ fn file_title(file: &File, theme: &Theme) -> Node {
 fn directory_title(directory: &DirectorySelection, theme: &Theme) -> Node {
     let path = directory.path.as_str().to_owned();
     let count = directory.files.len();
+    let mut added = 0u32;
+    let mut removed = 0u32;
+    for file in directory.files.iter() {
+        if let Some(stats) = file.get_stats().filter(|s| !s.is_empty()) {
+            added += stats.added;
+            removed += stats.removed;
+        }
+    }
+    let count_text = format!(" ({count})");
+    let stats_lead = format!(" ({count} · ");
+    let added_text = (added > 0).then(|| format!("+{added}"));
+    let removed_text = (removed > 0).then(|| format!("-{removed}"));
     let theme = *theme;
+
     rsx! {
         Canvas {
             key: 0u32,
@@ -169,7 +182,7 @@ fn directory_title(directory: &DirectorySelection, theme: &Theme) -> Node {
                 }
 
                 let folder = icon::folder(true);
-                let prefix = format!(" {} ", folder.glyph);
+                let prefix = format!("  {} ", folder.glyph);
                 let prefix_style = theme.normal.fg(folder.color);
                 let prefix_width = cell_width(&prefix);
                 if area.width <= prefix_width {
@@ -181,24 +194,57 @@ fn directory_title(directory: &DirectorySelection, theme: &Theme) -> Node {
                     .saturating_add(paint.write(area.x, area.y, &prefix, prefix_style));
                 let remaining = area.right().saturating_sub(at);
 
-                let count_text = format!(" ({count})");
+                let path_width = cell_width(&path);
                 let count_width = cell_width(&count_text);
-                let show_count = remaining > count_width.saturating_add(2);
-                let path_budget = if show_count {
-                    remaining.saturating_sub(count_width)
+                let has_stats = added_text.is_some() || removed_text.is_some();
+                let stats_width = cell_width(&stats_lead)
+                    .saturating_add(added_text.as_deref().map_or(0, cell_width))
+                    .saturating_add(u16::from(added_text.is_some() && removed_text.is_some()))
+                    .saturating_add(removed_text.as_deref().map_or(0, cell_width))
+                    .saturating_add(1);
+
+                let show_stats = has_stats && path_width.saturating_add(stats_width) <= remaining;
+                let show_count = !show_stats && remaining > count_width.saturating_add(2);
+                let suffix_width = if show_stats {
+                    stats_width
+                } else if show_count {
+                    count_width
                 } else {
-                    remaining
+                    0
                 };
 
-                let cut = truncate(&path, path_budget);
+                let cut = truncate(&path, remaining.saturating_sub(suffix_width));
                 at = at.saturating_add(paint.write(
                     at,
                     area.y,
                     &cut,
                     theme.normal.fg(theme.tree.directory),
                 ));
-                if show_count {
-                    paint.write(at, area.y, &count_text, theme.normal.fg(theme.tree.count));
+                let count_style = theme.normal.fg(theme.tree.count);
+                if show_stats {
+                    at = at.saturating_add(paint.write(at, area.y, &stats_lead, count_style));
+                    if let Some(added_str) = &added_text {
+                        at = at.saturating_add(paint.write(
+                            at,
+                            area.y,
+                            added_str,
+                            theme.normal.fg(theme.change.gained),
+                        ));
+                    }
+                    if added_text.is_some() && removed_text.is_some() {
+                        at = at.saturating_add(paint.write(at, area.y, " ", count_style));
+                    }
+                    if let Some(removed_str) = &removed_text {
+                        at = at.saturating_add(paint.write(
+                            at,
+                            area.y,
+                            removed_str,
+                            theme.normal.fg(theme.change.lost),
+                        ));
+                    }
+                    paint.write(at, area.y, ")", count_style);
+                } else if show_count {
+                    paint.write(at, area.y, &count_text, count_style);
                 }
             }),
             ..

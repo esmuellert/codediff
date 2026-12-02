@@ -226,8 +226,10 @@ fn changing_directories_clears_old_cards_and_resets_scrolling() {
     );
     wait_diff(&diff, &redraws, &mut harness);
     assert!(harness.screen().join("\n").contains("first/a.rs"));
+    assert!(harness.screen().join("\n").contains("new_a_00"));
     harness.wheel(50, 5, 1).force_draw();
-    assert!(!harness.screen().join("\n").contains("first/a.rs"));
+    assert!(harness.screen().join("\n").contains("first/a.rs"));
+    assert!(!harness.screen().join("\n").contains("new_a_00"));
 
     harness
         .set_props::<SelectedDiffHost>(SelectedDiffHostProps {
@@ -670,4 +672,162 @@ fn directory_with_only_added_and_untracked_files_renders_their_cards() {
     assert!(pane.contains("pub fn first_added() -> usize {"), "{pane}");
     assert!(pane.contains("new_dir/second.rs"), "{pane}");
     assert!(pane.contains("pub fn second_untracked() {}"), "{pane}");
+}
+
+#[test]
+fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_header() {
+    let text = |marker: &str, count: usize| {
+        (1..=count)
+            .map(|line| format!("{marker}_{line:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let first = file("src/alpha.rs").set_stats(Stats::new(8, 8));
+    let second = file("src/beta.rs").set_stats(Stats::new(8, 8));
+    let files = vec![first.clone(), second.clone()];
+    let (services, redraws) = fake_services(
+        vec![files],
+        vec![
+            make_diff(first, &text("old_a", 8), &text("new_a", 8)),
+            make_diff(second, &text("old_b", 8), &text("new_b", 8)),
+        ],
+    );
+    let mut config = config::Config::default();
+    config.ui.explorer_width = 30;
+    config.ui.theme = "catppuccin-mocha".to_owned();
+    let mut harness = Harness::new::<ui::components::App>(
+        ui::components::AppProps {
+            cwd: Rc::from(Path::new("/repo")),
+            revision_range: ui::RevisionRange::Worktree,
+            config: Rc::new(config),
+            keybindings: Rc::new(ui::KeyMap::default()),
+            vcs: Rc::clone(&services.vcs),
+            diff: Rc::clone(&services.diff),
+            syntax: Rc::clone(&services.syntax),
+            watcher: Rc::new(ui::services::WatcherService::fake()),
+        },
+        100,
+        16,
+    );
+    wait(&services, &redraws, &mut harness);
+
+    let theme = Theme::named("catppuccin-mocha").unwrap();
+    let focused_fg = theme.normal.patch(theme.border_focused).fg;
+    let unfocused_fg = theme.normal.patch(theme.border).fg;
+    let outer_x: u16 = 34;
+    let card_x: u16 = 35;
+
+    harness.press(loom::crokey::key!(j)).force_draw();
+    wait(&services, &redraws, &mut harness);
+
+    // 1. Horizontal alignment: `` at `(outer_x + 3, 2)` aligns strictly above `M` at `(outer_x + 3, 4)`,
+    //    and `▾` at `(96, 2)` aligns with `-8`'s `'8'` at `(96, 4)`!
+    assert_eq!(
+        harness.cells().cell((outer_x + 3, 2)).unwrap().symbol(),
+        "\u{e5fe}"
+    );
+    assert_eq!(
+        harness.cells().cell((outer_x + 3, 4)).unwrap().symbol(),
+        "M"
+    );
+    assert_eq!(harness.cells().cell((96, 2)).unwrap().symbol(), "▾");
+    assert_eq!(harness.cells().cell((96, 4)).unwrap().symbol(), "8");
+
+    // 1b. Inner card header uses default `theme.normal.bg` (not `theme.status.bg`), matching outer `DiffHeader`!
+    assert_eq!(harness.style_at(card_x + 4, 4).bg, theme.normal.bg);
+    assert_ne!(harness.style_at(card_x + 4, 4).bg, theme.status.bg);
+    assert_eq!(harness.style_at(card_x + 4, 4).fg, Some(theme.tree.name));
+
+    // 2. Exclusive outer-vs-inner `<Border>` focus:
+    //    - Initially Explorer has focus (`(0, 1)` focused, outer right `(outer_x, 1)` calm, Card 0 `(card_x, 3)` calm).
+    assert_eq!(harness.style_at(0, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
+
+    //    - Pressing Right ONCE from Explorer focuses `DiffCards` and lights up ONLY the outer `<Border>`,
+    //      while Card 0 stays calm (`unfocused_fg`)!
+    harness.press(loom::crokey::key!(right)).force_draw();
+    assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
+
+    //    - Pressing Right AGAIN steps into Card 0: outer `<Border>` turns calm and ONLY Card 0 lights up!
+    harness.press(loom::crokey::key!(right)).force_draw();
+    assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
+
+    //    - Pressing Esc inside Card 0 steps back out to `DiffCards` (outer `<Border>` lights up, Card 0 turns calm),
+    //      and clicking inside Card 0 focuses Card 0 again!
+    harness.press(loom::crokey::key!(esc)).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
+
+    harness.click(card_x + 4, 5).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
+
+    // 3. CSS-sticky inner card header + 1-row push-off:
+    //    Card 0 has 8 diff lines -> height = 11 (`start_y = 0`, `bottom_y = 10`).
+    //    First `j` (`scroll_y = 1`) brings the end line into view so Card 1 lazy-loads,
+    //    then 3 more `j`s reach `scroll_y = 4`:
+    harness.press(loom::crokey::key!(j)).force_draw();
+    wait(&services, &redraws, &mut harness);
+    for _ in 0..3 {
+        harness.press(loom::crokey::key!(j));
+    }
+    harness.force_draw();
+    assert_eq!(harness.cells().cell((card_x, 3)).unwrap().symbol(), "╭");
+    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
+    assert_eq!(harness.style_at(outer_x, 3).fg, unfocused_fg);
+    assert!(harness.screen_line(4).contains(" M src/alpha.rs"));
+    assert_eq!(harness.style_at(card_x + 4, 4).bg, theme.normal.bg);
+    assert!(harness.screen_line(5).contains("old_a_05"));
+
+    //    Scroll to push-off tick (`scroll_y = 9 == bottom_y - 1`):
+    //    `y = 3` shows `│ M src/alpha.rs ... │` (1-row sticky header), `y = 4` shows Card 0's `╰───╯`,
+    //    and `y = 5` is immediately Card 1's `╭───╮` (`gap: 0` adjacent borders)!
+    for _ in 0..5 {
+        harness.press(loom::crokey::key!(j));
+    }
+    harness.force_draw();
+    assert_eq!(harness.cells().cell((card_x, 3)).unwrap().symbol(), "│");
+    assert!(harness.screen_line(3).contains(" M src/alpha.rs"));
+    assert_eq!(harness.cells().cell((card_x, 4)).unwrap().symbol(), "╰");
+    assert_eq!(harness.cells().cell((card_x, 5)).unwrap().symbol(), "╭");
+    assert_eq!(harness.style_at(card_x, 5).fg, unfocused_fg);
+
+    //    Resize taller (`100x30`) so empty space appears below Card 1, then click below the last card:
+    //    focuses `DiffCards` and lights up ONLY the outer `<Border>`!
+    harness.resize(100, 30).force_draw();
+    harness.click(card_x + 4, 27).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 14).fg, unfocused_fg);
+    harness.resize(100, 16).force_draw();
+
+    //    Pressing Right from `DiffCards` steps into Card 0 (`y = 3` sticky header lights up),
+    //    and pressing Right again steps directly from Card 0 to Card 1 (1 focus stop per card!):
+    harness.press(loom::crokey::key!(right)).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
+
+    //    Pressing Right steps directly from Card 0 to Card 1 (1 focus stop per card!):
+    //    Card 0's border turns calm (`unfocused_fg`) and ONLY Card 1's border turns `focused_fg`!
+    harness.press(loom::crokey::key!(right)).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 5).fg, focused_fg);
+
+    //    Single-file mode still lights up the outer right `<Border>` when focused!
+    harness
+        .press(loom::crokey::key!(left))
+        .press(loom::crokey::key!(left))
+        .press(loom::crokey::key!(left))
+        .force_draw();
+    assert_eq!(harness.style_at(0, 1).fg, focused_fg);
+    harness.press(loom::crokey::key!(j)).force_draw();
+    wait(&services, &redraws, &mut harness);
+    harness.press(loom::crokey::key!(right)).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
 }
