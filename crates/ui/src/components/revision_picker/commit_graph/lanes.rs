@@ -1,6 +1,8 @@
 //! Compact topological lane assignment, same-parent coalescing, and long-edge elision.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+use file_types::CommitHash;
 
 use super::trunk::Trunk;
 use crate::Commit;
@@ -96,6 +98,7 @@ pub struct CommitGraph {
     pub(super) pipe_sets: Vec<Vec<GraphPipe>>,
     pub(super) commit_lanes: Vec<usize>,
     pub(super) continuation_pipes: Vec<(usize, u8)>,
+    pub(super) trunk: Trunk,
 }
 
 impl CommitGraph {
@@ -160,7 +163,10 @@ impl CommitGraph {
             next_color: 2 - usize::from(initial_on_lane_zero),
             active: vec![initial_pipe],
             deferred_fade_ins: vec![Vec::new(); commits.len()],
-            graph: Self::default(),
+            graph: Self {
+                trunk: trunk.clone(),
+                ..Self::default()
+            },
         };
 
         for index in 0..commits.len() {
@@ -185,6 +191,125 @@ impl CommitGraph {
 
     pub fn has_continuation(&self) -> bool {
         !self.continuation_pipes.is_empty()
+    }
+
+    pub fn jump_target(&self, index: usize, commits: &[Commit]) -> Option<CommitHash> {
+        let commit = commits.get(index)?;
+        if commit.parents.is_empty() {
+            return None;
+        }
+
+        let indices_by_hash: HashMap<&str, usize> = commits
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| (entry.hash.as_str(), idx))
+            .collect();
+
+        if self.trunk.contains(index) {
+            if commit.parents.len() > 1 {
+                return self.trunk_merge_jump_target(index, commits, &indices_by_hash);
+            }
+            return commit.parents.first().cloned();
+        }
+
+        self.side_branch_jump_target(index, commits, &indices_by_hash)
+    }
+
+    fn trunk_merge_jump_target(
+        &self,
+        index: usize,
+        commits: &[Commit],
+        indices_by_hash: &HashMap<&str, usize>,
+    ) -> Option<CommitHash> {
+        let commit = &commits[index];
+        let trunk_next = self.trunk.next_index(index);
+        let side_parent = commit
+            .parents
+            .iter()
+            .find(|parent| indices_by_hash.get(parent.as_str()).copied() != trunk_next)
+            .or_else(|| commit.parents.get(1));
+
+        if let Some(side_hash) = side_parent
+            && let Some(fork_base) =
+                self.trace_side_chain_to_trunk(side_hash, commits, indices_by_hash)
+            && fork_base != commit.hash
+        {
+            let fork_index = indices_by_hash.get(fork_base.as_str()).copied();
+            if fork_index != Some(index + 1)
+                || commit.parents.len() == 1
+                || trunk_next == fork_index
+            {
+                return Some(fork_base);
+            }
+        }
+
+        if let Some(trunk_index) = trunk_next {
+            return Some(commits[trunk_index].hash.clone());
+        }
+        side_parent
+            .cloned()
+            .or_else(|| commit.parents.first().cloned())
+    }
+
+    fn side_branch_jump_target(
+        &self,
+        index: usize,
+        commits: &[Commit],
+        indices_by_hash: &HashMap<&str, usize>,
+    ) -> Option<CommitHash> {
+        let first_parent = commits[index].parents.first()?;
+        let Some(&first_index) = indices_by_hash.get(first_parent.as_str()) else {
+            return Some(first_parent.clone());
+        };
+        if first_index != index + 1 || self.trunk.contains(first_index) {
+            return Some(first_parent.clone());
+        }
+
+        let mut current = first_index;
+        let mut visited = HashSet::from([index]);
+        while visited.insert(current) {
+            let Some(parent_hash) = commits[current].parents.first() else {
+                return Some(commits[current].hash.clone());
+            };
+            let Some(&parent_index) = indices_by_hash.get(parent_hash.as_str()) else {
+                return Some(parent_hash.clone());
+            };
+            if self.trunk.contains(parent_index) || parent_index != current + 1 {
+                return Some(parent_hash.clone());
+            }
+            current = parent_index;
+        }
+        Some(first_parent.clone())
+    }
+
+    fn trace_side_chain_to_trunk(
+        &self,
+        start_hash: &CommitHash,
+        commits: &[Commit],
+        indices_by_hash: &HashMap<&str, usize>,
+    ) -> Option<CommitHash> {
+        let Some(&start_index) = indices_by_hash.get(start_hash.as_str()) else {
+            return Some(start_hash.clone());
+        };
+        if self.trunk.contains(start_index) {
+            return Some(start_hash.clone());
+        }
+
+        let mut current = start_index;
+        let mut visited = HashSet::new();
+        while visited.insert(current) {
+            let Some(parent_hash) = commits[current].parents.first() else {
+                return Some(commits[current].hash.clone());
+            };
+            let Some(&parent_index) = indices_by_hash.get(parent_hash.as_str()) else {
+                return Some(parent_hash.clone());
+            };
+            if self.trunk.contains(parent_index) {
+                return Some(parent_hash.clone());
+            }
+            current = parent_index;
+        }
+        None
     }
 }
 

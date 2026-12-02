@@ -1,13 +1,17 @@
 use std::rc::Rc;
 
 use loom::crokey::key;
+use loom::testing::Harness;
 
 use ratatui::style::{Color, Modifier};
 use ui::RevisionRange;
 use ui::components::RevisionSide;
 use ui::{Commit, Theme};
 
-use crate::common::{PickerFixture, commit, harness, mount_picker};
+use crate::common::{
+    PickerFixture, PickerHost, PickerHostProps, commit, harness, mount_picker, press_text,
+    selected_row_containing, wait_vcs,
+};
 
 fn graph_fixture_commits() -> Vec<Commit> {
     let mut head = commit("fb0d76c", &["91dba92"], "release: v0.29.0 [skip ci]");
@@ -330,4 +334,220 @@ fn per_row_tight_layout_and_one_third_width_cap_rescue_clipped_commit_and_merge_
         nx_single.contains("┈○") && nx_single.contains("deep"),
         "expected BoxDrawing rescued commit dot `┈○`: {nx_single:?}"
     );
+}
+
+#[test]
+fn parent_jump_crosses_elided_long_edge_and_trunk_merge_to_fork_base_with_jump_back_stack() {
+    // Build a 45-commit trunk where a 2-commit side branch (`side_2 -> side_1`) merges at `merge00`
+    // and forks from `fork_bs` 40 commits below (`> 30` elided edge `┆` / `\u{f5d4}`).
+    let mut commits = Vec::new();
+    let mut head = commit("head000", &["merge00"], "latest main commit");
+    head.current = true;
+    head.branches = vec!["main".to_owned()];
+    commits.push(head);
+    commits.push(commit(
+        "merge00",
+        &["trk0001", "side_02"],
+        "merge feature branch",
+    ));
+    commits.push(commit("side_02", &["side_01"], "feature commit two"));
+    commits.push(commit("side_01", &["fork_bs"], "feature commit one"));
+
+    for index in 1..40 {
+        let cur = format!("trk{index:04}");
+        let next = if index + 1 < 40 {
+            format!("trk{:04}", index + 1)
+        } else {
+            "fork_bs".to_owned()
+        };
+        commits.push(commit(&cur, &[&next], &format!("trunk-{index:02}")));
+    }
+    commits.push(commit("fork_bs", &["root000"], "fork base commit"));
+    commits.push(commit("root000", &[], "initial root commit"));
+
+    let mut h = harness(commits, Some("changed · 6 files"), true, 100, 12);
+
+    // Initially on Working tree: `p` is a clean no-op.
+    h.press(key!(p)).force_draw();
+    assert!(selected_row_containing(&mut h, "Working tree").is_some());
+
+    // Step down to `side_02` (Working tree -> head000 -> merge00 -> side_02).
+    h.press(key!(j)).press(key!(j)).press(key!(j)).force_draw();
+    let before_jump_screen = h.screen();
+    let before_jump_line =
+        selected_row_containing(&mut h, "feature commit two").expect("side_02 selected");
+
+    // Press `p` on `side_02` (contiguous mid-branch commit whose branch has an elided 40-commit edge):
+    // teleports straight to `fork_bs` ("fork base commit") and scrolls it into view!
+    h.press(key!(p)).force_draw().force_draw();
+    assert!(
+        selected_row_containing(&mut h, "fork base commit").is_some(),
+        "expected p on side branch to teleport to fork_bs:\n{}",
+        h.screen().join("\n")
+    );
+    assert!(
+        !h.screen().join("\n").contains("feature commit two"),
+        "viewport should have scrolled down to fork_bs"
+    );
+
+    // Press `p` a second time on `fork_bs`: jumps to `root000` ("initial root commit").
+    let fork_screen = h.screen();
+    let fork_line = selected_row_containing(&mut h, "fork base commit").expect("fork_bs selected");
+    h.press(key!(p)).force_draw().force_draw();
+    assert!(selected_row_containing(&mut h, "initial root commit").is_some());
+
+    // Press `p` on root commit: no-op (does not push duplicate entry onto stack).
+    h.press(key!(p)).force_draw();
+    assert!(selected_row_containing(&mut h, "initial root commit").is_some());
+
+    // Press `Ctrl-o`: pops back to `fork_bs` with exact scroll offset!
+    h.press(key!(ctrl - o)).force_draw().force_draw();
+    assert_eq!(
+        selected_row_containing(&mut h, "fork base commit"),
+        Some(fork_line)
+    );
+    assert_eq!(h.screen(), fork_screen);
+
+    // Press `Backspace`: pops back to `side_02` with exact prior scroll offset!
+    h.press(key!(backspace)).force_draw().force_draw();
+    assert_eq!(
+        selected_row_containing(&mut h, "feature commit two"),
+        Some(before_jump_line)
+    );
+    assert_eq!(h.screen(), before_jump_screen);
+
+    // Move up 1 commit to trunk merge commit `merge00` and press `p`:
+    // jumps straight to the merged branch's fork base (`fork_bs`), and `Backspace` returns to `merge00`!
+    h.press(key!(k)).force_draw();
+    let merge_screen = h.screen();
+    let merge_line =
+        selected_row_containing(&mut h, "merge feature branch").expect("merge00 selected");
+    h.press(key!(p)).force_draw().force_draw();
+    assert!(selected_row_containing(&mut h, "fork base commit").is_some());
+
+    h.press(key!(backspace)).force_draw().force_draw();
+    assert_eq!(
+        selected_row_containing(&mut h, "merge feature branch"),
+        Some(merge_line)
+    );
+    assert_eq!(h.screen(), merge_screen);
+}
+
+#[test]
+fn parent_jump_auto_paginates_across_batches_to_out_of_slice_fork_base_and_jumps_back() {
+    // Build 820 commits where commit #1 (`side_tp`) has parent `c000780` at index 780 (in batch 2, > 500)!
+    let mut all_commits = Vec::new();
+    let mut c0 = commit(
+        "c000000",
+        &["c000002", "side_tp"],
+        "merge long-lived branch",
+    );
+    c0.current = true;
+    c0.branches = vec!["main".to_owned()];
+    all_commits.push(c0);
+    all_commits.push(commit("side_tp", &["c000780"], "long-lived side tip"));
+
+    for index in 2..820 {
+        let cur = format!("c{index:06}");
+        let next = format!("c{:06}", index + 1);
+        let parents: Vec<&str> = if index + 1 < 820 {
+            vec![next.as_str()]
+        } else {
+            Vec::new()
+        };
+        all_commits.push(commit(&cur, &parents, &format!("trunk-{index:04}")));
+    }
+
+    let requested_limits = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
+    let limits_for_vcs = std::sync::Arc::clone(&requested_limits);
+    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let vcs = Rc::new(ui::services::VcsService::fake(
+        move || {
+            let _ = redraw_tx.send(());
+        },
+        |_, _| Ok(Vec::new()),
+        move |_, _, limit| {
+            if limit != usize::MAX {
+                limits_for_vcs.lock().unwrap().push(limit);
+            }
+            Ok(all_commits.iter().take(limit).cloned().collect())
+        },
+    ));
+    let watcher = Rc::new(ui::services::WatcherService::fake());
+    let mut h = Harness::new::<PickerHost>(
+        PickerHostProps {
+            vcs: Rc::clone(&vcs),
+            watcher,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Left),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        100,
+        14,
+    );
+    wait_vcs(&vcs, &redraws, &mut h);
+    assert_eq!(*requested_limits.lock().unwrap(), vec![501]);
+
+    // Select `side_tp` (index 1, parent `c000780` is outside the 500-commit first page).
+    h.press(key!(j)).force_draw();
+    let top_line_before =
+        selected_row_containing(&mut h, "long-lived side tip").expect("side_tp selected");
+
+    // Press `p`: sets `pending_jump` and automatically requests batch 2 (`1001`), landing on `trunk-0780`!
+    h.press(key!(p)).force_draw();
+    wait_vcs(&vcs, &redraws, &mut h);
+    h.force_draw().force_draw();
+
+    assert_eq!(*requested_limits.lock().unwrap(), vec![501, 1001]);
+    assert!(
+        selected_row_containing(&mut h, "trunk-0780").is_some(),
+        "expected auto-pagination to land on trunk-0780:\n{}",
+        h.screen().join("\n")
+    );
+
+    // Press `Backspace`: jumps right back to `side_tp` at the top of the list!
+    h.press(key!(backspace)).force_draw().force_draw();
+    assert_eq!(
+        selected_row_containing(&mut h, "long-lived side tip"),
+        Some(top_line_before)
+    );
+    assert!(h.screen_line(1).contains("merge long-lived branch"));
+}
+
+#[test]
+fn search_mode_treats_p_and_backspace_as_query_edits_without_jumping() {
+    let mut h = harness(
+        graph_fixture_commits(),
+        Some("changed · 6 files"),
+        true,
+        100,
+        10,
+    );
+
+    // Jump once in browse mode so jump_stack is non-empty (`head -> merge`).
+    h.press(key!(j)).force_draw();
+    assert!(selected_row_containing(&mut h, "fb0d76c").is_some());
+    h.press(key!(p)).force_draw();
+    assert!(selected_row_containing(&mut h, "91dba92").is_some());
+
+    // Enter `/` search mode: typing `p` and `Backspace` must edit the query and NEVER pop `jump_stack`!
+    h.press(key!('/')).force_draw();
+    press_text(&mut h, "sp");
+    assert_eq!(h.screen_line(1), " > sp");
+
+    h.press(key!(backspace)).press(key!(backspace)).force_draw();
+    assert_eq!(h.screen_line(1), " > Search revisions…");
+    // Extra Backspace on empty search query stays in search mode without popping jump_stack!
+    h.press(key!(backspace)).force_draw();
+    assert!(h.screen_line(0).ends_with("[Esc] close"));
+    assert!(selected_row_containing(&mut h, "91dba92").is_some());
+
+    // Exit search with `Esc`, then `Backspace` in browse mode pops `jump_stack` back to `fb0d76c`!
+    h.press(key!(esc)).force_draw();
+    assert!(selected_row_containing(&mut h, "91dba92").is_some());
+    h.press(key!(backspace)).force_draw();
+    assert!(selected_row_containing(&mut h, "fb0d76c").is_some());
 }

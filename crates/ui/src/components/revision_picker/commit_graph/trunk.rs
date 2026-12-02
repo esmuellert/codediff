@@ -8,6 +8,7 @@ use crate::Commit;
 const FOXTROT_MAX_TOPIC_COMMITS: usize = 12;
 const FOXTROT_MAX_SPAN: usize = 15;
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct Trunk {
     pub(super) root_index: Option<usize>,
     is_trunk: Vec<bool>,
