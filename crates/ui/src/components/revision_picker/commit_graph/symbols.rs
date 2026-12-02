@@ -68,7 +68,7 @@ impl CommitGraph {
         };
         let selected_index = selected_hash
             .and_then(|hash| commits.iter().position(|entry| entry.hash.as_str() == hash));
-        let routed = route_cells(
+        let junctions = build_junctions(
             pipes,
             index,
             self.commit_lanes[index],
@@ -76,9 +76,9 @@ impl CommitGraph {
             selected_index,
             symbol_set,
         );
-        let mut out: Vec<GraphCell> = routed
+        let mut out: Vec<GraphCell> = junctions
             .iter()
-            .map(|cell| resolve_cell(cell, symbol_set))
+            .map(|junction| resolve_glyphs(junction, symbol_set))
             .collect();
         out.resize(out.len().max(self.lane_count), GraphCell::default());
         Rc::from(out)
@@ -159,9 +159,9 @@ impl CommitGraph {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Marker {
+enum Center {
     #[default]
-    Connection,
+    PassThrough,
     Commit,
     Merge,
     FadeOut,
@@ -169,82 +169,142 @@ enum Marker {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Vertical {
+enum VerticalArm {
     #[default]
     None,
     Straight,
-    ToLeft,
-    ToRight,
+    FromLeft,
+    FromRight,
+}
+
+impl VerticalArm {
+    const fn is_present(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Crossing {
+    #[default]
+    None,
+    /// Horizontal pipe passes across/under a vertical lane (`│─` or diagonal+horizontal glyph).
+    PassUnder,
+    /// Highlighted horizontal pipe paints on top of a straight vertical lane (`──`).
+    PassOver,
+    /// Same-parent branch joins into this vertical lane from the left (`┤`).
+    JoinFromLeft,
+    /// Same-parent branch joins into this vertical lane from the right (`├`).
+    JoinFromRight,
+    /// Same-parent branches join into this vertical lane from both sides (`┼`).
+    JoinBoth,
+    /// Same-parent join shares a cell with a full-width horizontal pass-through (`┼─` / `│─`).
+    JoinedPassUnder,
+}
+
+impl Crossing {
+    fn pass_under(&mut self) {
+        *self = match *self {
+            Self::None | Self::PassUnder => Self::PassUnder,
+            Self::PassOver => Self::PassOver,
+            Self::JoinFromLeft | Self::JoinFromRight | Self::JoinBoth | Self::JoinedPassUnder => {
+                Self::JoinedPassUnder
+            }
+        };
+    }
+
+    fn join_from_left(&mut self) {
+        *self = match *self {
+            Self::None | Self::JoinFromLeft => Self::JoinFromLeft,
+            Self::JoinFromRight | Self::JoinBoth => Self::JoinBoth,
+            Self::PassUnder | Self::PassOver | Self::JoinedPassUnder => Self::JoinedPassUnder,
+        };
+    }
+
+    fn join_from_right(&mut self) {
+        *self = match *self {
+            Self::None | Self::JoinFromRight => Self::JoinFromRight,
+            Self::JoinFromLeft | Self::JoinBoth => Self::JoinBoth,
+            Self::PassUnder | Self::PassOver | Self::JoinedPassUnder => Self::JoinedPassUnder,
+        };
+    }
+
+    const fn passes_across(self) -> bool {
+        matches!(
+            self,
+            Self::PassUnder | Self::PassOver | Self::JoinedPassUnder
+        )
+    }
+
+    const fn has_join(self) -> bool {
+        matches!(
+            self,
+            Self::JoinFromLeft | Self::JoinFromRight | Self::JoinBoth | Self::JoinedPassUnder
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
-struct RoutedCell {
-    up: Vertical,
-    down: Vertical,
+struct LaneJunction {
+    center: Center,
+    up: VerticalArm,
+    down: VerticalArm,
     left: bool,
     right: bool,
-    horizontal: bool,
-    horizontal_on_top: bool,
-    coalesced_left: bool,
-    coalesced_right: bool,
-    marker: Marker,
-    color: u8,
-    right_color: Option<u8>,
+    crossing: Crossing,
+    node_color: u8,
+    link_color: Option<u8>,
 }
 
-impl Default for RoutedCell {
+impl Default for LaneJunction {
     fn default() -> Self {
         Self {
-            up: Vertical::None,
-            down: Vertical::None,
+            center: Center::PassThrough,
+            up: VerticalArm::None,
+            down: VerticalArm::None,
             left: false,
             right: false,
-            horizontal: false,
-            horizontal_on_top: false,
-            coalesced_left: false,
-            coalesced_right: false,
-            marker: Marker::Connection,
-            color: DEFAULT_COLOR,
-            right_color: None,
+            crossing: Crossing::None,
+            node_color: DEFAULT_COLOR,
+            link_color: None,
         }
     }
 }
 
-impl RoutedCell {
-    fn set_left(&mut self, color: u8) {
+impl LaneJunction {
+    fn connect_left(&mut self, color: u8) {
         self.left = true;
-        if self.up == Vertical::None && self.down == Vertical::None {
-            self.color = color;
+        if !self.up.is_present() && !self.down.is_present() {
+            self.node_color = color;
         }
     }
 
-    fn set_right(&mut self, color: u8) {
+    fn connect_right(&mut self, color: u8) {
         self.right = true;
-        self.right_color = Some(color);
+        self.link_color = Some(color);
     }
 
-    fn set_horizontal(&mut self, color: u8) {
-        self.horizontal = true;
-        self.set_left(color);
-        self.set_right(color);
+    fn pass_horizontally(&mut self, color: u8) {
+        self.crossing.pass_under();
+        self.connect_left(color);
+        self.connect_right(color);
     }
 }
 
-fn route_cells(
+fn build_junctions(
     pipes: &[GraphPipe],
     commit_index: usize,
     commit_lane: usize,
     is_merge: bool,
     selected_index: Option<usize>,
     symbol_set: SymbolSet,
-) -> Vec<RoutedCell> {
+) -> Vec<LaneJunction> {
     let max_lane = pipes
         .iter()
         .map(|pipe| pipe.right())
         .max()
         .unwrap_or(0)
         .max(commit_lane);
-    let mut cells = vec![RoutedCell::default(); max_lane + 1];
+    let mut junctions = vec![LaneJunction::default(); max_lane + 1];
 
     let commit_color = pipes
         .iter()
@@ -264,17 +324,17 @@ fn route_cells(
         highlight_selected && selected_index.is_some() && pipe.source == selected_index
     });
 
-    draw_pipe_layer(&mut cells, &normal_pipes, commit_lane, None);
+    draw_pipe_layer(&mut junctions, &normal_pipes, commit_lane, None);
     if let Some(color) = commit_color
         && normal_pipes
             .iter()
             .any(|pipe| pipe.step == PipeStep::Starts && !pipe.coalesced)
     {
-        cells[commit_lane].color = color;
+        junctions[commit_lane].node_color = color;
     }
 
     draw_pipe_layer(
-        &mut cells,
+        &mut junctions,
         &selected_pipes,
         commit_lane,
         Some(HIGHLIGHT_COLOR),
@@ -285,16 +345,15 @@ fn route_cells(
             .iter()
             .filter(|pipe| pipe.left() + 1 < pipe.right())
         {
-            for cell in &mut cells[(pipe.left() + 1)..pipe.right()] {
-                if cell.marker == Marker::Connection
-                    && cell.up == Vertical::Straight
-                    && cell.down == Vertical::Straight
-                    && !cell.coalesced_left
-                    && !cell.coalesced_right
-                    && cell.color != HIGHLIGHT_COLOR
+            for junction in &mut junctions[(pipe.left() + 1)..pipe.right()] {
+                if junction.center == Center::PassThrough
+                    && junction.up == VerticalArm::Straight
+                    && junction.down == VerticalArm::Straight
+                    && !junction.crossing.has_join()
+                    && junction.node_color != HIGHLIGHT_COLOR
                 {
-                    cell.horizontal_on_top = true;
-                    cell.color = HIGHLIGHT_COLOR;
+                    junction.crossing = Crossing::PassOver;
+                    junction.node_color = HIGHLIGHT_COLOR;
                 }
             }
         }
@@ -307,27 +366,27 @@ fn route_cells(
             && pipe.to == commit_lane
     });
     if !has_downward_pipe {
-        cells[commit_lane].down = Vertical::None;
+        junctions[commit_lane].down = VerticalArm::None;
     }
 
-    cells[commit_lane].marker = if is_merge {
-        Marker::Merge
+    junctions[commit_lane].center = if is_merge {
+        Center::Merge
     } else {
-        Marker::Commit
+        Center::Commit
     };
     if selected_index == Some(commit_index) {
-        cells[commit_lane].color = HIGHLIGHT_COLOR;
-    } else if cells[commit_lane].color != HIGHLIGHT_COLOR
+        junctions[commit_lane].node_color = HIGHLIGHT_COLOR;
+    } else if junctions[commit_lane].node_color != HIGHLIGHT_COLOR
         && let Some(color) = commit_color
     {
-        cells[commit_lane].color = color;
+        junctions[commit_lane].node_color = color;
     }
 
-    cells
+    junctions
 }
 
 fn draw_pipe_layer(
-    cells: &mut [RoutedCell],
+    junctions: &mut [LaneJunction],
     group: &[&GraphPipe],
     commit_lane: usize,
     override_color: Option<u8>,
@@ -336,23 +395,23 @@ fn draw_pipe_layer(
         .iter()
         .filter(|pipe| pipe.step == PipeStep::Starts && !pipe.coalesced)
     {
-        render_pipe(cells, pipe, override_color.unwrap_or(pipe.color));
+        render_pipe(junctions, pipe, override_color.unwrap_or(pipe.color));
     }
 
     for pipe in group.iter().filter(|pipe| pipe.step != PipeStep::Starts) {
         let color = override_color.unwrap_or(pipe.color);
         if pipe.step == PipeStep::Terminates && pipe.from == commit_lane && pipe.to == commit_lane {
             if pipe.source.is_some() {
-                cells[commit_lane].up = Vertical::Straight;
+                junctions[commit_lane].up = VerticalArm::Straight;
                 if let Some(forced) = override_color {
-                    cells[commit_lane].color = forced;
+                    junctions[commit_lane].node_color = forced;
                 }
             }
             continue;
         }
-        render_pipe(cells, pipe, color);
+        render_pipe(junctions, pipe, color);
         if override_color.is_some() && pipe.to == commit_lane {
-            cells[commit_lane].color = color;
+            junctions[commit_lane].node_color = color;
         }
     }
 
@@ -360,150 +419,132 @@ fn draw_pipe_layer(
         .iter()
         .filter(|pipe| pipe.step == PipeStep::Starts && pipe.coalesced)
     {
-        render_pipe(cells, pipe, override_color.unwrap_or(pipe.color));
+        render_pipe(junctions, pipe, override_color.unwrap_or(pipe.color));
     }
 }
 
-fn render_pipe(cells: &mut [RoutedCell], pipe: &GraphPipe, color: u8) {
+fn render_pipe(junctions: &mut [LaneJunction], pipe: &GraphPipe, color: u8) {
     let left = pipe.left();
     let right = pipe.right();
     if left != right {
-        for cell in &mut cells[(left + 1)..right] {
-            cell.set_horizontal(color);
+        for junction in &mut junctions[(left + 1)..right] {
+            junction.pass_horizontally(color);
         }
-        cells[left].set_right(color);
-        cells[right].set_left(color);
+        junctions[left].connect_right(color);
+        junctions[right].connect_left(color);
     }
 
-    let destination = &mut cells[pipe.to];
+    let destination = &mut junctions[pipe.to];
     match pipe.step {
         PipeStep::FadeOut => {
-            destination.marker = Marker::FadeOut;
-            destination.up = Vertical::Straight;
-            destination.down = Vertical::None;
-            destination.color = color;
+            destination.center = Center::FadeOut;
+            destination.up = VerticalArm::Straight;
+            destination.down = VerticalArm::None;
+            destination.node_color = color;
         }
         PipeStep::FadeIn => {
-            destination.marker = Marker::FadeIn;
-            destination.up = Vertical::None;
-            destination.down = Vertical::Straight;
-            destination.color = color;
+            destination.center = Center::FadeIn;
+            destination.up = VerticalArm::None;
+            destination.down = VerticalArm::Straight;
+            destination.node_color = color;
         }
         PipeStep::Starts if pipe.coalesced => {
             if pipe.from > pipe.to {
-                destination.coalesced_right = true;
+                destination.crossing.join_from_right();
             } else if pipe.from < pipe.to {
-                destination.coalesced_left = true;
+                destination.crossing.join_from_left();
             }
-            destination.color = color;
+            destination.node_color = color;
         }
         _ => {
             if matches!(pipe.step, PipeStep::Starts | PipeStep::Continues) && pipe.has_target {
-                cells[pipe.to].down = direction_towards(pipe.to, pipe.from);
-                cells[pipe.to].color = color;
+                junctions[pipe.to].down = arm_towards(pipe.to, pipe.from);
+                junctions[pipe.to].node_color = color;
             }
             if matches!(pipe.step, PipeStep::Terminates | PipeStep::Continues)
                 && pipe.source.is_some()
             {
-                cells[pipe.from].up = direction_towards(pipe.from, pipe.to);
-                cells[pipe.from].color = color;
+                junctions[pipe.from].up = arm_towards(pipe.from, pipe.to);
+                junctions[pipe.from].node_color = color;
             }
         }
     }
 }
 
-fn direction_towards(from_lane: usize, towards_lane: usize) -> Vertical {
-    match towards_lane.cmp(&from_lane) {
-        Ordering::Less => Vertical::ToLeft,
-        Ordering::Equal => Vertical::Straight,
-        Ordering::Greater => Vertical::ToRight,
+fn arm_towards(lane: usize, connected_lane: usize) -> VerticalArm {
+    match connected_lane.cmp(&lane) {
+        Ordering::Less => VerticalArm::FromLeft,
+        Ordering::Equal => VerticalArm::Straight,
+        Ordering::Greater => VerticalArm::FromRight,
     }
 }
 
-fn resolve_cell(cell: &RoutedCell, symbol_set: SymbolSet) -> GraphCell {
+fn resolve_glyphs(junction: &LaneJunction, symbol_set: SymbolSet) -> GraphCell {
     let (node, link) = match symbol_set {
-        SymbolSet::BoxDrawing => box_cell_glyphs(cell),
-        SymbolSet::BranchDrawing => branch_cell_glyphs(cell),
+        SymbolSet::BoxDrawing => box_glyphs(junction),
+        SymbolSet::BranchDrawing => branch_glyphs(junction),
     };
     let link_color = if link == " " {
         DEFAULT_COLOR
     } else {
-        cell.right_color.unwrap_or(cell.color)
+        junction.link_color.unwrap_or(junction.node_color)
     };
-    GraphCell::new(node, cell.color, link, link_color)
+    GraphCell::new(node, junction.node_color, link, link_color)
 }
 
-fn box_cell_glyphs(cell: &RoutedCell) -> (&'static str, &'static str) {
-    if matches!(cell.marker, Marker::FadeOut | Marker::FadeIn) {
-        return ("┆", if cell.right { "─" } else { " " });
+fn box_glyphs(junction: &LaneJunction) -> (&'static str, &'static str) {
+    if matches!(junction.center, Center::FadeOut | Center::FadeIn) {
+        return ("┆", if junction.right { "─" } else { " " });
     }
-    let (node, link) = box_connection_glyphs(
-        cell.up != Vertical::None,
-        cell.down != Vertical::None,
-        cell.left,
-        cell.right,
-        cell.coalesced_left,
-        cell.coalesced_right,
-    );
-    match cell.marker {
-        Marker::Commit => ("○", link),
-        Marker::Merge => ("◎", link),
+    let (node, link) = box_junction_glyphs(junction);
+    match junction.center {
+        Center::Commit => ("○", link),
+        Center::Merge => ("◎", link),
         _ => (node, link),
     }
 }
 
-fn branch_cell_glyphs(cell: &RoutedCell) -> (&'static str, &'static str) {
-    let has_up = cell.up != Vertical::None;
-    let has_down = cell.down != Vertical::None;
-    let link = if cell.right { BD_HORIZ } else { " " };
+fn branch_glyphs(junction: &LaneJunction) -> (&'static str, &'static str) {
+    let link = if junction.right { BD_HORIZ } else { " " };
 
-    match cell.marker {
-        Marker::FadeOut => return (BD_FADE_DOWN, link),
-        Marker::FadeIn => return (BD_FADE_UP, link),
-        Marker::Commit | Marker::Merge => {
-            let outline = cell.marker == Marker::Merge;
-            let node = branch_commit_glyph(has_up, has_down, cell.left, cell.right, outline);
-            return (node, link);
+    match junction.center {
+        Center::FadeOut => return (BD_FADE_DOWN, link),
+        Center::FadeIn => return (BD_FADE_UP, link),
+        Center::Commit | Center::Merge => {
+            return (branch_commit_glyph(junction), link);
         }
-        Marker::Connection => {}
+        Center::PassThrough => {}
     }
 
-    if cell.horizontal_on_top {
+    if junction.crossing == Crossing::PassOver {
         return (BD_HORIZ, link);
     }
 
-    if cell.up == Vertical::Straight && cell.down == Vertical::Straight {
-        let node = if cell.coalesced_left && cell.coalesced_right {
-            "\u{f5e6}"
-        } else if cell.coalesced_right && !cell.horizontal {
-            "\u{f5db}"
-        } else if cell.coalesced_left && !cell.horizontal {
-            "\u{f5de}"
-        } else {
-            BD_VERT
+    if junction.up == VerticalArm::Straight && junction.down == VerticalArm::Straight {
+        let node = match junction.crossing {
+            Crossing::JoinBoth => "\u{f5e6}",
+            Crossing::JoinFromRight => "\u{f5db}",
+            Crossing::JoinFromLeft => "\u{f5de}",
+            _ => BD_VERT,
         };
         return (node, link);
     }
 
-    let is_fork = (cell.coalesced_left && cell.coalesced_right)
-        || (cell.down == Vertical::ToRight && cell.left && !cell.horizontal)
-        || (cell.down == Vertical::ToLeft && cell.right && !cell.horizontal);
-    if !has_up && has_down && is_fork {
+    let passes_across = junction.crossing.passes_across();
+    let is_fork = junction.crossing == Crossing::JoinBoth
+        || (junction.down == VerticalArm::FromRight && junction.left && !passes_across)
+        || (junction.down == VerticalArm::FromLeft && junction.right && !passes_across);
+    if !junction.up.is_present() && junction.down.is_present() && is_fork {
         return ("\u{f5e2}", link);
     }
 
-    let fallback = box_connection_glyphs(has_up, has_down, cell.left, cell.right, false, false).0;
-    let node = branch_connection_glyph(cell.up, cell.down, cell.horizontal).unwrap_or(fallback);
+    let fallback = plain_box_glyphs(junction).0;
+    let node =
+        branch_connection_glyph(junction.up, junction.down, passes_across).unwrap_or(fallback);
     (node, link)
 }
 
-const fn branch_commit_glyph(
-    up: bool,
-    down: bool,
-    left: bool,
-    right: bool,
-    outline: bool,
-) -> &'static str {
+const fn branch_commit_glyph(junction: &LaneJunction) -> &'static str {
     const GLYPHS: [&str; 32] = [
         "\u{f5ee}", "\u{f5ef}", "\u{f5f0}", "\u{f5f1}", "\u{f5f2}", "\u{f5f3}", "\u{f5f4}",
         "\u{f5f5}", "\u{f5f6}", "\u{f5f7}", "\u{f5fc}", "\u{f5fd}", "\u{f5fe}", "\u{f5ff}",
@@ -511,63 +552,65 @@ const fn branch_commit_glyph(
         "\u{f603}", "\u{f60a}", "\u{f60b}", "\u{f5fa}", "\u{f5fb}", "\u{f604}", "\u{f605}",
         "\u{f606}", "\u{f607}", "\u{f60c}", "\u{f60d}",
     ];
-    let index = ((up as usize) << 4)
-        | ((down as usize) << 3)
-        | ((left as usize) << 2)
-        | ((right as usize) << 1)
+    let outline = matches!(junction.center, Center::Merge);
+    let index = ((junction.up.is_present() as usize) << 4)
+        | ((junction.down.is_present() as usize) << 3)
+        | ((junction.left as usize) << 2)
+        | ((junction.right as usize) << 1)
         | (outline as usize);
     GLYPHS[index]
 }
 
 const fn branch_connection_glyph(
-    up: Vertical,
-    down: Vertical,
-    horizontal: bool,
+    up: VerticalArm,
+    down: VerticalArm,
+    passes_across: bool,
 ) -> Option<&'static str> {
-    match (up, down, horizontal) {
-        (Vertical::None, Vertical::None, false) => Some(" "),
-        (Vertical::None, Vertical::None, true) => Some(BD_HORIZ),
-        (Vertical::Straight, Vertical::Straight, _) => Some(BD_VERT),
-        (Vertical::ToLeft, Vertical::None, false) => Some("\u{f5d9}"),
-        (Vertical::ToRight, Vertical::None, false) => Some("\u{f5d8}"),
-        (Vertical::None, Vertical::ToLeft, false) => Some("\u{f5d7}"),
-        (Vertical::None, Vertical::ToRight, false) => Some("\u{f5d6}"),
-        (Vertical::ToLeft, Vertical::None, true) => Some("\u{f5e3}"),
-        (Vertical::ToRight, Vertical::None, true) => Some("\u{f5e4}"),
-        (Vertical::None, Vertical::ToLeft, true) => Some("\u{f5e0}"),
-        (Vertical::None, Vertical::ToRight, true) => Some("\u{f5e1}"),
-        (Vertical::ToLeft, Vertical::ToLeft, false) => Some("\u{f5df}"),
-        (Vertical::ToRight, Vertical::ToRight, false) => Some("\u{f5dc}"),
-        (Vertical::ToLeft, Vertical::ToLeft, true) => Some("\u{f5e8}"),
-        (Vertical::ToRight, Vertical::ToRight, true) => Some("\u{f5e9}"),
-        (Vertical::ToLeft, Vertical::ToRight, true) => Some("\u{f5ec}"),
-        (Vertical::ToRight, Vertical::ToLeft, true) => Some("\u{f5ed}"),
-        (Vertical::Straight, Vertical::ToRight, false) => Some("\u{f5db}"),
-        (Vertical::Straight, Vertical::ToLeft, false) => Some("\u{f5de}"),
-        (Vertical::ToRight, Vertical::Straight, false) => Some("\u{f5da}"),
-        (Vertical::ToLeft, Vertical::Straight, false) => Some("\u{f5dd}"),
+    match (up, down, passes_across) {
+        (VerticalArm::None, VerticalArm::None, false) => Some(" "),
+        (VerticalArm::None, VerticalArm::None, true) => Some(BD_HORIZ),
+        (VerticalArm::Straight, VerticalArm::Straight, _) => Some(BD_VERT),
+        (VerticalArm::FromLeft, VerticalArm::None, false) => Some("\u{f5d9}"),
+        (VerticalArm::FromRight, VerticalArm::None, false) => Some("\u{f5d8}"),
+        (VerticalArm::None, VerticalArm::FromLeft, false) => Some("\u{f5d7}"),
+        (VerticalArm::None, VerticalArm::FromRight, false) => Some("\u{f5d6}"),
+        (VerticalArm::FromLeft, VerticalArm::None, true) => Some("\u{f5e3}"),
+        (VerticalArm::FromRight, VerticalArm::None, true) => Some("\u{f5e4}"),
+        (VerticalArm::None, VerticalArm::FromLeft, true) => Some("\u{f5e0}"),
+        (VerticalArm::None, VerticalArm::FromRight, true) => Some("\u{f5e1}"),
+        (VerticalArm::FromLeft, VerticalArm::FromLeft, false) => Some("\u{f5df}"),
+        (VerticalArm::FromRight, VerticalArm::FromRight, false) => Some("\u{f5dc}"),
+        (VerticalArm::FromLeft, VerticalArm::FromLeft, true) => Some("\u{f5e8}"),
+        (VerticalArm::FromRight, VerticalArm::FromRight, true) => Some("\u{f5e9}"),
+        (VerticalArm::FromLeft, VerticalArm::FromRight, true) => Some("\u{f5ec}"),
+        (VerticalArm::FromRight, VerticalArm::FromLeft, true) => Some("\u{f5ed}"),
+        (VerticalArm::Straight, VerticalArm::FromRight, false) => Some("\u{f5db}"),
+        (VerticalArm::Straight, VerticalArm::FromLeft, false) => Some("\u{f5de}"),
+        (VerticalArm::FromRight, VerticalArm::Straight, false) => Some("\u{f5da}"),
+        (VerticalArm::FromLeft, VerticalArm::Straight, false) => Some("\u{f5dd}"),
         _ => None,
     }
 }
 
-const fn box_connection_glyphs(
-    up: bool,
-    down: bool,
-    left: bool,
-    right: bool,
-    coalesced_left: bool,
-    coalesced_right: bool,
-) -> (&'static str, &'static str) {
-    if up && down && !left && right && coalesced_right {
-        return ("├", "─");
+const fn box_junction_glyphs(junction: &LaneJunction) -> (&'static str, &'static str) {
+    if junction.up.is_present() && junction.down.is_present() {
+        match (junction.left, junction.right, junction.crossing) {
+            (false, true, Crossing::JoinFromRight) => return ("├", "─"),
+            (true, false, Crossing::JoinFromLeft) => return ("┤", " "),
+            (true, true, crossing) if crossing.has_join() => return ("┼", "─"),
+            _ => {}
+        }
     }
-    if up && down && left && !right && coalesced_left {
-        return ("┤", " ");
-    }
-    if up && down && left && right && (coalesced_left || coalesced_right) {
-        return ("┼", "─");
-    }
-    match (up, down, left, right) {
+    plain_box_glyphs(junction)
+}
+
+const fn plain_box_glyphs(junction: &LaneJunction) -> (&'static str, &'static str) {
+    match (
+        junction.up.is_present(),
+        junction.down.is_present(),
+        junction.left,
+        junction.right,
+    ) {
         (true, true, _, true) => ("│", "─"),
         (true, true, _, false) => ("│", " "),
         (true, false, true, true) => ("┴", "─"),
