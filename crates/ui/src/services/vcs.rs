@@ -2,415 +2,473 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use file_types::{File, RepoPath, Rev, Revs};
-use vcs::{Commit, CommitOrder, Repository, RevisionRange};
+use vcs::{Commit, CommitOrder, CommitScope, Repository, RevisionRange, find_commit};
 
 use super::{Resource, Writer};
-use crate::components::revisions::find_commit;
 
 const WARM_COMMIT_LIMIT: usize = 501;
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(80);
 
-struct CachedFirstPage {
+struct RepoCache {
     requested_repo: PathBuf,
     repo_root: PathBuf,
-    limit: usize,
-    commits: Vec<Commit>,
+    smart_page: Option<(usize, Vec<Commit>)>,
+    all_page: Option<(usize, Vec<Commit>)>,
+    refs: Option<Vec<Commit>>,
 }
 
-type FirstPageCache = Arc<Mutex<Option<CachedFirstPage>>>;
+impl RepoCache {
+    fn matches(&self, repo: &Path) -> bool {
+        self.requested_repo == repo || self.repo_root == repo || repo.starts_with(&self.repo_root)
+    }
+
+    fn slot<'a>(g: &'a mut Option<Self>, req: &Path, root: &Path) -> &'a mut Self {
+        if !g
+            .as_ref()
+            .is_some_and(|e| e.repo_root == root || e.matches(req))
+        {
+            *g = Some(Self {
+                requested_repo: req.to_path_buf(),
+                repo_root: root.to_path_buf(),
+                smart_page: None,
+                all_page: None,
+                refs: None,
+            });
+        }
+        g.as_mut().expect("just initialized")
+    }
+
+    fn store_page(&mut self, scope: CommitScope, limit: usize, commits: &[Commit]) {
+        let slot = match scope {
+            CommitScope::Smart => &mut self.smart_page,
+            CommitScope::All => &mut self.all_page,
+        };
+        if !slot.as_ref().is_some_and(|(cached, _)| *cached > limit) {
+            *slot = Some((limit, commits.to_vec()));
+        }
+    }
+
+    fn read_page(&self, scope: CommitScope, limit: usize) -> Option<Vec<Commit>> {
+        let (cached, commits) = match scope {
+            CommitScope::Smart => self.smart_page.as_ref()?,
+            CommitScope::All => self.all_page.as_ref()?,
+        };
+        (*cached >= limit).then(|| commits[..limit.min(commits.len())].to_vec())
+    }
+
+    fn resolve(&self, revs: &[String]) -> Option<Vec<Commit>> {
+        let sources: Vec<&[Commit]> = [
+            self.smart_page.as_ref().map(|(_, c)| c.as_slice()),
+            self.all_page.as_ref().map(|(_, c)| c.as_slice()),
+            self.refs.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!sources.is_empty()).then_some(())?;
+        let mut out = Vec::new();
+        for rev in revs {
+            let c = sources.iter().find_map(|s| find_commit(rev, s))?;
+            if !out.iter().any(|seen: &Commit| seen.hash == c.hash) {
+                out.push(c.clone());
+            }
+        }
+        Some(out)
+    }
+}
+
+type SharedCache = Arc<Mutex<Option<RepoCache>>>;
+type PendingSearch = (PathBuf, String, usize, Writer<Vec<Commit>>);
+type FilesFn = Box<dyn FnMut(&Path, &RevisionRange) -> Result<Vec<File>, String> + Send>;
+type CommitsFn = Box<dyn FnMut(&Path, CommitScope, usize) -> Result<Vec<Commit>, String> + Send>;
 
 enum Request {
-    ListFiles {
-        repo: PathBuf,
-        revision_range: RevisionRange,
-        out: Writer<Vec<File>>,
-    },
-    ListCommits {
-        repo: PathBuf,
-        skip: usize,
-        limit: usize,
-        out: Writer<Vec<Commit>>,
-    },
-    WarmCommits {
-        repo: PathBuf,
-    },
-    ResolveCommits {
-        repo: PathBuf,
-        revs: Vec<String>,
-        out: Writer<Vec<Commit>>,
-    },
-    ToggleStage {
-        path: RepoPath,
-        after: Rev,
-    },
+    ListFiles(PathBuf, RevisionRange, Writer<Vec<File>>),
+    ListCommits(PathBuf, CommitScope, usize, usize, Writer<Vec<Commit>>),
+    ListRefs(PathBuf, Writer<Vec<Commit>>),
+    SearchCommits(Option<PendingSearch>),
+    WarmCommits(PathBuf),
+    ResolveCommits(PathBuf, Vec<String>, Writer<Vec<Commit>>),
+    ToggleStage(RepoPath, Rev),
 }
 
-/// Lists changed files, lists commits, and toggles staging on one `"vcs"` thread.
+enum Backend {
+    Git(Option<Box<(PathBuf, Repository)>>),
+    Fake(FilesFn, CommitsFn),
+}
+
+/// Lists changed files, lists commits, searches history, and toggles staging on one `"vcs"` thread.
 pub struct VcsService {
     requests: Sender<Request>,
     pending_jobs: Arc<AtomicUsize>,
-    first_page_cache: FirstPageCache,
+    cache: SharedCache,
 }
 
 impl VcsService {
-    /// Starts the `"vcs"` worker thread backed by real Git repositories.
     pub fn start(redraw: impl Fn() + Send + Sync + 'static) -> Self {
-        let mut cached: Option<(PathBuf, Repository)> = None;
-        let first_page_cache: FirstPageCache = Arc::new(Mutex::new(None));
-        let worker_cache = Arc::clone(&first_page_cache);
-        Self::spawn(redraw, first_page_cache, move |request| match request {
-            Request::ListFiles {
-                repo,
-                revision_range,
-                out,
-            } => {
-                out.fill(|| {
-                    list_files(&mut cached, &repo, &revision_range)
-                        .map_err(|why| format!("{why:#}"))
-                });
-                true
-            }
-            Request::ListCommits {
-                repo,
-                skip,
-                limit,
-                out,
-            } => {
-                out.fill(|| {
-                    let (root, commits) = list_commits(&mut cached, &repo, skip, limit)
-                        .map_err(|why| format!("{why:#}"))?;
-                    if skip == 0 {
-                        store_first_page(&worker_cache, &repo, &root, limit, &commits);
-                    }
-                    Ok(commits)
-                });
-                true
-            }
-            Request::WarmCommits { repo } => {
-                if let Ok((root, commits)) = list_commits(&mut cached, &repo, 0, WARM_COMMIT_LIMIT)
-                {
-                    store_first_page(&worker_cache, &repo, &root, WARM_COMMIT_LIMIT, &commits);
-                }
-                false
-            }
-            Request::ResolveCommits { repo, revs, out } => {
-                out.fill(|| {
-                    resolve_commits(&mut cached, &repo, &revs).map_err(|why| format!("{why:#}"))
-                });
-                true
-            }
-            Request::ToggleStage { path, after } => {
-                let _ = toggle_stage(&mut cached, &path, &after);
-                false
-            }
-        })
+        Self::spawn(redraw, SEARCH_DEBOUNCE, Backend::Git(None))
     }
 
-    /// Starts the `"vcs"` worker thread with fake file and commit closures for tests and stories.
     pub fn fake(
         redraw: impl Fn() + Send + Sync + 'static,
-        mut list_files: impl FnMut(&Path, &RevisionRange) -> Result<Vec<File>, String> + Send + 'static,
-        mut list_commits: impl FnMut(&Path, usize) -> Result<Vec<Commit>, String> + Send + 'static,
+        list_files: impl FnMut(&Path, &RevisionRange) -> Result<Vec<File>, String> + Send + 'static,
+        list_commits: impl FnMut(&Path, CommitScope, usize) -> Result<Vec<Commit>, String>
+        + Send
+        + 'static,
     ) -> Self {
-        let first_page_cache: FirstPageCache = Arc::new(Mutex::new(None));
-        let worker_cache = Arc::clone(&first_page_cache);
-        Self::spawn(redraw, first_page_cache, move |request| match request {
-            Request::ListFiles {
-                repo,
-                revision_range,
-                out,
-            } => {
-                out.fill(|| list_files(&repo, &revision_range));
-                true
-            }
-            Request::ListCommits {
-                repo,
-                skip,
-                limit,
-                out,
-            } => {
-                out.fill(|| {
-                    let all = list_commits(&repo, skip.saturating_add(limit))?;
-                    let page: Vec<Commit> = all.into_iter().skip(skip).take(limit).collect();
-                    if skip == 0 {
-                        store_first_page(&worker_cache, &repo, &repo, limit, &page);
-                    }
-                    Ok(page)
-                });
-                true
-            }
-            Request::WarmCommits { repo } => {
-                if let Ok(all) = list_commits(&repo, WARM_COMMIT_LIMIT) {
-                    let page: Vec<Commit> = all.into_iter().take(WARM_COMMIT_LIMIT).collect();
-                    store_first_page(&worker_cache, &repo, &repo, WARM_COMMIT_LIMIT, &page);
-                }
-                false
-            }
-            Request::ResolveCommits { repo, revs, out } => {
-                out.fill(|| {
-                    let all = list_commits(&repo, usize::MAX)?;
-                    Ok(filter_resolved_commits(&all, &revs))
-                });
-                true
-            }
-            Request::ToggleStage { .. } => false,
-        })
+        Self::spawn(
+            redraw,
+            Duration::ZERO,
+            Backend::Fake(Box::new(list_files), Box::new(list_commits)),
+        )
     }
 
     fn spawn(
         redraw: impl Fn() + Send + Sync + 'static,
-        first_page_cache: FirstPageCache,
-        handle: impl FnMut(Request) -> bool + Send + 'static,
+        debounce: Duration,
+        backend: Backend,
     ) -> Self {
         let redraw: Arc<dyn Fn() + Send + Sync> = Arc::new(redraw);
         let pending_jobs = Arc::new(AtomicUsize::new(0));
-        let (requests, receiver) = channel();
-        let worker_pending = Arc::clone(&pending_jobs);
+        let cache: SharedCache = Arc::new(Mutex::new(None));
+        let (requests, rx) = channel();
+        let (pending, worker_cache) = (Arc::clone(&pending_jobs), Arc::clone(&cache));
         thread::Builder::new()
             .name("vcs".to_owned())
-            .spawn(move || worker(handle, receiver, &redraw, &worker_pending))
+            .spawn(move || worker(backend, rx, debounce, &worker_cache, &redraw, &pending))
             .expect("the vcs thread starts");
         Self {
             requests,
             pending_jobs,
-            first_page_cache,
+            cache,
         }
     }
 
-    /// Starts listing changed files for `revision_range` under `repo`.
-    pub fn list_files(&self, repo: &Path, revision_range: RevisionRange) -> Resource<Vec<File>> {
-        let (resource, out) = Resource::pending();
-        self.pending_jobs.fetch_add(1, Ordering::SeqCst);
-        self.requests
-            .send(Request::ListFiles {
-                repo: repo.to_path_buf(),
-                revision_range,
-                out,
-            })
-            .expect("the vcs thread is running");
-        resource
+    fn cached<R>(&self, repo: &Path, read: impl FnOnce(&RepoCache) -> Option<R>) -> Option<R> {
+        read(
+            self.cache
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|e| e.matches(repo))?,
+        )
     }
 
-    /// Starts listing up to `limit` commits under `repo`, skipping the first `skip`.
-    pub fn list_commits(&self, repo: &Path, skip: usize, limit: usize) -> Resource<Vec<Commit>> {
+    pub fn list_files(&self, repo: &Path, range: RevisionRange) -> Resource<Vec<File>> {
+        self.request(|out| Request::ListFiles(repo.to_path_buf(), range, out))
+    }
+
+    pub fn list_commits(
+        &self,
+        repo: &Path,
+        scope: CommitScope,
+        skip: usize,
+        limit: usize,
+    ) -> Resource<Vec<Commit>> {
         if skip == 0
-            && let Some(cached) = read_first_page(&self.first_page_cache, repo, limit)
+            && let Some(page) = self.cached(repo, |c| c.read_page(scope, limit))
         {
-            return Resource::ready(Ok(cached));
+            return Resource::ready(Ok(page));
         }
-        let (resource, out) = Resource::pending();
-        self.pending_jobs.fetch_add(1, Ordering::SeqCst);
-        self.requests
-            .send(Request::ListCommits {
-                repo: repo.to_path_buf(),
-                skip,
-                limit,
-                out,
-            })
-            .expect("the vcs thread is running");
-        resource
+        self.request(|out| Request::ListCommits(repo.to_path_buf(), scope, skip, limit, out))
     }
 
-    /// Queues a quiet background prewarm of the first commit page under `repo`.
+    pub fn list_refs(&self, repo: &Path) -> Resource<Vec<Commit>> {
+        if let Some(refs) = self.cached(repo, |c| c.refs.clone()) {
+            return Resource::ready(Ok(refs));
+        }
+        self.request(|out| Request::ListRefs(repo.to_path_buf(), out))
+    }
+
+    pub fn search_commits(
+        &self,
+        repo: &Path,
+        query: String,
+        limit: usize,
+    ) -> Resource<Vec<Commit>> {
+        if limit == 0 || query.trim().is_empty() {
+            self.send(Request::SearchCommits(None));
+            return Resource::ready(Ok(Vec::new()));
+        }
+        self.request(|out| Request::SearchCommits(Some((repo.to_path_buf(), query, limit, out))))
+    }
+
     pub fn warm_commits(&self, repo: &Path) {
-        self.pending_jobs.fetch_add(1, Ordering::SeqCst);
-        self.requests
-            .send(Request::WarmCommits {
-                repo: repo.to_path_buf(),
-            })
-            .expect("the vcs thread is running");
+        self.send(Request::WarmCommits(repo.to_path_buf()));
     }
 
-    /// Clears the cached first commit page so the next lookup or prewarm reads fresh refs.
     pub fn invalidate_commits(&self) {
-        *self.first_page_cache.lock().unwrap() = None;
+        *self.cache.lock().unwrap() = None;
     }
 
-    /// Starts resolving `revs` under `repo` into deduplicated commits, returning synchronously when
-    /// every requested revision resolves in the warm first-page cache.
     pub fn resolve_commits(&self, repo: &Path, revs: Vec<String>) -> Resource<Vec<Commit>> {
-        if let Some(resolved) = resolve_from_first_page(&self.first_page_cache, repo, &revs) {
+        if let Some(resolved) = self.cached(repo, |c| c.resolve(&revs)) {
             return Resource::ready(Ok(resolved));
         }
-        let (resource, out) = Resource::pending();
-        self.pending_jobs.fetch_add(1, Ordering::SeqCst);
-        self.requests
-            .send(Request::ResolveCommits {
-                repo: repo.to_path_buf(),
-                revs,
-                out,
-            })
-            .expect("the vcs thread is running");
-        resource
+        self.request(|out| Request::ResolveCommits(repo.to_path_buf(), revs, out))
     }
 
-    /// Stages or unstages `path` according to `revs` on the `"vcs"` worker thread.
     pub fn toggle_stage(&self, path: &RepoPath, revs: &Revs) {
-        if !matches!(revs.after, Rev::Index | Rev::Worktree) {
-            return;
+        if matches!(revs.after, Rev::Index | Rev::Worktree) {
+            self.send(Request::ToggleStage(path.clone(), revs.after.clone()));
         }
-        self.pending_jobs.fetch_add(1, Ordering::SeqCst);
-        self.requests
-            .send(Request::ToggleStage {
-                path: path.clone(),
-                after: revs.after.clone(),
-            })
-            .expect("the vcs thread is running");
     }
 
-    /// Whether the `"vcs"` thread still has work queued or running.
     pub fn is_busy(&self) -> bool {
         self.pending_jobs.load(Ordering::SeqCst) > 0
     }
-}
 
-fn matches_repo(entry: &CachedFirstPage, repo: &Path) -> bool {
-    entry.requested_repo == repo || entry.repo_root == repo || repo.starts_with(&entry.repo_root)
-}
+    fn request<T>(&self, make: impl FnOnce(Writer<T>) -> Request) -> Resource<T> {
+        let (resource, out) = Resource::pending();
+        self.send(make(out));
+        resource
+    }
 
-fn store_first_page(
-    cache: &FirstPageCache,
-    requested_repo: &Path,
-    repo_root: &Path,
-    limit: usize,
-    commits: &[Commit],
-) {
-    let mut guard = cache.lock().unwrap();
-    let keep_existing = guard
-        .as_ref()
-        .is_some_and(|entry| matches_repo(entry, requested_repo) && entry.limit > limit);
-    if !keep_existing {
-        *guard = Some(CachedFirstPage {
-            requested_repo: requested_repo.to_path_buf(),
-            repo_root: repo_root.to_path_buf(),
-            limit,
-            commits: commits.to_vec(),
-        });
+    fn send(&self, request: Request) {
+        self.pending_jobs.fetch_add(1, Ordering::SeqCst);
+        self.requests
+            .send(request)
+            .expect("the vcs thread is running");
     }
 }
 
-fn read_first_page(cache: &FirstPageCache, repo: &Path, limit: usize) -> Option<Vec<Commit>> {
-    let guard = cache.lock().unwrap();
-    let entry = guard.as_ref()?;
-    if matches_repo(entry, repo) && entry.limit >= limit {
-        Some(entry.commits[..limit.min(entry.commits.len())].to_vec())
-    } else {
-        None
+fn open_repo<'a>(
+    cached: &'a mut Option<Box<(PathBuf, Repository)>>,
+    path: &Path,
+) -> Result<&'a mut Repository, String> {
+    if !cached
+        .as_deref()
+        .is_some_and(|(k, r)| k == path || r.repo_path().root == path)
+    {
+        let r = Repository::open(path)
+            .context("opening a repository")
+            .map_err(|e| format!("{e:#}"))?;
+        *cached = Some(Box::new((path.to_path_buf(), r)));
     }
+    Ok(&mut cached.as_deref_mut().expect("just populated").1)
 }
 
-fn resolve_from_first_page(
-    cache: &FirstPageCache,
+fn list_page(
+    b: &mut Backend,
     repo: &Path,
-    revs: &[String],
-) -> Option<Vec<Commit>> {
-    let guard = cache.lock().unwrap();
-    let entry = guard.as_ref()?;
-    if !matches_repo(entry, repo) {
-        return None;
-    }
-    let mut resolved: Vec<Commit> = Vec::new();
-    for rev in revs {
-        let commit = find_commit(rev, &entry.commits)?;
-        if !resolved.iter().any(|seen| seen.hash == commit.hash) {
-            resolved.push(commit.clone());
+    scope: CommitScope,
+    skip: usize,
+    limit: usize,
+) -> Result<(PathBuf, Vec<Commit>), String> {
+    match b {
+        Backend::Git(c) => {
+            let r = open_repo(c, repo)?;
+            Ok((
+                r.repo_path().root.clone(),
+                r.list_commits(CommitOrder::Topological, scope, skip, limit)
+                    .map_err(|e| format!("{e:#}"))?,
+            ))
         }
+        Backend::Fake(_, f) => Ok((
+            repo.to_path_buf(),
+            f(repo, scope, skip.saturating_add(limit))?
+                .into_iter()
+                .skip(skip)
+                .take(limit)
+                .collect(),
+        )),
     }
-    Some(resolved)
 }
 
-fn filter_resolved_commits(commits: &[Commit], revs: &[String]) -> Vec<Commit> {
-    let mut resolved: Vec<Commit> = Vec::new();
-    for rev in revs {
-        if let Some(commit) = find_commit(rev, commits)
-            && !resolved.iter().any(|seen| seen.hash == commit.hash)
-        {
-            resolved.push(commit.clone());
+fn list_all_refs(b: &mut Backend, repo: &Path) -> Result<(PathBuf, Vec<Commit>), String> {
+    match b {
+        Backend::Git(c) => {
+            let r = open_repo(c, repo)?;
+            Ok((
+                r.repo_path().root.clone(),
+                r.list_refs().map_err(|e| format!("{e:#}"))?,
+            ))
         }
+        Backend::Fake(_, f) => Ok((
+            repo.to_path_buf(),
+            f(repo, CommitScope::All, usize::MAX)?
+                .into_iter()
+                .filter(|c| !c.branches.is_empty() || !c.remotes.is_empty() || !c.tags.is_empty())
+                .collect(),
+        )),
     }
-    resolved
 }
 
 fn worker(
-    mut handle: impl FnMut(Request) -> bool,
+    mut backend: Backend,
     requests: Receiver<Request>,
+    debounce: Duration,
+    cache: &SharedCache,
     redraw: &Arc<dyn Fn() + Send + Sync>,
     pending_jobs: &AtomicUsize,
 ) {
-    for request in requests {
-        if handle(request) {
-            redraw();
-        }
+    let mut pending_search: Option<(Instant, PendingSearch)> = None;
+    let finish_search = |b: &mut Backend, (repo, q, limit, out): PendingSearch| {
+        out.fill(|| match b {
+            Backend::Git(c) => open_repo(c, &repo)?
+                .search_commits(&q, limit)
+                .map_err(|e| format!("{e:#}")),
+            Backend::Fake(_, f) => Ok(fake_search(
+                &f(&repo, CommitScope::All, usize::MAX)?,
+                &q,
+                limit,
+            )),
+        });
+        redraw();
         pending_jobs.fetch_sub(1, Ordering::SeqCst);
+    };
+
+    loop {
+        let next = match pending_search.as_ref() {
+            None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some((at, _)) => requests.recv_timeout(at.saturating_duration_since(Instant::now())),
+        };
+        match next {
+            Ok(Request::SearchCommits(replacement)) => {
+                if pending_search.take().is_some() {
+                    pending_jobs.fetch_sub(1, Ordering::SeqCst);
+                }
+                match replacement {
+                    None => {
+                        pending_jobs.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    Some(s) if debounce.is_zero() => finish_search(&mut backend, s),
+                    Some(s) => pending_search = Some((Instant::now() + debounce, s)),
+                }
+            }
+            Ok(req) => {
+                if dispatch(&mut backend, cache, req) {
+                    redraw();
+                }
+                pending_jobs.fetch_sub(1, Ordering::SeqCst);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some((_, s)) = pending_search.take() {
+                    finish_search(&mut backend, s);
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
     }
 }
 
-fn repository<'a>(
-    cached: &'a mut Option<(PathBuf, Repository)>,
-    path: &Path,
-) -> anyhow::Result<&'a mut Repository> {
-    let matches_cached = cached
-        .as_ref()
-        .is_some_and(|(key, repo)| key == path || repo.repo_path().root == path);
-    if !matches_cached {
-        let opened = Repository::open(path).context("opening a repository")?;
-        *cached = Some((path.to_path_buf(), opened));
+fn dispatch(b: &mut Backend, cache: &SharedCache, req: Request) -> bool {
+    match req {
+        Request::ListFiles(repo, range, out) => {
+            out.fill(|| match b {
+                Backend::Git(c) => {
+                    tracing::info!("listing files");
+                    let files = open_repo(c, &repo)?
+                        .get_changed_files(&range, &[])
+                        .context("listing changed files and line counts")
+                        .map_err(|e| format!("{e:#}"))?;
+                    tracing::info!(count = files.len(), "listed files");
+                    Ok(files)
+                }
+                Backend::Fake(f, _) => f(&repo, &range),
+            });
+            true
+        }
+        Request::ListCommits(repo, scope, skip, limit, out) => {
+            out.fill(|| {
+                let (root, commits) = list_page(b, &repo, scope, skip, limit)?;
+                if skip == 0 {
+                    RepoCache::slot(&mut cache.lock().unwrap(), &repo, &root)
+                        .store_page(scope, limit, &commits);
+                }
+                Ok(commits)
+            });
+            true
+        }
+        Request::ListRefs(repo, out) => {
+            out.fill(|| {
+                let (root, refs) = list_all_refs(b, &repo)?;
+                RepoCache::slot(&mut cache.lock().unwrap(), &repo, &root).refs = Some(refs.clone());
+                Ok(refs)
+            });
+            true
+        }
+        Request::SearchCommits(_) => unreachable!(),
+        Request::WarmCommits(repo) => {
+            if let Ok((root, c)) = list_page(b, &repo, CommitScope::Smart, 0, WARM_COMMIT_LIMIT) {
+                RepoCache::slot(&mut cache.lock().unwrap(), &repo, &root).store_page(
+                    CommitScope::Smart,
+                    WARM_COMMIT_LIMIT,
+                    &c,
+                );
+            }
+            if let Ok((root, refs)) = list_all_refs(b, &repo) {
+                RepoCache::slot(&mut cache.lock().unwrap(), &repo, &root).refs = Some(refs);
+            }
+            false
+        }
+        Request::ResolveCommits(repo, revs, out) => {
+            out.fill(|| match b {
+                Backend::Git(c) => open_repo(c, &repo)?
+                    .resolve_commits(&revs)
+                    .map_err(|e| format!("{e:#}")),
+                Backend::Fake(_, f) => {
+                    let all = f(&repo, CommitScope::All, usize::MAX)?;
+                    let mut out = Vec::new();
+                    for rev in &revs {
+                        if let Some(c) = find_commit(rev, &all)
+                            && !out.iter().any(|s: &Commit| s.hash == c.hash)
+                        {
+                            out.push(c.clone());
+                        }
+                    }
+                    Ok(out)
+                }
+            });
+            true
+        }
+        Request::ToggleStage(path, after) => {
+            if let Backend::Git(c) = b
+                && let Ok(r) = open_repo(c, path.root())
+            {
+                let _ = match after {
+                    Rev::Index => r.unstage(path.as_str()),
+                    Rev::Worktree => r.stage(path.as_str()),
+                    Rev::Conflict(_) | Rev::Commit(_) => Ok(()),
+                };
+            }
+            false
+        }
     }
-    Ok(&mut cached.as_mut().expect("just populated").1)
 }
 
-fn list_files(
-    cached: &mut Option<(PathBuf, Repository)>,
-    repo: &Path,
-    revision_range: &RevisionRange,
-) -> anyhow::Result<Vec<File>> {
-    tracing::info!("listing files");
-    let files = repository(cached, repo)?
-        .get_changed_files(revision_range, &[])
-        .context("listing changed files and line counts")?;
-    tracing::info!(count = files.len(), "listed files");
-    Ok(files)
-}
-
-fn list_commits(
-    cached: &mut Option<(PathBuf, Repository)>,
-    repo: &Path,
-    skip: usize,
-    limit: usize,
-) -> anyhow::Result<(PathBuf, Vec<Commit>)> {
-    let repository = repository(cached, repo)?;
-    let root = repository.repo_path().root.clone();
-    let commits = repository
-        .list_commits(CommitOrder::Topological, skip, limit)
-        .context("listing commits")?;
-    Ok((root, commits))
-}
-
-fn resolve_commits(
-    cached: &mut Option<(PathBuf, Repository)>,
-    repo: &Path,
-    revs: &[String],
-) -> anyhow::Result<Vec<Commit>> {
-    repository(cached, repo)?
-        .resolve_commits(revs)
-        .context("resolving commits")
-}
-
-fn toggle_stage(
-    cached: &mut Option<(PathBuf, Repository)>,
-    path: &RepoPath,
-    after: &Rev,
-) -> anyhow::Result<()> {
-    let repo = repository(cached, path.root())?;
-    match after {
-        Rev::Index => repo.unstage(path.as_str()).context("unstaging path")?,
-        Rev::Worktree => repo.stage(path.as_str()).context("staging path")?,
-        Rev::Conflict(_) | Rev::Commit(_) => {}
+fn fake_search(commits: &[Commit], query: &str, limit: usize) -> Vec<Commit> {
+    let needle = query.trim().to_lowercase();
+    if limit == 0 || needle.is_empty() {
+        return Vec::new();
     }
-    Ok(())
+    let mut out = Vec::new();
+    if (4..=40).contains(&needle.len())
+        && needle.bytes().all(|b| b.is_ascii_hexdigit())
+        && let Some(exact) = commits.iter().find(|c| {
+            let h = c.hash.as_str().to_lowercase();
+            h.starts_with(&needle) || needle.starts_with(&h)
+        })
+    {
+        out.push(exact.clone());
+    }
+    for c in commits {
+        if out.len() >= limit {
+            break;
+        }
+        let hit = c.subject.to_lowercase().contains(&needle)
+            || c.author.to_lowercase().contains(&needle)
+            || c.hash.as_str().to_lowercase().contains(&needle);
+        if hit && !out.iter().any(|seen| seen.hash == c.hash) {
+            out.push(c.clone());
+        }
+    }
+    out
 }

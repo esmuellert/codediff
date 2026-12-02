@@ -1,8 +1,11 @@
 //! Lists commit history as VCS-agnostic [`Commit`] records.
 
+use std::collections::HashMap;
+
 use file_types::CommitHash;
 
-use crate::git::log::{self, Entry, Order};
+use crate::git::log::{self, Entry, Order, Scope};
+use crate::git::refs;
 
 use super::Repository;
 
@@ -43,18 +46,66 @@ pub struct Commit {
     pub date: String,
 }
 
+impl Commit {
+    /// Whether this commit matches `rev` by `HEAD`, commit hash/prefix, branch, remote, or tag.
+    pub fn matches_rev(&self, rev: &str) -> bool {
+        if rev == "HEAD" {
+            return self.current;
+        }
+        let hash = self.hash.as_str();
+        hash == rev
+            || hash.starts_with(rev)
+            || rev.starts_with(hash)
+            || self.branches.iter().any(|branch| branch == rev)
+            || self.remotes.iter().any(|remote| remote == rev)
+            || self.tags.iter().any(|tag| tag == rev)
+    }
+}
+
+/// Finds the first commit in `commits` matching `rev`.
+pub fn find_commit<'a>(rev: &str, commits: &'a [Commit]) -> Option<&'a Commit> {
+    commits.iter().find(|commit| commit.matches_rev(rev))
+}
+
+/// Reference scope for [`Repository::list_commits`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CommitScope {
+    /// Walks `HEAD`, `@{upstream}`, and default trunk branches (`main`/`master` + `origin/*`),
+    /// falling back to all refs when none of those exist.
+    #[default]
+    Smart,
+    /// Walks `--branches --tags --remotes` (and `HEAD` when detached).
+    All,
+}
+
+impl CommitScope {
+    fn git_scope(self) -> Scope {
+        match self {
+            CommitScope::Smart => Scope::Smart,
+            CommitScope::All => Scope::All,
+        }
+    }
+}
+
 impl Repository {
-    /// Lists up to `limit` commits in `order`, skipping the first `skip`.
+    /// Lists up to `limit` commits in `order` and `scope`, skipping the first `skip`.
     pub fn list_commits(
         &self,
         order: CommitOrder,
+        scope: CommitScope,
         skip: usize,
         limit: usize,
     ) -> crate::Result<Vec<Commit>> {
-        Ok(log::list(&self.repo, order.git_order(), skip, limit)?
-            .into_iter()
-            .map(entry_to_commit)
-            .collect())
+        Ok(log::list(
+            &self.repo,
+            order.git_order(),
+            scope.git_scope(),
+            skip,
+            limit,
+        )?
+        .into_iter()
+        .map(entry_to_commit)
+        .collect())
     }
 
     /// Resolves `revs` to deduplicated commits in caller order.
@@ -64,6 +115,63 @@ impl Repository {
             .map(entry_to_commit)
             .collect())
     }
+
+    /// Lists all branches, remote-tracking refs, and tags sorted newest-first,
+    /// coalesced in `O(N)` by target commit so ref badges render identically to commit rows.
+    pub fn list_refs(&self) -> crate::Result<Vec<Commit>> {
+        Ok(entries_to_ref_commits(refs::list(&self.repo)?))
+    }
+
+    /// Searches the entire repository (`--all`) by commit message, author, or commit hash prefix.
+    pub fn search_commits(&self, query: &str, limit: usize) -> crate::Result<Vec<Commit>> {
+        Ok(log::search(&self.repo, query, limit)?
+            .into_iter()
+            .map(entry_to_commit)
+            .collect())
+    }
+}
+
+fn entries_to_ref_commits(entries: Vec<refs::Entry>) -> Vec<Commit> {
+    let mut commits: Vec<Commit> = Vec::with_capacity(entries.len());
+    let mut by_hash: HashMap<String, usize> = HashMap::with_capacity(entries.len());
+
+    for entry in entries {
+        let index = match by_hash.get(&entry.hash).copied() {
+            Some(index) => index,
+            None => {
+                let index = commits.len();
+                by_hash.insert(entry.hash.clone(), index);
+                commits.push(Commit {
+                    hash: CommitHash::new(entry.hash),
+                    parents: Vec::new(),
+                    current: false,
+                    branches: Vec::new(),
+                    remotes: Vec::new(),
+                    tags: Vec::new(),
+                    subject: entry.subject,
+                    author: entry.author,
+                    date: entry.date,
+                });
+                index
+            }
+        };
+        let commit = &mut commits[index];
+        if let Some(branch) = entry.refname.strip_prefix("refs/heads/") {
+            if entry.current {
+                commit.current = true;
+                commit.branches.insert(0, branch.to_owned());
+            } else {
+                commit.branches.push(branch.to_owned());
+            }
+        } else if let Some(remote) = entry.refname.strip_prefix("refs/remotes/") {
+            if !remote.ends_with("/HEAD") {
+                commit.remotes.push(remote.to_owned());
+            }
+        } else if let Some(tag) = entry.refname.strip_prefix("refs/tags/") {
+            commit.tags.push(tag.to_owned());
+        }
+    }
+    commits
 }
 
 fn entry_to_commit(entry: Entry) -> Commit {
@@ -119,6 +227,7 @@ mod tests {
             subject: "subject".to_owned(),
             author: "Author".to_owned(),
             date: "2026-09-09".to_owned(),
+            timestamp: 0,
         }
     }
 

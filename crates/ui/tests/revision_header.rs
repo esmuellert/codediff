@@ -109,7 +109,7 @@ fn mount_with_commits(
             let _ = redraw_tx.send(());
         },
         |_, _| Ok(Vec::new()),
-        move |_, limit| Ok(commits.iter().take(limit).cloned().collect()),
+        move |_, _, limit| Ok(commits.iter().take(limit).cloned().collect()),
     ));
     let mut harness = Harness::new::<HeaderHost>(
         HeaderHostProps {

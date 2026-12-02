@@ -6,15 +6,14 @@ use std::rc::Rc;
 use crate::RevisionRange;
 use loom::{
     Basis, Bubble, Gap, GapProps, Layout, Listeners, Node, Row, RowProps, Scope, Text, TextProps,
-    component, crossterm::event::MouseButton, rsx, use_context, use_effect, use_measure, use_memo,
-    use_state,
+    component, crossterm::event::MouseButton, rsx, use_context, use_measure,
 };
 use ratatui::style::{Color, Modifier, Style};
 
 use super::context::Ui;
 use super::revisions::{RevisionSide, find_commit, head_commit, range_revs, swap_revision_range};
 use crate::Commit;
-use crate::services::{Resource, VcsService, WatcherService};
+use crate::services::{VcsService, WatcherService};
 use crate::theme::Theme;
 
 const ICON_BRANCH: &str = "\u{f418}";
@@ -349,68 +348,15 @@ fn use_range_commits(
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
 ) -> Rc<Vec<Commit>> {
-    let (commits, set_commits) = use_state(scope, || Rc::new(Vec::<Commit>::new()));
-    let (refreshes, set_refreshes) = use_state(scope, || 0u32);
-
-    let watcher_for_effect = watcher.map(Rc::clone);
-    use_effect(scope, Rc::clone(repo), move || {
-        let Some(watcher) = watcher_for_effect else {
-            return;
-        };
-        watcher.subscribe(move |refresh: watcher::Refresh| {
-            if refresh.head || refresh.refs {
-                set_refreshes.update(|n| *n += 1);
-            }
-        });
-    });
-
-    let revs = range_revs(revision_range);
-    let revs_for_memo = revs.clone();
-    let repo_for_commits = Rc::clone(repo);
-    let vcs_for_commits = vcs.map(Rc::clone);
-    let loaded_commits = use_memo(
+    super::vcs_resource::use_vcs_commits(
         scope,
-        (Rc::clone(repo), revs.clone(), refreshes),
-        move || vcs_for_commits.map(|vcs| vcs.resolve_commits(&repo_for_commits, revs_for_memo)),
-    );
-
-    let mut effective_commits = Rc::clone(&commits);
-    if let Some(Ok(resolved)) = loaded_commits
-        .as_ref()
-        .as_ref()
-        .and_then(|res| res.is_ready().then(|| res.take()).flatten())
-        && *effective_commits != resolved
-    {
-        let next = Rc::new(resolved);
-        effective_commits = Rc::clone(&next);
-        set_commits.set(next);
-    }
-
-    let commits_ready = loaded_commits
-        .as_ref()
-        .as_ref()
-        .is_some_and(Resource::is_ready);
-    let commits_for_effect = Rc::clone(&loaded_commits);
-    use_effect(
-        scope,
-        (Rc::clone(repo), revs, refreshes, commits_ready),
-        move || {
-            let Some(Ok(resolved)) = commits_for_effect
-                .as_ref()
-                .as_ref()
-                .and_then(Resource::take)
-            else {
-                return;
-            };
-            set_commits.update(|current| {
-                if **current != resolved {
-                    *current = Rc::new(resolved);
-                }
-            });
-        },
-    );
-
-    effective_commits
+        repo,
+        range_revs(revision_range),
+        vcs,
+        watcher,
+        |vcs, repo, revs| Some(vcs.resolve_commits(repo, revs.clone())),
+    )
+    .0
 }
 
 #[component]

@@ -41,20 +41,7 @@ pub fn head_commit(commits: &[Commit]) -> Option<&Commit> {
 }
 
 /// Finds a commit matching `rev` by commit hash, hash prefix, branch, remote, or tag.
-pub fn find_commit<'a>(rev: &str, commits: &'a [Commit]) -> Option<&'a Commit> {
-    if rev == "HEAD" {
-        return head_commit(commits);
-    }
-    commits.iter().find(|commit| {
-        let hash = commit.hash.as_str();
-        hash == rev
-            || hash.starts_with(rev)
-            || rev.starts_with(hash)
-            || commit.branches.iter().any(|b| b == rev)
-            || commit.remotes.iter().any(|r| r == rev)
-            || commit.tags.iter().any(|t| t == rev)
-    })
-}
+pub use crate::find_commit;
 
 /// Swaps the two endpoints when both sides are commits.
 pub fn swap_revision_range(range: &RevisionRange) -> Option<RevisionRange> {

@@ -8,6 +8,7 @@ use loom::{
     RowProps, Text, TextProps, rsx,
 };
 
+use crate::CommitScope;
 use crate::theme::Theme;
 
 fn cell_width(text: &str) -> u16 {
@@ -15,15 +16,17 @@ fn cell_width(text: &str) -> u16 {
 }
 
 pub(super) fn header(
-    searching: bool,
-    query: &str,
+    query: Option<&str>,
+    scope: (CommitScope, u16),
     theme: &Theme,
+    toggle_scope: impl Fn() + 'static,
     toggle_search: impl Fn() + 'static,
 ) -> LoomNode {
-    let top = top_bar(searching, theme, toggle_search);
-    if !searching {
+    let searching = query.is_some();
+    let top = top_bar(searching, scope, theme, toggle_scope, toggle_search);
+    let Some(query) = query else {
         return top;
-    }
+    };
     let input = search_bar(query, theme);
     rsx! {
         Column {
@@ -41,7 +44,62 @@ pub(super) fn header(
     }
 }
 
-fn top_bar(searching: bool, theme: &Theme, toggle_search: impl Fn() + 'static) -> LoomNode {
+fn scope_action(
+    show: bool,
+    scope: CommitScope,
+    theme: &Theme,
+    toggle_scope: impl Fn() + 'static,
+) -> LoomNode {
+    if !show {
+        return LoomNode::Empty;
+    }
+    let label = match scope {
+        CommitScope::Smart => "[r] smart  ",
+        CommitScope::All => "[r] all refs  ",
+    };
+    let width = cell_width(label);
+    let style = theme.normal.fg(theme.tree.previous);
+    let listeners = Listeners::new().on_mouse_down(move |mouse| {
+        if mouse.button == Some(MouseButton::Left) {
+            toggle_scope();
+            Bubble::Stop
+        } else {
+            Bubble::Continue
+        }
+    });
+    rsx! {
+        Row {
+            key: 2u32,
+            listeners,
+            layout: Layout {
+                basis: Basis::Length(width),
+                shrink: 0,
+                clip: true,
+                fill: Some(style),
+                ..Default::default()
+            },
+            ..,
+            Text {
+                text: Rc::from(label),
+                style,
+                layout: Layout {
+                    basis: Basis::Length(width),
+                    shrink: 0,
+                    ..Default::default()
+                },
+                ..
+            }
+        }
+    }
+}
+
+fn top_bar(
+    searching: bool,
+    (scope, width): (CommitScope, u16),
+    theme: &Theme,
+    toggle_scope: impl Fn() + 'static,
+    toggle_search: impl Fn() + 'static,
+) -> LoomNode {
     let base = theme.normal;
     let action_text = if searching {
         "[Esc] close"
@@ -50,6 +108,8 @@ fn top_bar(searching: bool, theme: &Theme, toggle_search: impl Fn() + 'static) -
     };
     let action_width = cell_width(action_text);
     let action_style = base.fg(theme.tree.previous);
+    let show_scope = !searching && (width == 0 || width >= 36);
+    let scope_node = scope_action(show_scope, scope, theme, toggle_scope);
     let listeners = Listeners::new().on_mouse_down(move |mouse| {
         if mouse.button == Some(MouseButton::Left) {
             toggle_search();
@@ -90,8 +150,9 @@ fn top_bar(searching: bool, theme: &Theme, toggle_search: impl Fn() + 'static) -
                 },
                 ..
             }
+            { scope_node }
             Row {
-                key: 2u32,
+                key: 3u32,
                 listeners,
                 layout: Layout {
                     basis: Basis::Length(action_width),

@@ -8,6 +8,7 @@ pub mod explorer;
 pub mod revision_header;
 pub mod revision_picker;
 pub mod revisions;
+mod vcs_resource;
 
 pub use app::{App, AppProps};
 pub use context::{Context, DirectorySelection, Ui, UiProps};
