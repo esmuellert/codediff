@@ -34,35 +34,152 @@ pub struct Entry {
     pub subject: String,
     pub author: String,
     pub date: String,
+    pub timestamp: i64,
 }
 
-const FORMAT: &str = "--format=%h%x00%p%x00%D%x00%s%x00%an%x00%cs%x00";
+const FORMAT: &str = "--format=%h%x00%p%x00%D%x00%s%x00%an%x00%cs%x00%ct%x00";
 
-/// Lists up to `limit` raw commit records in `order`, skipping the first `skip`.
-pub fn list(repo: &Repo, order: Order, skip: usize, limit: usize) -> Result<Vec<Entry>> {
+/// Which root references `git log` starts walking from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Smart,
+    All,
+}
+
+const DEFAULT_TRUNK_REFS: &[&str] = &[
+    "refs/heads/main",
+    "refs/heads/master",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+];
+
+fn push_unique_oid(oids: &mut Vec<String>, oid: &str) {
+    if !oids.iter().any(|seen| seen == oid) {
+        oids.push(oid.to_owned());
+    }
+}
+
+fn smart_roots(repo: &Repo) -> Result<Vec<String>> {
+    let mut roots = Vec::new();
+    if let Ok(head) = rev_parse::resolve(repo, "HEAD") {
+        push_unique_oid(&mut roots, head.as_str());
+    }
+    if let Ok(upstream) = rev_parse::resolve(repo, "@{upstream}") {
+        push_unique_oid(&mut roots, upstream.as_str());
+    }
+    let mut ref_args = vec!["for-each-ref", "--format=%(*objectname) %(objectname)"];
+    ref_args.extend_from_slice(DEFAULT_TRUNK_REFS);
+    let out = run::run(&repo.root, &ref_args)?;
+    let text = std::str::from_utf8(&out).map_err(|_| Error::NotUtf8 {
+        command: "git for-each-ref".to_owned(),
+    })?;
+    for line in text.lines() {
+        let oid = line.split_whitespace().next().unwrap_or("");
+        if !oid.is_empty() {
+            push_unique_oid(&mut roots, oid);
+        }
+    }
+    Ok(roots)
+}
+
+/// Lists up to `limit` raw commit records in `order` and `scope`, skipping the first `skip`.
+pub fn list(
+    repo: &Repo,
+    order: Order,
+    scope: Scope,
+    skip: usize,
+    limit: usize,
+) -> Result<Vec<Entry>> {
     if limit == 0 {
         return Ok(Vec::new());
     }
     let skipped = format!("--skip={skip}");
     let count = format!("-n{limit}");
-    let mut args = vec![
-        "log",
-        order.flag(),
-        "--decorate=full",
-        "--branches",
-        "--tags",
-        "--remotes",
-    ];
-    if rev_parse::resolve(repo, "HEAD").is_ok() {
-        args.push("HEAD");
+    let roots = match scope {
+        Scope::Smart => smart_roots(repo)?,
+        Scope::All => Vec::new(),
+    };
+
+    let mut args = vec!["log", order.flag(), "--decorate=full"];
+    let has_head = roots.is_empty() && rev_parse::resolve(repo, "HEAD").is_ok();
+    if roots.is_empty() {
+        args.extend_from_slice(&["--branches", "--tags", "--remotes"]);
     }
     if skip > 0 {
         args.push(&skipped);
     }
     args.push(&count);
     args.push(FORMAT);
+    if roots.is_empty() {
+        if has_head {
+            args.push("HEAD");
+        }
+    } else {
+        for root in &roots {
+            args.push(root.as_str());
+        }
+    }
+    args.push("--");
 
     parse(&run::run(&repo.root, &args)?)
+}
+
+fn is_hex_prefix(query: &str) -> bool {
+    (4..=40).contains(&query.len()) && query.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Searches the entire repository across commit messages, authors, and commit hash prefixes.
+pub fn search(repo: &Repo, query: &str, limit: usize) -> Result<Vec<Entry>> {
+    let needle = query.trim();
+    if limit == 0 || needle.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let count = format!("-n{limit}");
+    let grep_arg = format!("--grep={needle}");
+    let author_arg = format!("--author={needle}");
+    let run_query = |filter: &str| {
+        parse(&run::run(
+            &repo.root,
+            &[
+                "log",
+                "--all",
+                "--decorate=full",
+                "--date-order",
+                "-i",
+                "-F",
+                filter,
+                &count,
+                FORMAT,
+            ],
+        )?)
+    };
+
+    let mut combined = run_query(&grep_arg)?;
+    for entry in run_query(&author_arg)? {
+        if !combined.iter().any(|seen| seen.hash == entry.hash) {
+            combined.push(entry);
+        }
+    }
+    combined.sort_by_key(|entry| std::cmp::Reverse(entry.timestamp));
+
+    let mut entries = Vec::with_capacity(combined.len().min(limit));
+    if is_hex_prefix(needle)
+        && let Ok(mut resolved) = resolve(repo, &[needle.to_owned()])
+        && let Some(exact) = resolved.pop()
+    {
+        entries.push(exact);
+    }
+    for entry in combined {
+        if entries.len() >= limit {
+            break;
+        }
+        if !entries.iter().any(|seen| seen.hash == entry.hash) {
+            entries.push(entry);
+        }
+    }
+    entries.truncate(limit);
+    Ok(entries)
 }
 
 /// Resolves `revs` to deduplicated commit records in caller order.
@@ -117,6 +234,9 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
         let subject = next_field(&mut fields, "commit subject")?.to_owned();
         let author = next_field(&mut fields, "commit author")?.to_owned();
         let date = next_field(&mut fields, "commit date")?.to_owned();
+        let timestamp = next_field(&mut fields, "commit timestamp")?
+            .parse::<i64>()
+            .unwrap_or(0);
 
         entries.push(Entry {
             hash: hash.to_owned(),
@@ -125,6 +245,7 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Entry>> {
             subject,
             author,
             date,
+            timestamp,
         });
     }
     Ok(entries)
@@ -159,6 +280,7 @@ mod tests {
             "fix: pipe | comma , quote \" and 'apostrophe'",
             "Author, Jr. <x>",
             "2026-09-09",
+            "1789000000",
         ]);
         bytes.extend_from_slice(&record(&[
             "09d43b9",
@@ -167,6 +289,7 @@ mod tests {
             "initial",
             "Bot",
             "2026-09-01",
+            "1788000000",
         ]));
 
         let entries = parse(&bytes).expect("parses");
