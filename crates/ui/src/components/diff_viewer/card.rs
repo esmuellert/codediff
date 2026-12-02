@@ -1,4 +1,4 @@
-//! A compact, horizontally scrollable diff card with a file header.
+//! A compact, horizontally scrollable diff card with a sticky file header.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -20,7 +20,7 @@ use crate::components::border::{Border, BorderProps};
 use crate::components::context::Ui;
 use crate::keybindings::Action;
 
-pub(crate) fn card_height(
+pub(super) fn card_height(
     content: &DiffContent,
     width: u16,
     viewer_mode: ViewerMode,
@@ -63,6 +63,14 @@ fn horizontal_listeners(scope: &mut Scope, scroll: loom::ScrollHandle) -> Listen
             }
             key if keybindings.matches(Action::End, key) => {
                 scroll.scroll_x_to_end();
+                Bubble::Stop
+            }
+            key if keybindings.matches(Action::FocusNext, key) => {
+                loom::focus_next();
+                Bubble::Stop
+            }
+            key if keybindings.matches(Action::FocusPrevious, key) => {
+                loom::focus_previous();
                 Bubble::Stop
             }
             _ => Bubble::Continue,
@@ -127,7 +135,7 @@ pub fn DiffCard(
                 colours: Arc::clone(colours),
                 geometry: Rc::clone(geometry),
                 viewport: visible_range,
-                auto_focus: false,
+                auto_focus: *auto_focus,
             }
         },
         DiffGeometry::SideBySide(geometry) => rsx! {
@@ -137,7 +145,7 @@ pub fn DiffCard(
                 colours: Arc::clone(colours),
                 geometry: Rc::clone(geometry),
                 viewport: visible_range,
-                auto_focus: false,
+                auto_focus: *auto_focus,
             }
         },
         DiffGeometry::SingleFile(geometry) => rsx! {
@@ -147,7 +155,7 @@ pub fn DiffCard(
                 colours: Arc::clone(colours),
                 geometry: Rc::clone(geometry),
                 viewport: visible_range,
-                auto_focus: false,
+                auto_focus: *auto_focus,
             }
         },
         DiffGeometry::Empty => unreachable!("a diff card always has content"),
@@ -165,10 +173,12 @@ pub fn DiffCard(
             max_height: Some(*height),
             grow: 0,
             shrink: 0,
+            sticky: true,
             ..Default::default()
         },
         None => Layout {
             grow: 1,
+            sticky: true,
             ..Default::default()
         },
     };
@@ -178,7 +188,7 @@ pub fn DiffCard(
             Text {
                 layout: Layout { basis: Basis::Length(status_width), shrink: 0, ..Default::default() },
                 text: format!(" {status} ").into(),
-                style: theme.status.fg(theme.change.of(change)),
+                style: theme.normal.fg(theme.change.of(change)),
                 ..
             }
         },
@@ -186,7 +196,7 @@ pub fn DiffCard(
             Text {
                 layout: Layout { grow: 1, shrink: 1, clip: true, ..Default::default() },
                 text: path.into(),
-                style: theme.status,
+                style: theme.normal.fg(theme.tree.name),
                 ..
             }
         },
@@ -197,7 +207,7 @@ pub fn DiffCard(
                 Text {
                     layout: Layout { shrink: 0, ..Default::default() },
                     text: format!(" +{} ", stats.added).into(),
-                    style: theme.status.fg(theme.change.gained),
+                    style: theme.normal.fg(theme.change.gained),
                     ..
                 }
             });
@@ -208,7 +218,7 @@ pub fn DiffCard(
                 Text {
                     layout: Layout { shrink: 0, ..Default::default() },
                     text: format!("{prefix}-{} ", stats.removed).into(),
-                    style: theme.status.fg(theme.change.lost),
+                    style: theme.normal.fg(theme.change.lost),
                     ..
                 }
             });
@@ -221,12 +231,16 @@ pub fn DiffCard(
             Column {
                 ref: Some(node_ref),
                 listeners,
-                focusable: true,
-                auto_focus: *auto_focus,
                 layout: Layout { grow: 1, ..Default::default() },
                 ..,
                 Row {
-                    layout: Layout { basis: Basis::Length(1), shrink: 0, fill: Some(theme.status), ..Default::default() },
+                    layout: Layout {
+                        basis: Basis::Length(1),
+                        shrink: 0,
+                        sticky: true,
+                        fill: Some(theme.normal),
+                        ..Default::default()
+                    },
                     ..,
                     { header }
                 }
