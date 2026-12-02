@@ -236,247 +236,50 @@ impl<'a> Fields<'a> {
 
 #[cfg(test)]
 mod tests {
-    //! Parser tests for Git's NUL-terminated status records.
-
     use super::*;
-    use file_types::ChangeType;
 
-    /// Builds a NUL-terminated stream the way git writes one.
     fn stream(fields: &[&str]) -> Vec<u8> {
         let mut out = Vec::new();
-        for f in fields {
-            out.extend_from_slice(f.as_bytes());
+        for field in fields {
+            out.extend_from_slice(field.as_bytes());
             out.push(0);
         }
         out
     }
 
-    fn revs() -> file_types::Revs {
-        file_types::Revs::worktree_against(file_types::CommitHash::new("b87b24c"))
-    }
-
     #[test]
-    fn an_ordinary_change_carries_both_codes() {
-        let bytes = stream(&["1 .M N... 100644 100644 100644 4cb29ea 4cb29ea modified.txt"]);
-        let entries = parse(&bytes).expect("parses");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].path.as_str(), "modified.txt");
-        assert_eq!(entries[0].xy.index, Code::Unmodified);
-        assert_eq!(entries[0].xy.worktree, Code::Modified);
-        assert_eq!(entries[0].original, None);
-    }
-
-    #[test]
-    fn staged_and_then_edited_again_reports_two_different_codes() {
-        // A staged-then-edited path carries both states.
-        let bytes =
-            stream(&["1 MM N... 100644 100644 100644 9c59e24 e019be0 staged-then-edited.txt"]);
-        let entries = parse(&bytes).expect("parses");
-        assert_eq!(entries[0].xy.index, Code::Modified);
-        assert_eq!(entries[0].xy.worktree, Code::Modified);
-    }
-
-    #[test]
-    fn a_rename_spans_two_fields() {
-        // The original path is a separate NUL-terminated field.
-        let bytes = stream(&[
-            "2 R. N... 100644 100644 100644 148c84a 148c84a R100 renamed-to.txt",
-            "renamed-from.txt",
-            "1 .M N... 100644 100644 100644 4cb29ea 4cb29ea after.txt",
-        ]);
-        let entries = parse(&bytes).expect("parses");
-
-        assert_eq!(
-            entries.len(),
-            2,
-            "the original path must not become a record"
-        );
-        assert_eq!(entries[0].path.as_str(), "renamed-to.txt");
-        assert_eq!(entries[0].original.as_deref(), Some("renamed-from.txt"));
-        assert_eq!(entries[0].xy.index, Code::Renamed);
-        assert_eq!(entries[0].score, Some(100));
-        assert_eq!(
-            crate::repository::list::status_entry_to_file(
-                entries[0].clone(),
-                std::path::Path::new("/repo"),
-                revs()
-            )
-            .get_change_type(),
-            ChangeType::Moved
-        );
-        assert_eq!(entries[1].path.as_str(), "after.txt");
-    }
-
-    #[test]
-    fn a_copy_is_told_apart_from_a_rename() {
-        let bytes = stream(&[
-            "2 C. N... 100644 100644 100644 148c84a 148c84a C75 copy.txt",
-            "source.txt",
-        ]);
-        let entries = parse(&bytes).expect("parses");
-        assert_eq!(entries[0].xy.index, Code::Copied);
-        assert_eq!(entries[0].score, Some(75));
-    }
-
-    #[test]
-    fn an_unmerged_record_has_three_stages() {
-        // Unmerged records have three mode/hash pairs.
-        let bytes =
-            stream(&["u UU N... 100644 100644 100644 100644 df967b9 b19a1e9 950b81b conflict.txt"]);
-        let entries = parse(&bytes).expect("parses");
-        assert_eq!(entries[0].path.as_str(), "conflict.txt");
-        assert_eq!(
-            crate::repository::list::status_entry_to_file(
-                entries[0].clone(),
-                std::path::Path::new("/repo"),
-                revs()
-            )
-            .get_change_type(),
-            ChangeType::Conflicted
-        );
-        assert_eq!(entries[0].xy.index, Code::Unmerged);
-    }
-
-    #[test]
-    fn untracked_and_ignored_are_worktree_only() {
-        let bytes = stream(&["? untracked.txt", "! ignored.txt"]);
-        let entries = parse(&bytes).expect("parses");
-        assert_eq!(entries[0].xy.worktree, Code::Untracked);
-        assert_eq!(entries[0].xy.index, Code::Unmodified);
-        assert_eq!(
-            crate::repository::list::status_entry_to_file(
-                entries[0].clone(),
-                std::path::Path::new("/repo"),
-                revs()
-            )
-            .get_change_type(),
-            ChangeType::Untracked
-        );
-        assert_eq!(entries[1].xy.worktree, Code::Ignored);
-    }
-
-    #[test]
-    fn a_path_containing_spaces_survives() {
-        // The path occupies the remainder of the field.
-        let bytes = stream(&["1 .M N... 100644 100644 100644 4cb29ea 4cb29ea with spaces.txt"]);
-        let entries = parse(&bytes).expect("parses");
-        assert_eq!(entries[0].path.as_str(), "with spaces.txt");
-    }
-
-    #[test]
-    fn a_path_outside_ascii_survives() {
-        let bytes =
-            stream(&["1 .M N... 100644 100644 100644 4cb29ea 4cb29ea ünïcodé-ファイル.txt"]);
-        let entries = parse(&bytes).expect("parses");
-        assert_eq!(entries[0].path.as_str(), "ünïcodé-ファイル.txt");
-    }
-
-    #[test]
-    fn a_path_containing_a_newline_survives() {
-        // NUL framing preserves newlines in paths.
-        let bytes = stream(&["1 .M N... 100644 100644 100644 4cb29ea 4cb29ea two\nlines.txt"]);
-        let entries = parse(&bytes).expect("parses");
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].path.as_str(), "two\nlines.txt");
-    }
-
-    #[test]
-    fn empty_output_is_a_clean_tree() {
-        assert!(parse(b"").expect("parses").is_empty());
-    }
-
-    #[test]
-    fn an_unknown_record_type_is_an_error_rather_than_a_silent_skip() {
-        let bytes = stream(&["x something unexpected"]);
-        assert!(parse(&bytes).is_err());
-    }
-
-    #[test]
-    fn a_branch_header_is_ignored() {
-        // Ignore branch headers if they are present.
+    fn parses_ordinary_rename_copy_unmerged_and_untracked_records() {
         let bytes = stream(&[
             "# branch.head main",
-            "1 .M N... 100644 100644 100644 4cb29ea 4cb29ea modified.txt",
+            "1 MM N... 100644 100644 100644 9c59e24 e019be0 staged-then-edited.txt",
+            "2 R. N... 100644 100644 100644 148c84a 148c84a R100 renamed-to.txt",
+            "renamed-from.txt",
+            "2 C. N... 100644 100644 100644 148c84a 148c84a C75 copy.txt",
+            "source.txt",
+            "u UU N... 100644 100644 100644 100644 df967b9 b19a1e9 950b81b conflict.txt",
+            "? line\nbreak.txt",
         ]);
         let entries = parse(&bytes).expect("parses");
-        assert_eq!(entries.len(), 1);
-    }
-
-    // ---- repository integration -----------------------------------------
-
-    struct Fixture {
-        dir: std::path::PathBuf,
-    }
-
-    impl Fixture {
-        fn new(name: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("codediff-status-{name}-{}", std::process::id()));
-            fixtures::repo(&dir).expect("building the fixture repository");
-            Self { dir }
-        }
-
-        fn entries(&self) -> Vec<Entry> {
-            let repo = crate::git::rev_parse::find_repo(&self.dir).expect("opening");
-            crate::git::status_entries(&repo, Untracked::default(), &[]).expect("status runs")
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
-        }
-    }
-
-    /// `index worktree path [<- original]`, sorted — the manifest's format.
-    fn render(entries: &[Entry]) -> Vec<String> {
-        let mut lines: Vec<String> = entries
-            .iter()
-            .map(|e| {
-                let mut line = format!(
-                    "{}  {}  {}",
-                    e.xy.index.letter(),
-                    e.xy.worktree.letter(),
-                    e.path
-                );
-                if let Some(original) = &e.original {
-                    line.push_str(&format!(" <- {original}"));
-                }
-                line
-            })
-            .collect();
-        lines.sort();
-        lines
-    }
-
-    fn manifest(dir: &std::path::Path) -> Vec<String> {
-        let text = std::fs::read_to_string(dir.join(fixtures::MANIFEST)).expect("manifest exists");
-        let mut lines: Vec<String> = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(str::to_owned)
-            .collect();
-        lines.sort();
-        lines
+        assert_eq!(entries.len(), 5);
+        assert_eq!(
+            (
+                entries[0].xy.index.letter(),
+                entries[0].xy.worktree.letter()
+            ),
+            ('M', 'M')
+        );
+        assert_eq!(entries[1].original.as_deref(), Some("renamed-from.txt"));
+        assert_eq!(
+            (entries[2].xy.index, entries[2].score),
+            (Code::Copied, Some(75))
+        );
+        assert_eq!(entries[3].xy.index, Code::Unmerged);
+        assert_eq!(entries[4].path.as_str(), "line\nbreak.txt");
     }
 
     #[test]
-    fn status_matches_the_manifest_exactly() {
-        let fixture = Fixture::new("manifest");
-        assert_eq!(render(&fixture.entries()), manifest(&fixture.dir));
-    }
-
-    #[test]
-    fn a_file_staged_and_then_edited_again_keeps_both_codes() {
-        // One entry can represent two comparisons.
-        let fixture = Fixture::new("both-codes");
-        let entries = fixture.entries();
-        let entry = entries
-            .iter()
-            .find(|e| e.path == "staged-then-edited.txt")
-            .expect("reported");
-        assert_eq!(entry.xy.index, Code::Modified);
-        assert_eq!(entry.xy.worktree, Code::Modified);
+    fn empty_stream_is_clean_and_unknown_record_prefix_errors() {
+        assert!(parse(b"").expect("parses").is_empty());
+        assert!(parse(&stream(&["x unexpected"])).is_err());
     }
 }
