@@ -55,10 +55,13 @@ pub fn DiffCards(
 
     let mut cards = Vec::new();
     let mut heights = Vec::new();
+    let mut has_focusable_card = false;
     let mut reading = false;
     for (index, resource) in files.iter().enumerate() {
         match resource.get() {
             Some(Ok(content)) => {
+                let first_card = !has_focusable_card;
+                has_focusable_card = true;
                 let content_id = Arc::as_ptr(&content) as usize;
                 let colours = {
                     let mut cached = card_colours.current();
@@ -86,7 +89,7 @@ pub fn DiffCards(
                         viewer_mode,
                         wrap,
                         height: Some(height),
-                        auto_focus: index == 0,
+                        auto_focus: first_card,
                     }
                 });
             }
@@ -107,14 +110,10 @@ pub fn DiffCards(
         .retain(|&index, _| index < files.len());
 
     let shown = cards.len();
-    let mut content_height: u32 = heights
-        .iter()
-        .enumerate()
-        .map(|(index, height)| u32::from(*height).saturating_add(u32::from(index > 0)))
-        .sum();
+    let mut content_height: u32 = heights.iter().map(|height| u32::from(*height)).sum();
     let has_end_line = reading || *more_files;
     let end_line_visible = if has_end_line {
-        let end_line = content_height + u32::from(shown > 0);
+        let end_line = content_height;
         content_height = end_line + 1;
         cards.push(line(usize::MAX, "Loading directory diffs…".to_owned()));
         size.height > 0 && end_line < view.clamped_offset().y + u32::from(size.height)
@@ -130,7 +129,17 @@ pub fn DiffCards(
 
     let keybindings = ctx.keybindings;
     let listeners = Listeners::new().on_key(move |key| {
-        if keybindings.matches(Action::MoveDown, key) {
+        if key == loom::crokey::key!(esc)
+            && node_ref
+                .current()
+                .as_ref()
+                .is_some_and(|outer| !outer.has_focus())
+        {
+            if let Some(outer) = node_ref.current().as_ref() {
+                outer.focus();
+            }
+            Bubble::Stop
+        } else if keybindings.matches(Action::MoveDown, key) {
             scroll.scroll_y_by(1);
             Bubble::Stop
         } else if keybindings.matches(Action::MoveUp, key) {
@@ -141,6 +150,12 @@ pub fn DiffCards(
             Bubble::Stop
         } else if keybindings.matches(Action::End, key) {
             scroll.scroll_to_end();
+            Bubble::Stop
+        } else if keybindings.matches(Action::FocusNext, key) {
+            loom::focus_next();
+            Bubble::Stop
+        } else if keybindings.matches(Action::FocusPrevious, key) {
+            loom::focus_previous();
             Bubble::Stop
         } else {
             Bubble::Continue
@@ -166,7 +181,7 @@ pub fn DiffCards(
                 layout: Layout { grow: 1, fill: Some(theme.normal), ..Default::default() },
                 ..,
                 Column {
-                    layout: Layout { gap: 1, fill: Some(theme.normal), ..Default::default() },
+                    layout: Layout { gap: 0, fill: Some(theme.normal), ..Default::default() },
                     ..,
                     { cards }
                 }

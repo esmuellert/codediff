@@ -318,15 +318,28 @@ fn directory_selection_shows_folder_path_on_left_and_dropdown_switches_cards() {
     fake_services::wait_diff(&diff, &redraws, &mut harness);
 
     let header = harness.screen_line(0);
-    assert!(header.contains("src/components (3)"), "{header:?}");
+    let card_header = harness.screen_line(2);
+    assert!(header.contains("src/components (3 · +3 -1)"), "{header:?}");
     assert!(header.contains("View ▾"), "{header:?}");
+    // Folder glyph `` sits on the exact same vertical column (`col = 2` inside DiffViewer,
+    // `x = 3` inside App's outer Border) as `M` in the inner DiffCard header below!
+    assert_eq!(col_of(&header, "\u{e5fe}"), 2);
+    assert_eq!(col_of(&card_header, "M"), 2);
     assert_eq!(
         harness.style_at(col_of(&header, "src/components"), 0).fg,
         Some(Theme::DARK.tree.directory)
     );
     assert_eq!(
-        harness.style_at(col_of(&header, "(3)"), 0).fg,
+        harness.style_at(col_of(&header, "(3 · "), 0).fg,
         Some(Theme::DARK.tree.count)
+    );
+    assert_eq!(
+        harness.style_at(col_of(&header, "+3"), 0).fg,
+        Some(Theme::DARK.change.gained)
+    );
+    assert_eq!(
+        harness.style_at(col_of(&header, "-1"), 0).fg,
+        Some(Theme::DARK.change.lost)
     );
 
     let card_body_has_divider = |screen: &[String]| {
@@ -343,11 +356,36 @@ fn directory_selection_shows_folder_path_on_left_and_dropdown_switches_cards() {
 
     let trigger_col = col_of(&header, "View ▾");
     harness.click(trigger_col, 0).force_draw();
+    // DiffViewMenu opens at `y = 1..=6` right over the first DiffCard's sticky top border (`y = 1`)
+    // and `+1 -1` file header (`y = 2`): the menu's top `╭───╮` and `● Side by side` row must paint
+    // completely intact on top of the sticky card header and receive mouse clicks!
+    let menu_top = harness.screen_line(1);
+    let menu_sbs = harness.screen_line(2);
+    assert!(
+        menu_top.contains("╭──────────────────────╮"),
+        "sticky card top border bled over DiffViewMenu top edge: {menu_top:?}"
+    );
+    assert!(
+        menu_sbs.contains("│ ● Side by side") && !menu_sbs.contains("+1"),
+        "sticky card header bled over DiffViewMenu first item: {menu_sbs:?}"
+    );
     let (inline_x, inline_y) = find_in_screen(&harness.screen(), "Inline");
     harness.click(inline_x, inline_y).force_draw();
     assert!(
         !card_body_has_divider(&harness.screen()),
         "selecting Inline from directory dropdown did not switch DiffCards: {:?}",
+        harness.screen()
+    );
+
+    // Reopen menu and click row `y = 2` (`Side by side`, directly overlapping the card's sticky header row!)
+    // to verify hit-testing reaches `DiffViewMenu` rather than the underlying sticky card header!
+    harness.click(trigger_col, 0).force_draw();
+    let (sbs_x, sbs_y) = find_in_screen(&harness.screen(), "Side by side");
+    assert_eq!(sbs_y, 2);
+    harness.click(sbs_x, sbs_y).force_draw();
+    assert!(
+        card_body_has_divider(&harness.screen()),
+        "clicking Side by side on row 2 was stolen by sticky card header: {:?}",
         harness.screen()
     );
 }

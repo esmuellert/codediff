@@ -30,6 +30,7 @@ pub(crate) struct FrameNode {
     pub listeners: Listeners,
     pub focusable: bool,
     pub auto_focus: bool,
+    pub sticky_scroll: Option<usize>,
 }
 
 /// Maximum redraw rounds caused by layout effects.
@@ -57,6 +58,8 @@ pub(crate) fn draw(held: &RuntimeRef, cells: &mut Cells, area: Rect) {
             placed: Vec::new(),
             nth: HashMap::new(),
             metrics_changed: false,
+            scroll_stack: Vec::new(),
+            active_sticky_scroll: None,
         };
         for node in &tree {
             lay_out(node, area, area, None, Transform::ZERO, &mut state);
@@ -125,10 +128,55 @@ impl Transform {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ScrollFrame {
+    node: usize,
+    pinned_bottom: i64,
+}
+
 struct LayoutState {
     placed: Vec<FrameNode>,
     nth: HashMap<ScopeId, u32>,
     metrics_changed: bool,
+    scroll_stack: Vec<ScrollFrame>,
+    active_sticky_scroll: Option<usize>,
+}
+
+impl LayoutState {
+    /// Pins a `sticky` child against the enclosing scroll viewport's current
+    /// `pinned_bottom`, bounded by `parent_screen_bottom`, and advances
+    /// `pinned_bottom` while this child is actively pinned.
+    fn place_child_sticky(
+        &mut self,
+        sticky: bool,
+        child_area: Rect,
+        transform: Transform,
+        parent_screen_bottom: i64,
+    ) -> (Transform, Option<usize>) {
+        if !sticky {
+            return (transform, self.active_sticky_scroll);
+        }
+        let Some(scroll) = self.scroll_stack.last_mut() else {
+            return (transform, self.active_sticky_scroll);
+        };
+        let scroll_node = scroll.node;
+        let height = i64::from(child_area.height);
+        let natural_top = i64::from(child_area.y).saturating_add(transform.y);
+        let pin_top = scroll.pinned_bottom;
+        let max_top = parent_screen_bottom.saturating_sub(height);
+        let target_top = natural_top.max(pin_top.min(max_top));
+        if natural_top <= pin_top {
+            scroll.pinned_bottom = scroll.pinned_bottom.max(target_top.saturating_add(height));
+        }
+        let delta_y = target_top.saturating_sub(natural_top);
+        (
+            Transform {
+                x: transform.x,
+                y: transform.y.saturating_add(delta_y),
+            },
+            self.active_sticky_scroll.or(Some(scroll_node)),
+        )
+    }
 }
 
 /// Lays one host out, then its children, appending to `placed`.
@@ -169,6 +217,7 @@ fn lay_out(
         listeners: node.host_desc.listeners.clone(),
         focusable: node.host_desc.focusable,
         auto_focus: node.host_desc.auto_focus,
+        sticky_scroll: state.active_sticky_scroll,
     });
 
     // Remove padding before laying out children. Layout itself stays in
@@ -201,21 +250,34 @@ fn lay_out(
     // Everything below this node, so it can be taken back if the subtree
     // turns out not to fit.
     let below = state.placed.len();
+    let saved_pinned_bottom = state.scroll_stack.last().map(|s| s.pinned_bottom);
+    let parent_screen_bottom = i64::from(inner.y)
+        .saturating_add(i64::from(inner.height))
+        .saturating_add(transform.y);
 
     let mut short = out.too_small;
     if !short {
         for (child, child_area) in node.children.iter().zip(out.areas) {
             // Child rectangles stay inside the parent.
             let child_area = child_area.intersection(inner);
-            let visible_child = translate(child_area, transform);
+            let saved_sticky = state.active_sticky_scroll;
+            let (child_transform, next_sticky) = state.place_child_sticky(
+                child.host_desc.layout.sticky,
+                child_area,
+                transform,
+                parent_screen_bottom,
+            );
+            state.active_sticky_scroll = next_sticky;
+            let visible_child = translate(child_area, child_transform);
             short |= lay_out(
                 child,
                 child_area,
                 inner_clip.intersection(visible_child),
                 Some(here),
-                transform,
+                child_transform,
                 state,
             );
+            state.active_sticky_scroll = saved_sticky;
         }
     }
 
@@ -225,6 +287,9 @@ fn lay_out(
 
     // Replace children with the `too_small` fallback when they do not fit.
     state.placed.truncate(below);
+    if let (Some(scroll), Some(saved)) = (state.scroll_stack.last_mut(), saved_pinned_bottom) {
+        scroll.pinned_bottom = saved;
+    }
     let Some(message) = &node.too_small else {
         return true;
     };
@@ -306,18 +371,66 @@ fn lay_out_scroll(
             })
             .collect();
         let assigned = assign(Axis::Down, content_area, node.host_desc.layout.gap, &items);
+        let start = state.placed.len();
+        let content_screen_bottom = i64::from(content_area.y)
+            .saturating_add(i64::from(content_area.height))
+            .saturating_add(content_transform.y);
+        state.scroll_stack.push(ScrollFrame {
+            node: parent,
+            pinned_bottom: i64::from(viewport_clip.y),
+        });
         for (child, child_area) in node.children.iter().zip(assigned.areas) {
-            let visible_child = translate(child_area, content_transform);
+            let saved_sticky = state.active_sticky_scroll;
+            let (child_transform, next_sticky) = state.place_child_sticky(
+                child.host_desc.layout.sticky,
+                child_area,
+                content_transform,
+                content_screen_bottom,
+            );
+            state.active_sticky_scroll = next_sticky;
+            let visible_child = translate(child_area, child_transform);
             lay_out(
                 child,
                 child_area,
                 viewport_clip.intersection(visible_child),
                 Some(parent),
-                content_transform,
+                child_transform,
                 state,
             );
+            state.active_sticky_scroll = saved_sticky;
+        }
+        state.scroll_stack.pop();
+        elevate_scroll_sticky(&mut state.placed, start, parent);
+    }
+}
+
+/// Stable-partitions `placed[start..]` so nodes stuck to `scroll_parent` paint
+/// and hit-test above non-sticky siblings inside that `Scroll`, without ever
+/// rising above overlays placed after `Scroll` in an outer `Stack`.
+fn elevate_scroll_sticky(placed: &mut [FrameNode], start: usize, scroll_parent: usize) {
+    let slice = &placed[start..];
+    if !slice.iter().any(|n| n.sticky_scroll == Some(scroll_parent)) {
+        return;
+    }
+    let len = slice.len();
+    let mut remap = vec![0usize; len];
+    let mut reordered = Vec::with_capacity(len);
+    for is_sticky in [false, true] {
+        for (offset, node) in slice.iter().enumerate() {
+            if (node.sticky_scroll == Some(scroll_parent)) == is_sticky {
+                remap[offset] = start + reordered.len();
+                reordered.push(node.clone());
+            }
         }
     }
+    for node in &mut reordered {
+        if let Some(p) = &mut node.parent
+            && *p >= start
+        {
+            *p = remap[*p - start];
+        }
+    }
+    placed[start..].clone_from_slice(&reordered);
 }
 
 fn translate(area: Rect, transform: Transform) -> Rect {
@@ -485,7 +598,7 @@ fn generation_of(rt: &Runtime, scope: ScopeId, slot: u16) -> Option<u64> {
 
 /// Paints fill first, then the node's own content.
 fn paint_one(held: &RuntimeRef, at: usize, cells: &mut Cells) {
-    let (desc, area, clip, content, origin, focused) = {
+    let (desc, area, clip, content, origin, focused, in_sticky) = {
         let rt = held.borrow();
         let node = &rt.placed[at];
         let clip = node.area.intersection(node.clip);
@@ -500,6 +613,7 @@ fn paint_one(held: &RuntimeRef, at: usize, cells: &mut Cells) {
                     scope: node.scope,
                     nth: node.nth,
                 }),
+            node.sticky_scroll.is_some(),
         )
     };
 
@@ -511,6 +625,9 @@ fn paint_one(held: &RuntimeRef, at: usize, cells: &mut Cells) {
         for y in clip.top()..clip.bottom() {
             for x in clip.left()..clip.right() {
                 if let Some(cell) = cells.cell_mut((x, y)) {
+                    if in_sticky {
+                        cell.set_symbol(" ");
+                    }
                     cell.set_style(fill);
                 }
             }
