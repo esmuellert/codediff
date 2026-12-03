@@ -2,11 +2,9 @@
 //! every node landed.
 
 use std::any::TypeId;
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
 use ratatui::layout::Rect;
@@ -64,66 +62,43 @@ impl Wake {
 /// onto the owning `Runtime` and wake `loom::run`.
 #[derive(Clone)]
 pub(crate) struct RuntimeSender {
-    tx: Sender<Delivery>,
+    queue: Arc<Mutex<Vec<Delivery>>>,
     wake: Arc<Wake>,
 }
 
 impl RuntimeSender {
     pub fn send(&self, delivery: Delivery) -> bool {
-        if self.tx.send(delivery).is_err() {
-            return false;
-        }
+        self.queue.lock().expect("inbox mutex").push(delivery);
         self.wake.signal();
         true
     }
 }
 
 pub(crate) struct Inbox {
-    rx: Receiver<Delivery>,
-    has_queued: Cell<bool>,
-    pending_first: Cell<Option<Delivery>>,
+    queue: Arc<Mutex<Vec<Delivery>>>,
     wake: Arc<Wake>,
 }
 
 impl Inbox {
     fn new() -> (RuntimeSender, Self) {
-        let (tx, rx) = mpsc::channel();
+        let queue = Arc::new(Mutex::new(Vec::new()));
         let wake = Arc::new(Wake::new());
         (
             RuntimeSender {
-                tx,
+                queue: Arc::clone(&queue),
                 wake: Arc::clone(&wake),
             },
-            Self {
-                rx,
-                has_queued: Cell::new(false),
-                pending_first: Cell::new(None),
-                wake,
-            },
+            Self { queue, wake },
         )
     }
 
     pub fn is_nonempty(&self) -> bool {
-        if self.has_queued.get() {
-            return true;
-        }
-        if let Ok(first) = self.rx.try_recv() {
-            self.pending_first.set(Some(first));
-            self.has_queued.set(true);
-            return true;
-        }
-        false
+        !self.queue.lock().expect("inbox mutex").is_empty()
     }
 
-    pub fn drain_into(&self, out: &mut Vec<Delivery>) {
+    pub fn take(&self) -> Vec<Delivery> {
         self.wake.clear();
-        self.has_queued.set(false);
-        if let Some(first) = self.pending_first.take() {
-            out.push(first);
-        }
-        while let Ok(next) = self.rx.try_recv() {
-            out.push(next);
-        }
+        std::mem::take(&mut *self.queue.lock().expect("inbox mutex"))
     }
 }
 
@@ -409,5 +384,57 @@ impl Runtime {
             .iter()
             .find(|p| p.scope == node.scope && p.nth == node.nth)
             .map(|p| &p.listeners)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn rapid_background_deliveries_coalesce_wakeups_until_next_frame() {
+        let (sender, inbox) = Inbox::new();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_for_cb = Arc::clone(&wakes);
+        inbox.wake.set_callback(Some(Box::new(move || {
+            wakes_for_cb.fetch_add(1, Ordering::SeqCst);
+        })));
+
+        let worker = sender.clone();
+        thread::spawn(move || {
+            for _ in 0..50 {
+                assert!(worker.send(Box::new(|| {})));
+            }
+        })
+        .join()
+        .unwrap();
+
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            1,
+            "50 deliveries before a frame must coalesce into a single wakeup"
+        );
+        assert!(inbox.is_nonempty());
+        assert_eq!(inbox.take().len(), 50);
+        assert!(!inbox.is_nonempty());
+
+        // After draining the frame, the next background delivery wakes again once.
+        thread::spawn(move || {
+            for _ in 0..10 {
+                assert!(sender.send(Box::new(|| {})));
+            }
+        })
+        .join()
+        .unwrap();
+
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            2,
+            "deliveries after a frame must trigger a fresh coalesced wakeup"
+        );
+        assert_eq!(inbox.take().len(), 10);
     }
 }

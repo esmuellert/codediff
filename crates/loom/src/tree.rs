@@ -125,15 +125,6 @@ impl Tree {
         self.runtime.borrow().focused.map(|node| node.scope)
     }
 
-    /// Installs a coalesced wakeup callback invoked once when the cross-thread
-    /// inbox transitions from empty to non-empty.
-    pub fn on_wake(&self, callback: impl Fn() + Send + Sync + 'static) {
-        self.runtime
-            .borrow()
-            .wake()
-            .set_callback(Some(Box::new(callback)));
-    }
-
     pub(crate) fn wake(&self) -> Arc<Wake> {
         self.runtime.borrow().wake()
     }

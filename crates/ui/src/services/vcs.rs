@@ -146,16 +146,11 @@ impl VcsService {
         limit: usize,
         resolver: Resolver<Result<Vec<Commit>, String>>,
     ) {
-        let epoch = {
-            let guard = self.cache.lock().unwrap();
-            if skip == 0
-                && let Some(page) = guard.read_page(scope, limit)
-            {
-                let _ = resolver.resolve(Ok(page));
-                return;
-            }
-            guard.epoch
-        };
+        if let Some(page) = self.cached_commits(scope, skip, limit) {
+            let _ = resolver.resolve(Ok(page));
+            return;
+        }
+        let epoch = self.cache.lock().unwrap().epoch;
         let repo = Arc::clone(&self.repo);
         let cache = Arc::clone(&self.cache);
         self.pool.spawn(move || {
@@ -179,14 +174,11 @@ impl VcsService {
 
     /// Lists repository refs on the normal queue and delivers into `resolver`.
     pub fn list_refs(&self, resolver: Resolver<Result<Vec<Commit>, String>>) {
-        let epoch = {
-            let guard = self.cache.lock().unwrap();
-            if let Some(refs) = guard.refs.clone() {
-                let _ = resolver.resolve(Ok(refs));
-                return;
-            }
-            guard.epoch
-        };
+        if let Some(refs) = self.cached_refs() {
+            let _ = resolver.resolve(Ok(refs));
+            return;
+        }
+        let epoch = self.cache.lock().unwrap().epoch;
         let repo = Arc::clone(&self.repo);
         let cache = Arc::clone(&self.cache);
         self.pool.spawn(move || {
@@ -274,7 +266,7 @@ impl VcsService {
         revs: Vec<String>,
         resolver: Resolver<Result<Vec<Commit>, String>>,
     ) {
-        if let Some(resolved) = self.cache.lock().unwrap().resolve(&revs) {
+        if let Some(resolved) = self.cached_resolved_commits(&revs) {
             let _ = resolver.resolve(Ok(resolved));
             return;
         }

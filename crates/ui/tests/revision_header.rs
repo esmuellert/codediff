@@ -97,12 +97,8 @@ fn mount_with_commits(
     initial_picking: Option<RevisionSide>,
     commits: Vec<Commit>,
     width: u16,
-) -> (
-    Harness,
-    ui::services::WorkPool,
-    std::sync::mpsc::Receiver<()>,
-) {
-    let (pool, redraws) = support::fake_services::test_pool();
+) -> (Harness, ui::services::WorkPool) {
+    let pool = ui::services::WorkPool::new();
     let vcs = Rc::new(ui::services::VcsService::fake(
         pool.clone(),
         |_| Ok(Vec::new()),
@@ -117,8 +113,8 @@ fn mount_with_commits(
         width,
         1,
     );
-    support::fake_services::wait_pool(&pool, &redraws, &mut harness);
-    (harness, pool, redraws)
+    support::fake_services::wait_pool(&pool, &mut harness);
+    (harness, pool)
 }
 
 fn mount(
@@ -126,7 +122,7 @@ fn mount(
     initial_picking: Option<RevisionSide>,
     width: u16,
 ) -> Harness {
-    let (harness, _pool, _redraws) = mount_with_commits(
+    let (harness, _pool) = mount_with_commits(
         initial_range,
         initial_picking,
         (*sample_commits()).clone(),
@@ -166,7 +162,7 @@ fn worktree_renders_from_to_semantic_icons_repo_branch_and_hides_swap() {
 
 #[test]
 fn between_and_merge_base_render_tag_and_commit_icons_and_swap() {
-    let (mut harness, pool, redraws) = mount_with_commits(
+    let (mut harness, pool) = mount_with_commits(
         RevisionRange::Between("fb0d76c".to_owned(), "deadbee".to_owned()),
         None,
         (*sample_commits()).clone(),
@@ -178,7 +174,7 @@ fn between_and_merge_base_render_tag_and_commit_icons_and_swap() {
     assert!(before.contains(" \u{f417} deadbee ▾ "), "{before:?}");
     assert!(before.contains(" ⇄ "), "{before:?}");
     harness.click(col_of(&before, "⇄"), 0);
-    support::fake_services::wait_pool(&pool, &redraws, &mut harness);
+    support::fake_services::wait_pool(&pool, &mut harness);
     let after = harness.screen_line(0);
     assert!(
         col_of(&after, "\u{f417} deadbee") < col_of(&after, "\u{f412} v0.29.0"),
@@ -287,7 +283,7 @@ fn resolves_old_tag_and_branch_beyond_first_five_hundred_commits() {
     assert_eq!(commits[620].tags, vec!["v0.1.0"]);
     commits.shrink_to_fit();
 
-    let (mut harness, _pool, _redraws) = mount_with_commits(
+    let (mut harness, _pool) = mount_with_commits(
         RevisionRange::Between("v0.1.0".to_owned(), "release/legacy".to_owned()),
         None,
         commits,

@@ -2,7 +2,6 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
 
 use loom::testing::Harness;
 use loom::{Layout, Node, Row, RowProps, Scope, component, rsx};
@@ -74,7 +73,6 @@ struct SelectionHarness {
     harness: Harness,
     pool: WorkPool,
     watcher: Rc<WatcherService>,
-    redraws: Receiver<()>,
     observed_file: Rc<RefCell<Option<file_types::File>>>,
 }
 
@@ -82,7 +80,7 @@ fn selection_harness(
     lists: Vec<Vec<file_types::File>>,
     selected: file_types::File,
 ) -> SelectionHarness {
-    let (vcs, pool, redraws) = fake_vcs(lists);
+    let (vcs, pool) = fake_vcs(lists);
     let watcher = Rc::new(WatcherService::fake());
     let observed_file = Rc::new(RefCell::new(None));
     let mut harness = Harness::new::<SelectionHost>(
@@ -95,12 +93,11 @@ fn selection_harness(
         40,
         5,
     );
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
     SelectionHarness {
         harness,
         pool,
         watcher,
-        redraws,
         observed_file,
     }
 }
@@ -110,7 +107,7 @@ fn refresh(harness: &mut SelectionHarness) {
         worktree: true,
         ..watcher::Refresh::default()
     });
-    wait_pool(&harness.pool, &harness.redraws, &mut harness.harness);
+    wait_pool(&harness.pool, &mut harness.harness);
 }
 
 fn added_file(path: &str) -> file_types::File {
@@ -147,8 +144,7 @@ fn clearing_the_last_change_replaces_its_diff_with_welcome() {
         file: selected.clone(),
         lines: Arc::new(vec!["stale body".to_owned()]),
     });
-    let (services, redraws) =
-        fake_services(vec![vec![selected.clone()], Vec::new()], vec![content]);
+    let services = fake_services(vec![vec![selected.clone()], Vec::new()], vec![content]);
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<ReviewHost>(
         ReviewHostProps {
@@ -160,14 +156,14 @@ fn clearing_the_last_change_replaces_its_diff_with_welcome() {
         100,
         12,
     );
-    wait(&services, &redraws, &mut harness);
+    wait(&services, &mut harness);
     assert!(harness.screen().join("\n").contains("stale body"));
 
     watcher.notify(watcher::Refresh {
         worktree: true,
         ..watcher::Refresh::default()
     });
-    wait(&services, &redraws, &mut harness);
+    wait(&services, &mut harness);
 
     let screen = harness.screen().join("\n");
     assert!(screen.contains("Select a file"), "got {screen:?}");

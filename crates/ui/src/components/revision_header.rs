@@ -346,7 +346,7 @@ fn use_range_commits(
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
 ) -> Rc<Vec<Commit>> {
-    super::vcs_resource::use_vcs_commits(
+    super::vcs_query::use_vcs_commits(
         scope,
         range_revs(revision_range),
         vcs,

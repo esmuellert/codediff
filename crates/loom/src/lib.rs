@@ -14,7 +14,6 @@ mod runtime;
 mod scope;
 mod screen;
 mod scroll;
-mod signals;
 pub mod testing;
 mod tree;
 

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use file_types::File;
 use loom::{
     Bubble, Column, ColumnProps, Layout, Listeners, Node, Row, RowProps, Scope, component,
-    crokey::key, rsx, use_context, use_effect, use_exit, use_memo, use_state,
+    crokey::key, rsx, use_effect, use_exit, use_memo, use_state,
 };
 
 use super::border::{Border, BorderProps};
@@ -25,19 +25,6 @@ fn configured_theme(name: &str) -> Theme {
         return Theme::from_environment();
     }
     Theme::named(name).unwrap_or_else(Theme::from_environment)
-}
-
-/// Mounted as the last child of `App` so its post-paint effect runs strictly
-/// after `RevisionHeader` and `Explorer` have queued their Frame-0 normal jobs.
-#[component]
-fn CommitPrefetch(scope: &mut Scope) -> Node {
-    let vcs = use_context::<Ui>(scope).vcs;
-    use_effect(scope, (), move || {
-        if let Some(vcs) = vcs {
-            vcs.prefetch_commits();
-        }
-    });
-    Node::Empty
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -64,6 +51,10 @@ pub fn App(
         configured_theme(&theme_name)
     });
     let branch_drawing = *use_memo(scope, (), cached_branch_drawing);
+    let vcs_for_prefetch = Rc::clone(vcs);
+    use_effect(scope, (), move || {
+        vcs_for_prefetch.prefetch_commits();
+    });
 
     let exit = use_exit(scope);
     let explorer_width = config.ui.explorer_width;
@@ -149,7 +140,6 @@ pub fn App(
                         { right_pane }
                     }
                 }
-                CommitPrefetch {}
             }
         }
     }

@@ -5,9 +5,9 @@ use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx};
 use ui::Theme;
 use ui::components::{Context, Explorer, Ui, UiProps};
-use ui::services::{VcsService, WatcherService};
+use ui::services::{VcsService, WatcherService, WorkPool};
 
-use super::common::{fake_vcs, file, test_pool, wait_pool};
+use super::common::{fake_vcs, file, wait_pool};
 
 #[component]
 fn Host(scope: &mut Scope, vcs: Rc<VcsService>, watcher: Rc<WatcherService>) -> Node {
@@ -49,7 +49,7 @@ fn RevisionRangeHost(
 
 #[test]
 fn explorer_requests_its_file_list() {
-    let (vcs, pool, redraws) = fake_vcs(vec![vec![file("one.rs")]]);
+    let (vcs, pool) = fake_vcs(vec![vec![file("one.rs")]]);
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<Host>(
         HostProps {
@@ -60,7 +60,7 @@ fn explorer_requests_its_file_list() {
         5,
     );
     harness.force_draw();
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
 
     assert!(
         harness
@@ -75,7 +75,7 @@ fn explorer_requests_its_file_list() {
 
 #[test]
 fn a_list_that_cannot_be_read_says_why() {
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
         |_| Err("not a git repository".to_owned()),
@@ -90,7 +90,7 @@ fn a_list_that_cannot_be_read_says_why() {
         5,
     );
     harness.force_draw();
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
 
     assert!(
         harness
@@ -103,7 +103,7 @@ fn a_list_that_cannot_be_read_says_why() {
 
 #[test]
 fn refresh_keeps_the_same_file_selected() {
-    let (vcs, pool, redraws) = fake_vcs(vec![
+    let (vcs, pool) = fake_vcs(vec![
         vec![file("a.rs"), file("b.rs"), file("c.rs")],
         vec![file("0.rs"), file("a.rs"), file("b.rs"), file("c.rs")],
     ]);
@@ -117,7 +117,7 @@ fn refresh_keeps_the_same_file_selected() {
         6,
     );
     harness.force_draw();
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
     harness.press(crokey::key!(j));
     harness.force_draw();
     harness.press(crokey::key!(j));
@@ -129,7 +129,7 @@ fn refresh_keeps_the_same_file_selected() {
         worktree: true,
         ..watcher::Refresh::default()
     });
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
 
     assert!(harness.screen_line(3).contains("b.rs"));
     assert_eq!(harness.style_at(0, 3).bg, selected_background);
@@ -138,7 +138,7 @@ fn refresh_keeps_the_same_file_selected() {
 
 #[test]
 fn filesystem_changes_refresh_the_current_repository() {
-    let (vcs, pool, redraws) = fake_vcs(vec![vec![file("before.rs")], vec![file("after.rs")]]);
+    let (vcs, pool) = fake_vcs(vec![vec![file("before.rs")], vec![file("after.rs")]]);
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<Host>(
         HostProps {
@@ -149,13 +149,13 @@ fn filesystem_changes_refresh_the_current_repository() {
         5,
     );
     harness.force_draw();
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
 
     watcher.notify(watcher::Refresh {
         worktree: true,
         ..watcher::Refresh::default()
     });
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
 
     let screen = harness.screen().join(
         "
@@ -168,7 +168,7 @@ fn filesystem_changes_refresh_the_current_repository() {
 fn changing_revision_range_requests_the_new_revision_range_and_drops_stale_in_flight_lists() {
     let (started, listing_worktree) = mpsc::channel::<()>();
     let (release, released) = mpsc::channel::<()>();
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen_in_worker = std::sync::Arc::clone(&seen);
     let vcs = Rc::new(VcsService::fake(
@@ -211,7 +211,7 @@ fn changing_revision_range_requests_the_new_revision_range_and_drops_stale_in_fl
     });
     harness.force_draw();
     release.send(()).unwrap();
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
 
     let screen = harness.screen().join(
         "
@@ -232,7 +232,7 @@ fn changing_revision_range_requests_the_new_revision_range_and_drops_stale_in_fl
 fn worktree_only_refresh_does_not_relist_commit_to_commit_range() {
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let calls_in_worker = std::sync::Arc::clone(&calls);
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
         move |_| {
@@ -252,7 +252,7 @@ fn worktree_only_refresh_does_not_relist_commit_to_commit_range() {
         5,
     );
     harness.force_draw();
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     watcher.notify(watcher::Refresh {
@@ -260,7 +260,7 @@ fn worktree_only_refresh_does_not_relist_commit_to_commit_range() {
         index: true,
         ..watcher::Refresh::default()
     });
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
     assert_eq!(
         calls.load(std::sync::atomic::Ordering::SeqCst),
         1,
@@ -271,7 +271,7 @@ fn worktree_only_refresh_does_not_relist_commit_to_commit_range() {
         refs: true,
         ..watcher::Refresh::default()
     });
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
     assert_eq!(
         calls.load(std::sync::atomic::Ordering::SeqCst),
         2,
@@ -335,7 +335,7 @@ fn pressing_space_on_a_commit_to_commit_file_does_not_stage_worktree_changes() {
     )
     .unwrap();
 
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
     let repo = vcs::Repository::open(repo_dir.path()).unwrap();
     let vcs = Rc::new(VcsService::new(pool.clone(), repo));
     let mut harness = Harness::new::<RevisionRangeHost>(
@@ -348,7 +348,7 @@ fn pressing_space_on_a_commit_to_commit_file_does_not_stage_worktree_changes() {
         6,
     );
     harness.force_draw();
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
 
     // Line 0: Heading ("Changes"), Line 1: Directory ("src"), Line 2: File ("lib.rs").
     // Press Space on both the directory and the file.
@@ -364,7 +364,7 @@ fn pressing_space_on_a_commit_to_commit_file_does_not_stage_worktree_changes() {
     harness.press(crokey::key!(space));
     harness.force_draw();
 
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
 
     let staged = git(&["diff", "--cached", "--name-only"]);
     assert!(

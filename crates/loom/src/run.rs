@@ -117,7 +117,7 @@ pub fn run_with<E: Send + 'static>(
 
     spawn_input(events.tx.clone());
     #[cfg(unix)]
-    crate::signals::spawn(events.tx.clone());
+    spawn_signals(events.tx.clone());
 
     loop {
         screen.draw(|cells, area| tree.draw(cells, area))?;
@@ -181,17 +181,21 @@ fn deliver_input(tree: &mut Tree, event: &Event) {
     }
 }
 
-fn spawn_input<E: Send + 'static>(to_events: mpsc::Sender<LoopEvent<E>>) {
+fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) {
     thread::Builder::new()
-        .name("input".to_owned())
-        .spawn(move || {
-            while let Ok(event) = event::read() {
-                if to_events.send(LoopEvent::Input(event)).is_err() {
-                    break;
-                }
+        .name(name.to_owned())
+        .spawn(f)
+        .unwrap_or_else(|e| panic!("the {name} thread starts: {e}"));
+}
+
+fn spawn_input<E: Send + 'static>(to_events: mpsc::Sender<LoopEvent<E>>) {
+    spawn_thread("input", move || {
+        while let Ok(event) = event::read() {
+            if to_events.send(LoopEvent::Input(event)).is_err() {
+                break;
             }
-        })
-        .expect("the input thread starts");
+        }
+    });
 }
 
 fn press(event: &Event) -> Option<crokey::KeyCombination> {
@@ -202,4 +206,19 @@ fn press(event: &Event) -> Option<crokey::KeyCombination> {
         }
         _ => None,
     }
+}
+
+#[cfg(unix)]
+fn spawn_signals<E: Send + 'static>(tx: mpsc::Sender<LoopEvent<E>>) {
+    use signal_hook::consts::{SIGHUP, SIGQUIT, SIGTERM};
+    use signal_hook::iterator::Signals;
+
+    let mut signals = Signals::new([SIGTERM, SIGHUP, SIGQUIT]).expect("signal handlers install");
+    spawn_thread("signals", move || {
+        for signal in signals.forever() {
+            if tx.send(LoopEvent::Signal(signal)).is_err() {
+                break;
+            }
+        }
+    });
 }

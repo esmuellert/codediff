@@ -8,9 +8,10 @@ use loom::{Node, Scope, component, rsx, use_memo, use_state};
 use ui::RevisionRange;
 use ui::components::{Context, RevisionPicker, RevisionSide, Ui, UiProps};
 use ui::services::VcsService;
+use ui::services::WorkPool;
 use ui::{Commit, Theme};
 
-pub use crate::fake_services::{test_pool, wait_pool};
+pub use crate::fake_services::wait_pool;
 
 pub fn commit(hash: &str, parents: &[&str], subject: &str) -> Commit {
     Commit {
@@ -128,7 +129,7 @@ pub fn mount_picker(props: PickerFixture, width: u16, height: u16) -> Harness {
         .worktree_files
         .map(fake_worktree_files)
         .unwrap_or_default();
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
         move |_| Ok(files.clone()),
@@ -149,7 +150,7 @@ pub fn mount_picker(props: PickerFixture, width: u16, height: u16) -> Harness {
         width,
         height,
     );
-    wait_pool(&pool, &redraws, &mut h);
+    wait_pool(&pool, &mut h);
     h
 }
 
