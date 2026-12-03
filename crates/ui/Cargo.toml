@@ -16,7 +16,6 @@ file-types.workspace = true
 align.workspace = true
 line-index.workspace = true
 diff.workspace = true
-channel.workspace = true
 tracing.workspace = true
 watcher.workspace = true
 syntax.workspace = true
@@ -28,7 +27,6 @@ crokey.workspace = true
 anyhow.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-signal-hook.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]

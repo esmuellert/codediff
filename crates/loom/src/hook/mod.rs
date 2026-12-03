@@ -11,6 +11,7 @@ mod store;
 mod worker;
 
 use std::any::Any;
+use std::sync::atomic::Ordering;
 
 pub use context::{Context, offer, use_context};
 pub use effect::{Always, Cleanup, use_effect, use_layout_effect};
@@ -71,16 +72,19 @@ impl Hooks {
         }
     }
 
-    /// Runs every cleanup this scope is holding, deepest slot last.
-    pub fn cleanup(self) {
+    /// Marks effect runs dead and collects every cleanup and receiver ID this
+    /// scope was holding.
+    pub fn retire(self, cleanups: &mut Vec<Box<dyn FnOnce()>>, receivers: &mut Vec<u64>) {
         for slot in self.slots {
             match slot {
                 Slot::Effect(e) | Slot::LayoutEffect(e) => {
+                    e.active.store(false, Ordering::Release);
+                    receivers.extend(e.receivers);
                     if let Some(undo) = e.cleanup {
-                        undo();
+                        cleanups.push(undo);
                     }
                 }
-                Slot::Store(s) => drop(s.subscription),
+                Slot::Store(s) => cleanups.push(Box::new(move || drop(s.subscription))),
                 _ => {}
             }
         }

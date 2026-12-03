@@ -2,31 +2,24 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::mpsc::{self, Sender};
 
 use anyhow::Result;
-use loom::{Flow, Tree, deliver_input};
+use loom::{Flow, Sender, Tree};
 
 use super::catalog;
 use super::catalog_view::{CatalogRoot, CatalogRootProps};
-use super::definition::{LiveRepo, StoryDefinition};
+use super::definition::LiveRepo;
 use super::preview::{PreviewAction, StoryPreview};
 use super::story_host::{StoryServices, settle_story_tree, story_props};
 
 enum GalleryEvent {
-    Terminal(ui::crossterm::event::Event),
-    #[cfg(unix)]
-    Signal(i32),
     OpenStory(usize),
     PreviewAction(PreviewAction),
-    Redraw,
 }
 
 struct ActiveStory {
-    definition: &'static StoryDefinition,
-    services: StoryServices,
+    _services: StoryServices,
     _repo: Option<LiveRepo>,
-    initial_keys_applied: bool,
 }
 
 struct GalleryController {
@@ -59,14 +52,10 @@ impl GalleryController {
         let definition = catalog::by_index(index)
             .ok_or_else(|| anyhow::anyhow!("story index {index} is outside the catalog"))?;
         let fixture = definition.create_fixture()?;
-        let redraw = self.events_tx.clone();
         let navigation_tx = self.events_tx.clone();
         let (services, props, repo) = story_props(
             definition,
             fixture,
-            move || {
-                let _ = redraw.send(GalleryEvent::Redraw);
-            },
             Some(Rc::new(move |action| {
                 let _ = navigation_tx.send(GalleryEvent::PreviewAction(action));
             })),
@@ -74,11 +63,23 @@ impl GalleryController {
         *tree = Tree::new::<StoryPreview>(props);
         settle_story_tree(tree);
         self.selected_story_index = index;
+        while services.is_busy() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            settle_story_tree(tree);
+        }
+        settle_story_tree(tree);
+        for &key in definition.initial_keys {
+            tree.press(key);
+            settle_story_tree(tree);
+        }
+        while services.is_busy() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            settle_story_tree(tree);
+        }
+        settle_story_tree(tree);
         self.active_story = Some(ActiveStory {
-            definition,
-            services,
+            _services: services,
             _repo: repo,
-            initial_keys_applied: definition.initial_keys.is_empty(),
         });
         Ok(())
     }
@@ -103,69 +104,29 @@ impl GalleryController {
             PreviewAction::Reset => self.open_story(self.selected_story_index, tree),
         }
     }
-
-    /// Draws what the background threads changed. A story's keys are pressed
-    /// once its files and colours have loaded.
-    fn redraw(&mut self, tree: &mut Tree) {
-        tree.redraw_all();
-        settle_story_tree(tree);
-        let Some(story) = self.active_story.as_mut() else {
-            return;
-        };
-        if story.initial_keys_applied || story.services.is_busy() {
-            return;
-        }
-        story.initial_keys_applied = true;
-        for &key in story.definition.initial_keys {
-            tree.press(key);
-            settle_story_tree(tree);
-        }
-    }
 }
 
 pub fn run() -> Result<()> {
-    let (events_tx, events_rx) = mpsc::channel();
+    let (events_tx, events_rx) = loom::channel();
     let mut controller = GalleryController::new(events_tx.clone());
     let mut tree = controller.catalog_tree();
     let failure = Rc::new(RefCell::new(None));
     let failure_in_loop = Rc::clone(&failure);
 
-    #[cfg(unix)]
-    ui::spawn_signals(events_tx.clone(), GalleryEvent::Signal);
+    drop(events_tx);
 
-    loom::run(
-        &mut tree,
-        events_rx,
-        events_tx,
-        GalleryEvent::Terminal,
-        move |event, tree| {
-            let result = match event {
-                GalleryEvent::Terminal(event) => {
-                    deliver_input(tree, &event);
-                    Ok(())
-                }
-                #[cfg(unix)]
-                GalleryEvent::Signal(signal) => {
-                    loom::restore();
-                    std::process::exit(128 + signal);
-                }
-                GalleryEvent::OpenStory(index) => controller.open_story(index, tree),
-                GalleryEvent::PreviewAction(action) => {
-                    controller.apply_preview_action(action, tree)
-                }
-                GalleryEvent::Redraw => {
-                    controller.redraw(tree);
-                    Ok(())
-                }
-            };
-            if let Err(error) = result {
-                *failure_in_loop.borrow_mut() = Some(error);
-                Flow::Quit
-            } else {
-                Flow::Continue
-            }
-        },
-    )?;
+    loom::run_with(&mut tree, events_rx, move |event, tree| {
+        let result = match event {
+            GalleryEvent::OpenStory(index) => controller.open_story(index, tree),
+            GalleryEvent::PreviewAction(action) => controller.apply_preview_action(action, tree),
+        };
+        if let Err(error) = result {
+            *failure_in_loop.borrow_mut() = Some(error);
+            Flow::Quit
+        } else {
+            Flow::Continue
+        }
+    })?;
 
     if let Some(error) = failure.borrow_mut().take() {
         return Err(error);

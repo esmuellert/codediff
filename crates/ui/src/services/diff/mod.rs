@@ -6,9 +6,12 @@ use std::sync::{Arc, Mutex};
 use anyhow::Context;
 use diff::{DiffContent, Settings};
 use file_types::{DiffVersion, File};
+use loom::Resolver;
 use vcs::Repository;
 
-use super::{Resource, WorkPool};
+use super::WorkPool;
+
+mod hooks;
 
 type ComputeFn = Arc<dyn Fn(&File) -> Result<DiffContent, String> + Send + Sync>;
 
@@ -31,32 +34,42 @@ impl DiffService {
     /// Creates a [`DiffService`] sharing `pool` with a custom diff computation.
     pub fn fake(
         pool: WorkPool,
-        compute: impl FnMut(&File) -> Result<DiffContent, String> + Send + 'static,
+        compute: impl Fn(&File) -> Result<DiffContent, String> + Send + Sync + 'static,
     ) -> Self {
-        let compute = Mutex::new(compute);
         Self {
             pool,
-            compute: Arc::new(move |file| (compute.lock().unwrap())(file)),
+            compute: Arc::new(compute),
         }
     }
 
-    /// Starts reading and diffing `file`.
-    pub fn compute(&self, file: File) -> Resource<Arc<DiffContent>> {
+    /// Reads and diffs `file` on the normal queue, delivering into `resolver`.
+    pub fn compute(&self, file: File, resolver: Resolver<Result<Arc<DiffContent>, String>>) {
         let compute = Arc::clone(&self.compute);
-        self.pool.compute(move || compute(&file).map(Arc::new))
+        self.pool.spawn(move || {
+            if !resolver.is_wanted() {
+                return;
+            }
+            let _ = resolver.resolve(compute(&file).map(Arc::new));
+        });
     }
 
-    /// Computes `file`'s diff again into an existing `resource`.
-    ///
-    /// Keeps the current `Arc<DiffContent>` untouched when the text on both
-    /// sides is unchanged so downstream syntax spans stay valid.
-    pub fn refresh(&self, file: File, resource: &Resource<Arc<DiffContent>>) {
+    fn refresh(
+        &self,
+        file: File,
+        current: Arc<DiffContent>,
+        resolver: Resolver<Result<Arc<DiffContent>, String>>,
+    ) {
         let compute = Arc::clone(&self.compute);
-        self.pool.refresh(
-            resource,
-            move || compute(&file).map(Arc::new),
-            |old, new| !same_text(old, new),
-        );
+        self.pool.spawn(move || {
+            if !resolver.is_wanted() {
+                return;
+            }
+            let result = match compute(&file) {
+                Ok(new) if same_text(&current, &new) => Ok(current),
+                other => other.map(Arc::new),
+            };
+            let _ = resolver.resolve(result);
+        });
     }
 }
 

@@ -6,12 +6,12 @@ use loom::crokey::key;
 use loom::testing::Harness;
 use ui::RevisionRange;
 use ui::components::RevisionSide;
-use ui::services::VcsService;
+use ui::services::{VcsService, WorkPool};
 use ui::{Commit, Theme};
 
 use crate::common::{
     PickerFixture, PickerHost, PickerHostProps, commit, decorated_commits, fake_worktree_files,
-    harness, mount_picker, press_text, selected_row_containing, test_pool, wait_pool,
+    harness, mount_picker, press_text, selected_row_containing, wait_pool,
 };
 
 #[test]
@@ -132,7 +132,7 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
     // `" Loading commits…"` row (never `"No commits"`), then scrolls to commit #25 once ready.
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let release_rx = std::sync::Mutex::new(Some(release_rx));
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
         |_| Ok(Vec::new()),
@@ -166,7 +166,7 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
     assert!(!async_h.screen().join("\n").contains("No commits"));
 
     let _ = release_tx.send(());
-    wait_pool(&pool, &redraws, &mut async_h);
+    wait_pool(&pool, &mut async_h);
 
     let async_row = selected_row_containing(&mut async_h, "subject-25")
         .expect("expected async-loaded commit #25 selected and scrolled into view");
@@ -214,7 +214,7 @@ fn reloading_commits_preserves_selected_commit_by_hash_and_settles() {
     ]));
     let shared_for_vcs = std::sync::Arc::clone(&shared_commits);
     let files = fake_worktree_files(6);
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
         move |_| Ok(files.clone()),
@@ -243,7 +243,7 @@ fn reloading_commits_preserves_selected_commit_by_hash_and_settles() {
         80,
         8,
     );
-    wait_pool(&pool, &redraws, &mut h);
+    wait_pool(&pool, &mut h);
 
     // Row 0 = header, Row 1 = Working tree, Row 2 = separator, Row 3 = first, Row 4 = target.
     h.press(key!(j)).press(key!(j)).force_draw();
@@ -260,7 +260,7 @@ fn reloading_commits_preserves_selected_commit_by_hash_and_settles() {
         head: true,
         ..Default::default()
     });
-    wait_pool(&pool, &redraws, &mut h);
+    wait_pool(&pool, &mut h);
 
     assert!(!h.needs_draw());
     assert_eq!(h.style_at(0, 5).bg, cursor_bg);
@@ -401,7 +401,7 @@ fn prefetched_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
         .collect();
     let target_hash = CommitHash::new("0000019"); // commit #25 (`subject-25`)
 
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
         |_| Ok(Vec::new()),
@@ -429,7 +429,7 @@ fn prefetched_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
         110,
         16,
     );
-    wait_pool(&pool, &redraws, &mut app);
+    wait_pool(&pool, &mut app);
     assert!(!app.screen().join("\n").contains("git log"));
 
     // Press `a` and draw ONCE without waiting for any background worker:
@@ -456,7 +456,7 @@ fn right_side_shows_loading_commits_below_working_tree_while_first_batch_is_in_f
     let commits = decorated_commits();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let release_rx = std::sync::Mutex::new(Some(release_rx));
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
         |_| Ok(fake_worktree_files(3)),
@@ -494,7 +494,7 @@ fn right_side_shows_loading_commits_below_working_tree_while_first_batch_is_in_f
     assert!(!pending_screen.contains("No commits"), "{pending_screen}");
 
     let _ = release_tx.send(());
-    wait_pool(&pool, &redraws, &mut h);
+    wait_pool(&pool, &mut h);
     let ready_screen = h.screen().join("\n");
     assert!(!ready_screen.contains("Loading commits…"), "{ready_screen}");
     assert!(ready_screen.contains("HEAD -> main"), "{ready_screen}");

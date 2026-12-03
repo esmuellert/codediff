@@ -36,8 +36,22 @@ pub(crate) struct FrameNode {
 /// Maximum redraw rounds caused by layout effects.
 const ROUNDS: usize = 4;
 
+/// Drains cross-thread deliveries queued onto `held` inside the current runtime.
+pub(crate) fn flush_inbox(held: &RuntimeRef) {
+    loop {
+        let deliveries = held.borrow().inbox.take();
+        if deliveries.is_empty() {
+            break;
+        }
+        for deliver in deliveries {
+            deliver();
+        }
+    }
+}
+
 /// Reconcile, lay out, run layout effects, paint, run effects.
 pub(crate) fn draw(held: &RuntimeRef, cells: &mut Cells, area: Rect) {
+    flush_inbox(held);
     let Some(root) = held.borrow().root else {
         return;
     };
@@ -46,6 +60,7 @@ pub(crate) fn draw(held: &RuntimeRef, cells: &mut Cells, area: Rect) {
     let mut rounds = 0;
     loop {
         rounds += 1;
+        flush_inbox(held);
         {
             let mut rt = held.borrow_mut();
             commit_state(&mut rt);
@@ -74,6 +89,7 @@ pub(crate) fn draw(held: &RuntimeRef, cells: &mut Cells, area: Rect) {
         write_refs(held);
         auto_focus(held);
         run_effects(held, true);
+        flush_inbox(held);
 
         // State writes from layout effects trigger another round.
         if !held.borrow().needs_draw() || rounds >= ROUNDS {
@@ -90,6 +106,7 @@ pub(crate) fn draw(held: &RuntimeRef, cells: &mut Cells, area: Rect) {
 
     // Post-frame effects schedule the next draw.
     run_effects(held, false);
+    flush_inbox(held);
 }
 
 /// Moves every pending state value into its slot, so the next render reads it.
@@ -556,22 +573,29 @@ fn run_effects(held: &RuntimeRef, before_paint: bool) {
             if current != Some(effect.generation) {
                 continue;
             }
-            // Run cleanup before the next setup.
-            rt.hooks
+            let mut stale_receivers = Vec::new();
+            let undo = rt
+                .hooks
                 .get_mut(&effect.scope)
                 .and_then(|h| h.slots.get_mut(effect.slot as usize))
                 .and_then(|s| match s {
                     crate::hook::Slot::Effect(e) | crate::hook::Slot::LayoutEffect(e) => {
+                        stale_receivers = std::mem::take(&mut e.receivers);
                         e.cleanup.take()
                     }
                     _ => None,
-                })
+                });
+            for receiver_id in stale_receivers {
+                rt.receivers.remove(&receiver_id);
+            }
+            undo
         };
         if let Some(undo) = undo {
             undo();
         }
 
-        held.borrow_mut().running_effect = Some((effect.scope, effect.slot, effect.generation));
+        held.borrow_mut().running_effect =
+            Some((effect.scope, effect.slot, effect.generation, effect.active));
         let cleanup = (effect.run)();
         held.borrow_mut().running_effect = None;
 

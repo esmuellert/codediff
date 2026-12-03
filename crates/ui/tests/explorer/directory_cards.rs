@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use file_types::{ChangeType, CommitHash, File, RepoPath, Revs, Stats};
@@ -13,7 +13,7 @@ use ui::components::explorer::Explorer;
 use ui::components::{Context, DirectorySelection, Ui, UiProps};
 use ui::services::{DiffService, WorkPool};
 
-use super::common::{FakeServices, fake_diff, fake_services, test_pool, wait, wait_pool};
+use super::common::{FakeServices, fake_diff, fake_services, wait, wait_pool};
 
 fn file(path: &str) -> File {
     File::unchanged_path(
@@ -87,7 +87,7 @@ fn ExplorerDiffHost(
     }
 }
 
-fn setup(line_count: usize) -> (Harness, FakeServices, Receiver<()>) {
+fn setup(line_count: usize) -> (Harness, FakeServices) {
     let first = file("src/a.rs");
     let second = file("src/b.rs");
     let added = File::added(
@@ -107,7 +107,7 @@ fn setup(line_count: usize) -> (Harness, FakeServices, Receiver<()>) {
         .map(|line| format!("added_new_marker_{line:02}"))
         .collect();
     let added_refs: Vec<&str> = added_lines.iter().map(String::as_str).collect();
-    let (services, redraws) = fake_services(
+    let services = fake_services(
         vec![files],
         vec![
             make_diff(first, &text("old_a_marker"), &text("new_a_marker")),
@@ -124,20 +124,20 @@ fn setup(line_count: usize) -> (Harness, FakeServices, Receiver<()>) {
         100,
         18,
     );
-    wait(&services, &redraws, &mut harness);
-    (harness, services, redraws)
+    wait(&services, &mut harness);
+    (harness, services)
 }
 
 #[test]
 fn folding_a_selected_directory_keeps_its_loaded_cards_and_scroll_position() {
-    let (mut harness, services, redraws) = setup(32);
+    let (mut harness, services) = setup(32);
     let directory_row = harness
         .screen()
         .iter()
         .position(|line| line.chars().take(32).collect::<String>().contains("src"))
         .expect("src directory");
     harness.click(2, directory_row as u16).force_draw();
-    wait(&services, &redraws, &mut harness);
+    wait(&services, &mut harness);
     let initial = harness.screen();
     harness.wheel(80, 6, 1).force_draw();
     assert_ne!(
@@ -199,7 +199,7 @@ fn changing_directories_clears_old_cards_and_resets_scrolling() {
             .join("\n");
         make_diff(file.clone(), &original, &modified)
     };
-    let (diff, pool, redraws) = fake_diff(vec![content(&first, "a"), content(&second, "b")]);
+    let (diff, pool) = fake_diff(vec![content(&first, "a"), content(&second, "b")]);
     let directory = |path: &str, file: &File| {
         Rc::new(DirectorySelection {
             path: RepoPath::new(path, Path::new("/repo")),
@@ -223,7 +223,7 @@ fn changing_directories_clears_old_cards_and_resets_scrolling() {
         80,
         10,
     );
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
     assert!(harness.screen().join("\n").contains("first/a.rs"));
     assert!(harness.screen().join("\n").contains("new_a_00"));
     harness.wheel(50, 5, 1).force_draw();
@@ -237,7 +237,7 @@ fn changing_directories_clears_old_cards_and_resets_scrolling() {
         .force_draw();
     let text = harness.screen().join("\n");
     assert!(!text.contains("new_a_"), "old cards stayed: {text}");
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
     let second_screen = harness.screen();
     let text = second_screen.join("\n");
     assert!(
@@ -253,21 +253,21 @@ fn changing_directories_clears_old_cards_and_resets_scrolling() {
             ..first_context
         },
     });
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
     assert!(harness.screen().join("\n").contains("new_a_00"));
     harness.set_props::<SelectedDiffHost>(SelectedDiffHostProps {
         context: second_context,
     });
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
     assert_eq!(harness.screen(), second_screen);
 }
 
 #[test]
 fn selecting_a_directory_shows_all_changed_files_and_a_file_keeps_the_regular_viewer() {
-    let (mut harness, services, redraws) = setup(1);
+    let (mut harness, services) = setup(1);
 
     harness.press(loom::crokey::key!(j)).force_draw();
-    wait(&services, &redraws, &mut harness);
+    wait(&services, &mut harness);
     let cards = harness
         .screen()
         .iter()
@@ -290,7 +290,7 @@ fn selecting_a_directory_shows_all_changed_files_and_a_file_keeps_the_regular_vi
         .position(|line| line.chars().take(32).collect::<String>().contains("a.rs"))
         .expect("Explorer lists src/a.rs");
     harness.click(2, selected_file_row as u16).force_draw();
-    wait(&services, &redraws, &mut harness);
+    wait(&services, &mut harness);
 
     let file_view = harness.screen().join("\n");
     assert!(file_view.contains("new_a_marker"), "{file_view}");
@@ -305,11 +305,7 @@ type Reads = Arc<Mutex<Vec<String>>>;
 
 /// A directory of `count` files with `lines` changed lines each, shown in a
 /// viewer of `height` rows. Returns the paths read so far.
-fn directory_viewer(
-    count: usize,
-    lines: usize,
-    height: u16,
-) -> (Harness, WorkPool, Receiver<()>, Reads) {
+fn directory_viewer(count: usize, lines: usize, height: u16) -> (Harness, WorkPool, Reads) {
     let files: Vec<File> = (0..count)
         .map(|index| file(&format!("dir/{index}.rs")))
         .collect();
@@ -325,7 +321,7 @@ fn directory_viewer(
         .collect();
     let reads = Arc::new(Mutex::new(Vec::new()));
     let read_paths = Arc::clone(&reads);
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
     let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
         read_paths
             .lock()
@@ -348,27 +344,27 @@ fn directory_viewer(
     };
     let mut harness =
         Harness::new::<SelectedDiffHost>(SelectedDiffHostProps { context }, 80, height);
-    wait_pool(&pool, &redraws, &mut harness);
-    (harness, pool, redraws, reads)
+    wait_pool(&pool, &mut harness);
+    (harness, pool, reads)
 }
 
 #[test]
 fn a_file_is_read_only_when_the_end_of_the_cards_comes_into_view() {
-    let (mut harness, pool, redraws, reads) = directory_viewer(3, 20, 11);
+    let (mut harness, pool, reads) = directory_viewer(3, 20, 11);
     assert_eq!(*reads.lock().unwrap(), ["dir/0.rs"]);
 
     // Scroll near the end of the first card; the end line is still below.
     for _ in 0..3 {
         harness.wheel(40, 5, 1).force_draw();
     }
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
     assert_eq!(*reads.lock().unwrap(), ["dir/0.rs"]);
 
     for _ in 0..2 {
         harness.wheel(40, 5, 1).force_draw();
     }
     let before = harness.screen();
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
     assert_eq!(*reads.lock().unwrap(), ["dir/0.rs", "dir/1.rs"]);
     let after = harness.screen();
     assert_eq!(
@@ -380,7 +376,7 @@ fn a_file_is_read_only_when_the_end_of_the_cards_comes_into_view() {
 
 #[test]
 fn short_files_keep_loading_until_the_view_is_full() {
-    let (mut harness, _pool, _redraws, reads) = directory_viewer(3, 1, 30);
+    let (mut harness, _pool, reads) = directory_viewer(3, 1, 30);
     assert_eq!(*reads.lock().unwrap(), ["dir/0.rs", "dir/1.rs", "dir/2.rs"]);
     let screen = harness.screen().join("\n");
     for index in 0..3 {
@@ -393,7 +389,7 @@ fn short_files_keep_loading_until_the_view_is_full() {
 fn a_file_that_cannot_be_read_is_reported_and_the_next_one_still_loads() {
     let good = file("dir/good.rs");
     let bad = file("dir/bad.rs");
-    let (diff, pool, redraws) = fake_diff(vec![make_diff(good.clone(), "a", "b")]);
+    let (diff, pool) = fake_diff(vec![make_diff(good.clone(), "a", "b")]);
     let context = Context {
         directory: Some(Rc::new(DirectorySelection {
             path: RepoPath::new("dir", Path::new("/repo")),
@@ -404,7 +400,7 @@ fn a_file_that_cannot_be_read_is_reported_and_the_next_one_still_loads() {
         ..Context::default()
     };
     let mut harness = Harness::new::<SelectedDiffHost>(SelectedDiffHostProps { context }, 80, 20);
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
 
     let screen = harness.screen().join("\n");
     assert!(screen.contains("cannot read dir/bad.rs"), "{screen}");
@@ -429,14 +425,15 @@ fn only_one_file_is_read_at_a_time_while_the_end_line_comes_and_goes() {
     let reads = Arc::new(Mutex::new(Vec::new()));
     let read_paths = Arc::clone(&reads);
     let (release, released) = mpsc::channel::<()>();
-    let (pool, redraws) = test_pool();
+    let released = Mutex::new(released);
+    let pool = WorkPool::new();
     let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
         read_paths
             .lock()
             .unwrap()
             .push(file.path().as_str().to_owned());
         if file.path().as_str() == "dir/1.rs" {
-            released.recv().unwrap();
+            released.lock().unwrap().recv().unwrap();
         }
         Ok(contents
             .iter()
@@ -454,7 +451,7 @@ fn only_one_file_is_read_at_a_time_while_the_end_line_comes_and_goes() {
         ..Context::default()
     };
     let mut harness = Harness::new::<SelectedDiffHost>(SelectedDiffHostProps { context }, 80, 11);
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
     for _ in 0..5 {
         harness.wheel(40, 5, 1).force_draw();
     }
@@ -463,7 +460,7 @@ fn only_one_file_is_read_at_a_time_while_the_end_line_comes_and_goes() {
         harness.wheel(40, 5, lines).force_draw();
     }
     release.send(()).unwrap();
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
 
     // The second card pushed the end line out of view, so nothing else is read.
     assert_eq!(*reads.lock().unwrap(), ["dir/0.rs", "dir/1.rs"]);
@@ -505,7 +502,7 @@ fn directory_cards_render_added_deleted_untracked_empty_and_modified_files_and_s
         untracked.clone(),
         modified.clone(),
     ];
-    let (diff, pool, redraws) = fake_diff(vec![
+    let (diff, pool) = fake_diff(vec![
         single_file(
             added,
             &[long_added_line.as_str(), "fn added_second_line() {}"],
@@ -532,7 +529,7 @@ fn directory_cards_render_added_deleted_untracked_empty_and_modified_files_and_s
         ..Context::default()
     };
     let mut harness = Harness::new::<SelectedDiffHost>(SelectedDiffHostProps { context }, 72, 32);
-    wait_pool(&pool, &redraws, &mut harness);
+    wait_pool(&pool, &mut harness);
 
     let screen = harness.screen().join("\n");
     assert!(
@@ -629,7 +626,7 @@ fn directory_with_only_added_and_untracked_files_renders_their_cards() {
     )
     .set_change_type(ChangeType::Untracked);
     let files = vec![added.clone(), untracked.clone()];
-    let (services, redraws) = fake_services(
+    let services = fake_services(
         vec![files],
         vec![
             single_file(added, &["pub fn first_added() -> usize {", "    1", "}"]),
@@ -645,11 +642,11 @@ fn directory_with_only_added_and_untracked_files_renders_their_cards() {
         100,
         20,
     );
-    wait(&services, &redraws, &mut harness);
+    wait(&services, &mut harness);
 
     // Select `new_dir` in Explorer.
     harness.press(loom::crokey::key!(j)).force_draw();
-    wait(&services, &redraws, &mut harness);
+    wait(&services, &mut harness);
 
     let pane = harness
         .screen()
@@ -674,7 +671,7 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
     let first = file("src/alpha.rs").set_stats(Stats::new(8, 8));
     let second = file("src/beta.rs").set_stats(Stats::new(8, 8));
     let files = vec![first.clone(), second.clone()];
-    let (services, redraws) = fake_services(
+    let services = fake_services(
         vec![files],
         vec![
             make_diff(first, &text("old_a", 8), &text("new_a", 8)),
@@ -698,7 +695,7 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
         100,
         16,
     );
-    wait(&services, &redraws, &mut harness);
+    wait(&services, &mut harness);
 
     let theme = Theme::named("catppuccin-mocha").unwrap();
     let focused_fg = theme.normal.patch(theme.border_focused).fg;
@@ -707,7 +704,7 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
     let card_x: u16 = 35;
 
     harness.press(loom::crokey::key!(j)).force_draw();
-    wait(&services, &redraws, &mut harness);
+    wait(&services, &mut harness);
 
     // 1. Horizontal alignment: `` at `(outer_x + 3, 2)` aligns strictly above `M` at `(outer_x + 3, 4)`,
     //    and `▾` at `(96, 2)` aligns with `-8`'s `'8'` at `(96, 4)`!
@@ -761,7 +758,7 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
     //    First `j` (`scroll_y = 1`) brings the end line into view so Card 1 lazy-loads,
     //    then 3 more `j`s reach `scroll_y = 4`:
     harness.press(loom::crokey::key!(j)).force_draw();
-    wait(&services, &redraws, &mut harness);
+    wait(&services, &mut harness);
     for _ in 0..3 {
         harness.press(loom::crokey::key!(j));
     }
@@ -816,7 +813,7 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
         .force_draw();
     assert_eq!(harness.style_at(0, 1).fg, focused_fg);
     harness.press(loom::crokey::key!(j)).force_draw();
-    wait(&services, &redraws, &mut harness);
+    wait(&services, &mut harness);
     harness.press(loom::crokey::key!(right)).force_draw();
     assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
 }
