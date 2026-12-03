@@ -156,7 +156,7 @@ pub const BANNED_TYPE_WORDS: &[(&str, &str)] = &[
 /// Files allowed to start threads.
 pub const THREAD_FILES: &[&str] = &[
     "crates/loom/src/run.rs",
-    "crates/ui/src/lib.rs",
+    "crates/loom/src/signals.rs",
     "crates/ui/src/services/pool.rs",
     "crates/watcher/src/watch.rs",
 ];

@@ -12,25 +12,24 @@ pub use vcs::{Commit, CommitScope, RevisionRange, find_commit};
 pub use crossterm;
 pub use ratatui;
 
-#[cfg(debug_assertions)]
-use std::cell::Cell;
+use loom::{Flow, Tree};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::mpsc;
-#[cfg(unix)]
-use std::sync::mpsc::Sender;
-#[cfg(unix)]
-use std::thread;
-
-use loom::{Flow, Tree, deliver_input};
+#[cfg(debug_assertions)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use components::{App, AppProps};
 use services::{DiffService, SyntaxService, VcsService, WatcherService, WorkPool};
 
+#[cfg(debug_assertions)]
+static REBUILD_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(debug_assertions)]
+pub(crate) fn request_rebuild() {
+    REBUILD_REQUESTED.store(true, Ordering::Relaxed);
+}
+
 enum Event {
-    Terminal(crossterm::event::Event),
-    #[cfg(unix)]
-    Signal(i32),
     RepositoryChanged(watcher::Refresh),
     PrefetchCommits,
     /// A background thread changed a file list, file diff, or syntax spans.
@@ -53,6 +52,9 @@ pub fn main(
     mut config: config::Config,
     revision_range: vcs::RevisionRange,
 ) -> std::io::Result<i32> {
+    #[cfg(debug_assertions)]
+    REBUILD_REQUESTED.store(false, Ordering::Relaxed);
+
     let repository = open_repository(cwd, &revision_range)?;
     let repo_root = repository.repo_path().root.clone();
     let repo_name: Option<Rc<str>> = repo_root
@@ -72,7 +74,7 @@ pub fn main(
     let diff_settings = diff::Settings {
         ignore_trim_whitespace: config.diff.ignore_trim_whitespace,
     };
-    let (events_tx, events_rx) = mpsc::channel::<Event>();
+    let (events_tx, events_rx) = loom::channel::<Event>();
 
     let redraw_tx = events_tx.clone();
     let pool = WorkPool::new(move || {
@@ -85,10 +87,13 @@ pub fn main(
         diff_settings,
     ));
     let syntax = Rc::new(SyntaxService::new(pool));
+    let watcher_tx = events_tx.clone();
     let watcher = Rc::new(
         WatcherService::start(
             &repo_root,
-            channel::Emitter::new(events_tx.clone(), Event::RepositoryChanged),
+            channel::Emitter::from_fn(move |refresh| {
+                watcher_tx.send(Event::RepositoryChanged(refresh)).is_ok()
+            }),
         )
         .map_err(std::io::Error::other)?,
     );
@@ -110,91 +115,33 @@ pub fn main(
     // queue) before `prefetch_commits` enters the background queue.
     let _ = events_tx.send(Event::PrefetchCommits);
 
-    #[cfg(unix)]
-    spawn_signals(events_tx.clone(), Event::Signal);
-
-    #[cfg(debug_assertions)]
-    let rebuild = Rc::new(Cell::new(false));
-    #[cfg(debug_assertions)]
-    let rebuild_flag = Rc::clone(&rebuild);
-
     let prefetch_tx = events_tx.clone();
-    loom::run(
-        &mut tree,
-        events_rx,
-        events_tx,
-        Event::Terminal,
-        move |event, tree| match event {
-            Event::Terminal(ref terminal_event) => {
-                #[cfg(debug_assertions)]
-                if is_f5(terminal_event) {
-                    rebuild_flag.set(true);
-                    return Flow::Quit;
-                }
-                deliver_input(tree, terminal_event);
-                Flow::Continue
+    loom::run_with(&mut tree, events_rx, move |event, tree| match event {
+        Event::RepositoryChanged(refresh) => {
+            if refresh.head || refresh.refs {
+                vcs_for_loop.invalidate_commits();
             }
-            #[cfg(unix)]
-            Event::Signal(signal) => {
-                loom::restore();
-                std::process::exit(128 + signal);
+            watcher.notify(refresh);
+            if refresh.head || refresh.refs {
+                let _ = prefetch_tx.send(Event::PrefetchCommits);
             }
-            Event::RepositoryChanged(refresh) => {
-                if refresh.head || refresh.refs {
-                    vcs_for_loop.invalidate_commits();
-                }
-                watcher.notify(refresh);
-                if refresh.head || refresh.refs {
-                    let _ = prefetch_tx.send(Event::PrefetchCommits);
-                }
-                Flow::Continue
-            }
-            Event::PrefetchCommits => {
-                vcs_for_loop.prefetch_commits();
-                Flow::Continue
-            }
-            Event::Redraw => {
-                tree.redraw_all();
-                Flow::Continue
-            }
-        },
-    )?;
+            Flow::Continue
+        }
+        Event::PrefetchCommits => {
+            vcs_for_loop.prefetch_commits();
+            Flow::Continue
+        }
+        Event::Redraw => {
+            tree.redraw_all();
+            Flow::Continue
+        }
+    })?;
 
     #[cfg(debug_assertions)]
-    if rebuild.get() {
+    if REBUILD_REQUESTED.swap(false, Ordering::Relaxed) {
         return Ok(42);
     }
     Ok(0)
-}
-
-/// Delivers process signals through the event loop that owns the terminal.
-#[doc(hidden)]
-#[cfg(unix)]
-pub fn spawn_signals<E: Send + 'static>(events_tx: Sender<E>, wrap: fn(i32) -> E) {
-    use signal_hook::consts::{SIGHUP, SIGQUIT, SIGTERM};
-    use signal_hook::iterator::Signals;
-
-    let mut signals = Signals::new([SIGTERM, SIGHUP, SIGQUIT]).expect("signal handlers install");
-    thread::Builder::new()
-        .name("signals".to_owned())
-        .spawn(move || {
-            for signal in signals.forever() {
-                if events_tx.send(wrap(signal)).is_err() {
-                    break;
-                }
-            }
-        })
-        .expect("the signal thread starts");
-}
-
-#[cfg(debug_assertions)]
-fn is_f5(event: &crossterm::event::Event) -> bool {
-    use crossterm::event::{Event, KeyCode, KeyEventKind};
-    matches!(
-        event,
-        Event::Key(key) if key.code == KeyCode::F(5)
-            && matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
-    )
 }
 
 #[cfg(test)]

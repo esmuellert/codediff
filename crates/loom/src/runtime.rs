@@ -2,8 +2,12 @@
 //! every node landed.
 
 use std::any::TypeId;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 
 use ratatui::layout::Rect;
 
@@ -12,6 +16,116 @@ use crate::frame::FrameNode;
 use crate::hook::{EffectRun, Hooks};
 use crate::node::{NodeHandle, Part};
 use crate::scope::{Mounted, ScopeId, Scopes};
+
+pub(crate) type Delivery = Box<dyn FnOnce() + Send>;
+
+type WakeFn = Box<dyn Fn() + Send + Sync>;
+
+/// Coalesces cross-thread wakeups so rapid background deliveries between two
+/// frames wake the terminal loop at most once.
+pub(crate) struct Wake {
+    pending: AtomicBool,
+    callback: Mutex<Option<WakeFn>>,
+}
+
+impl Wake {
+    pub fn new() -> Self {
+        Self {
+            pending: AtomicBool::new(false),
+            callback: Mutex::new(None),
+        }
+    }
+
+    /// Signals that at least one delivery is waiting.
+    pub fn signal(&self) {
+        if !self.pending.swap(true, Ordering::AcqRel)
+            && let Some(wake) = self.callback.lock().expect("wake mutex").as_ref()
+        {
+            wake();
+        }
+    }
+
+    /// Resets the coalesced flag before draining queued deliveries.
+    pub fn clear(&self) {
+        self.pending.store(false, Ordering::Release);
+    }
+
+    pub fn set_callback(&self, callback: Option<WakeFn>) {
+        *self.callback.lock().expect("wake mutex") = callback;
+        if self.pending.load(Ordering::Acquire)
+            && let Some(wake) = self.callback.lock().expect("wake mutex").as_ref()
+        {
+            wake();
+        }
+    }
+}
+
+/// Cross-thread handle used by `Resolver` and `Observer` to push deliveries
+/// onto the owning `Runtime` and wake `loom::run`.
+#[derive(Clone)]
+pub(crate) struct RuntimeSender {
+    tx: Sender<Delivery>,
+    wake: Arc<Wake>,
+}
+
+impl RuntimeSender {
+    pub fn send(&self, delivery: Delivery) -> bool {
+        if self.tx.send(delivery).is_err() {
+            return false;
+        }
+        self.wake.signal();
+        true
+    }
+}
+
+pub(crate) struct Inbox {
+    rx: Receiver<Delivery>,
+    has_queued: Cell<bool>,
+    pending_first: Cell<Option<Delivery>>,
+    wake: Arc<Wake>,
+}
+
+impl Inbox {
+    fn new() -> (RuntimeSender, Self) {
+        let (tx, rx) = mpsc::channel();
+        let wake = Arc::new(Wake::new());
+        (
+            RuntimeSender {
+                tx,
+                wake: Arc::clone(&wake),
+            },
+            Self {
+                rx,
+                has_queued: Cell::new(false),
+                pending_first: Cell::new(None),
+                wake,
+            },
+        )
+    }
+
+    pub fn is_nonempty(&self) -> bool {
+        if self.has_queued.get() {
+            return true;
+        }
+        if let Ok(first) = self.rx.try_recv() {
+            self.pending_first.set(Some(first));
+            self.has_queued.set(true);
+            return true;
+        }
+        false
+    }
+
+    pub fn drain_into(&self, out: &mut Vec<Delivery>) {
+        self.wake.clear();
+        self.has_queued.set(false);
+        if let Some(first) = self.pending_first.take() {
+            out.push(first);
+        }
+        while let Ok(next) = self.rx.try_recv() {
+            out.push(next);
+        }
+    }
+}
 
 pub(crate) struct Runtime {
     pub scopes: Scopes,
@@ -34,8 +148,14 @@ pub(crate) struct Runtime {
     /// Effects waiting for layout to finish, run before paint.
     pub layout_effects: Vec<EffectRun>,
     /// Which effect slot is open, so `promise` and `observable` know their
-    /// address. `None` outside an effect body.
-    pub running_effect: Option<(ScopeId, u16, u64)>,
+    /// address and liveness flag. `None` outside an effect body.
+    pub running_effect: Option<(ScopeId, u16, u64, Arc<AtomicBool>)>,
+    /// Cross-thread sender and inbox for `Resolver` and `Observer` deliveries.
+    pub sender: RuntimeSender,
+    pub inbox: Inbox,
+    /// Registered worker reply callbacks owned by active effect runs.
+    pub receivers: HashMap<u64, Box<dyn std::any::Any>>,
+    pub next_receiver_id: u64,
     /// How many component functions ran during the last frame.
     pub renders: usize,
     /// How many times a component of each name has run, for tests.
@@ -57,6 +177,7 @@ pub(crate) struct Offer {
 
 impl Runtime {
     pub fn new() -> Self {
+        let (sender, inbox) = Inbox::new();
         Self {
             scopes: Scopes::new(),
             hooks: HashMap::new(),
@@ -70,12 +191,20 @@ impl Runtime {
             effects: Vec::new(),
             layout_effects: Vec::new(),
             running_effect: None,
+            sender,
+            inbox,
+            receivers: HashMap::new(),
+            next_receiver_id: 0,
             renders: 0,
             renders_by_name: HashMap::new(),
             rounds: 0,
             context_version: 0,
             exit: false,
         }
+    }
+
+    pub fn wake(&self) -> Arc<Wake> {
+        Arc::clone(&self.inbox.wake)
     }
 
     pub fn mount(&mut self, part: Part, parent: Option<ScopeId>) -> ScopeId {
@@ -88,8 +217,9 @@ impl Runtime {
             props: part.props,
             render: part.render,
             props_equal: part.props_equal,
-            produced: Vec::new(),
+            produced: Rc::new(Vec::new()),
             dirty: true,
+            child_dirty: false,
             renders: 0,
             reads: Vec::new(),
         });
@@ -135,8 +265,16 @@ impl Runtime {
             self.unmount_subtree(child);
         }
 
+        let mut cleanups = Vec::new();
+        let mut stale_receivers = Vec::new();
         if let Some(hooks) = self.hooks.remove(&id) {
-            hooks.cleanup();
+            hooks.retire(&mut cleanups, &mut stale_receivers);
+        }
+        for receiver_id in stale_receivers {
+            self.receivers.remove(&receiver_id);
+        }
+        for undo in cleanups {
+            undo();
         }
         self.offers.remove(&id);
         self.dirty.retain(|&d| d != id);
@@ -159,21 +297,23 @@ impl Runtime {
         self.scopes.is_alive(id)
     }
 
-    /// Marks a scope and its ancestors for the next frame.
+    /// Marks `id` dirty and sets `child_dirty` along its clean ancestors so
+    /// reconciliation walks straight down to `id` without re-running parents or
+    /// clean siblings.
     pub fn mark(&mut self, id: ScopeId) {
-        if !self.scopes.is_alive(id) {
+        let Some(target) = self.scopes.get_mut(id) else {
             return;
-        }
-        let mut at = Some(id);
+        };
+        target.dirty = true;
+        let mut at = target.parent;
         while let Some(scope) = at {
             let Some(mounted) = self.scopes.get_mut(scope) else {
                 break;
             };
-            if mounted.dirty && scope != id {
-                // Everything above is marked already.
+            if mounted.child_dirty {
                 break;
             }
-            mounted.dirty = true;
+            mounted.child_dirty = true;
             at = mounted.parent;
         }
         if !self.dirty.contains(&id) {
@@ -201,7 +341,7 @@ impl Runtime {
     }
 
     pub fn needs_draw(&self) -> bool {
-        !self.dirty.is_empty()
+        !self.dirty.is_empty() || self.inbox.is_nonempty()
     }
 
     pub fn area_of(&self, node: NodeHandle) -> Rect {

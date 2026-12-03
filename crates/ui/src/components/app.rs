@@ -58,6 +58,12 @@ pub fn App(
     let range_for_keys = revision_range.clone();
 
     let keys = Listeners::new().on_key(move |k| {
+        #[cfg(debug_assertions)]
+        if k == key!(f5) {
+            crate::request_rebuild();
+            exit();
+            return Bubble::Stop;
+        }
         if picking.is_some() && (k == key!(esc) || keybindings_for_keys.matches(Action::Quit, k)) {
             set_picking.set(None);
             return Bubble::Stop;

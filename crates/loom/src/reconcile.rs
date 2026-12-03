@@ -21,6 +21,19 @@ pub(crate) struct Fiber {
     pub too_small: Option<Rc<Vec<Fiber>>>,
 }
 
+/// Cached structure of a component's rendered output so clean ancestors can
+/// reconcile only dirty descendant components without re-running themselves.
+#[derive(Clone)]
+pub(crate) enum Produced {
+    Component(ScopeId, Rc<Vec<Produced>>),
+    Host {
+        scope: ScopeId,
+        host_desc: Rc<HostDesc>,
+        children: Rc<Vec<Produced>>,
+        too_small: Option<Rc<Vec<Produced>>>,
+    },
+}
+
 /// One host's own properties, with its children lifted out.
 pub struct HostDesc {
     pub name: &'static str,
@@ -61,74 +74,168 @@ struct Cursor {
 
 /// Runs the root and everything under it that needs running.
 pub(crate) fn frame(held: &RuntimeRef, root: ScopeId) -> Vec<Fiber> {
-    run(held, root)
+    let mut flat = Vec::new();
+    flatten_fibers(&run(held, root), &mut flat);
+    flat
 }
 
-/// Runs one component, or hands back what it produced last frame.
-fn run(held: &RuntimeRef, scope: ScopeId) -> Vec<Fiber> {
-    // Run dirty components; reuse clean subtrees.
-    let ready = {
-        let rt = held.borrow();
-        match rt.scopes.get(scope) {
-            Some(mounted) if !mounted.dirty => return mounted.produced.clone(),
-            Some(mounted) => Some((
-                Rc::clone(&mounted.props),
-                mounted.render,
-                mounted.name,
-                mounted.children.clone(),
-            )),
-            None => None,
-        }
-    };
-    let Some((props, render, name, old)) = ready else {
-        return Vec::new();
-    };
-
-    {
-        let mut rt = held.borrow_mut();
-        if let Some(hooks) = rt.hooks.get_mut(&scope) {
-            hooks.index = 0;
-        }
-        if let Some(mounted) = rt.scopes.get_mut(scope) {
-            mounted.dirty = false;
-            mounted.renders += 1;
-            mounted.reads.clear();
-        }
-        rt.renders += 1;
-        *rt.renders_by_name.entry(name).or_insert(0) += 1;
-    }
-
-    // Release the runtime borrow before calling the component.
-    let mut token = Scope { id: scope };
-    let produced = render(props.as_ref(), &mut token);
-
-    {
-        let mut rt = held.borrow_mut();
-        if let Some(hooks) = rt.hooks.get_mut(&scope) {
-            crate::hook::finish_render(name, hooks);
+fn flatten_fibers(items: &[Produced], out: &mut Vec<Fiber>) {
+    for item in items {
+        match item {
+            Produced::Component(_, inner) => flatten_fibers(inner, out),
+            Produced::Host {
+                scope,
+                host_desc,
+                children,
+                too_small,
+            } => {
+                let mut flat_children = Vec::new();
+                flatten_fibers(children, &mut flat_children);
+                let flat_fallback = too_small.as_ref().map(|fb| {
+                    let mut out_fb = Vec::new();
+                    flatten_fibers(fb, &mut out_fb);
+                    Rc::new(out_fb)
+                });
+                out.push(Fiber {
+                    scope: *scope,
+                    host_desc: Rc::clone(host_desc),
+                    children: Rc::new(flat_children),
+                    too_small: flat_fallback,
+                });
+            }
         }
     }
-
-    let mut cursor = Cursor::new(held, old);
-    let out = expand(held, produced, scope, &mut cursor);
-
-    {
-        let mut rt = held.borrow_mut();
-        // Detach and unmount children not produced this frame in one sibling
-        // pass, so removing many old children stays linear.
-        rt.unmount_children_except(scope, &cursor.used);
-        if let Some(mounted) = rt.scopes.get_mut(scope) {
-            mounted.children = cursor.next;
-            mounted.produced = out.clone();
-        }
-    }
-
-    out
 }
 
-/// Turns one node into the hosts it stands for, mounting or matching every
-/// component it names.
-fn expand(held: &RuntimeRef, node: Node, owner: ScopeId, cursor: &mut Cursor) -> Vec<Fiber> {
+/// Runs one component, or refreshes only dirty descendants when this scope is clean.
+fn run(held: &RuntimeRef, scope: ScopeId) -> Rc<Vec<Produced>> {
+    enum Step {
+        Clean(Rc<Vec<Produced>>),
+        RefreshChildren(Rc<Vec<Produced>>),
+        Render(
+            Rc<dyn std::any::Any>,
+            crate::node::RenderFn,
+            &'static str,
+            Vec<ScopeId>,
+        ),
+        Missing,
+    }
+
+    let step = {
+        let mut rt = held.borrow_mut();
+        match rt.scopes.get_mut(scope) {
+            Some(mounted) if !mounted.dirty && !mounted.child_dirty => {
+                Step::Clean(Rc::clone(&mounted.produced))
+            }
+            Some(mounted) if !mounted.dirty => {
+                mounted.child_dirty = false;
+                Step::RefreshChildren(Rc::clone(&mounted.produced))
+            }
+            Some(mounted) => {
+                mounted.dirty = false;
+                mounted.child_dirty = false;
+                Step::Render(
+                    Rc::clone(&mounted.props),
+                    mounted.render,
+                    mounted.name,
+                    mounted.children.clone(),
+                )
+            }
+            None => Step::Missing,
+        }
+    };
+
+    match step {
+        Step::Clean(produced) => produced,
+        Step::Missing => Rc::new(Vec::new()),
+        Step::RefreshChildren(produced) => {
+            let refreshed = refresh_produced(held, &produced);
+            if let Some(mounted) = held.borrow_mut().scopes.get_mut(scope) {
+                mounted.produced = Rc::clone(&refreshed);
+            }
+            refreshed
+        }
+        Step::Render(props, render, name, old) => {
+            {
+                let mut rt = held.borrow_mut();
+                if let Some(hooks) = rt.hooks.get_mut(&scope) {
+                    hooks.index = 0;
+                }
+                if let Some(mounted) = rt.scopes.get_mut(scope) {
+                    mounted.renders += 1;
+                    mounted.reads.clear();
+                }
+                rt.renders += 1;
+                *rt.renders_by_name.entry(name).or_insert(0) += 1;
+            }
+
+            // Release the runtime borrow before calling the component.
+            let mut token = Scope { id: scope };
+            let produced = render(props.as_ref(), &mut token);
+
+            {
+                let mut rt = held.borrow_mut();
+                if let Some(hooks) = rt.hooks.get_mut(&scope) {
+                    crate::hook::finish_render(name, hooks);
+                }
+            }
+
+            let mut cursor = Cursor::new(held, old);
+            let out = Rc::new(expand(held, produced, scope, &mut cursor));
+
+            {
+                let mut rt = held.borrow_mut();
+                // Detach and unmount children not produced this frame in one sibling
+                // pass, so removing many old children stays linear.
+                rt.unmount_children_except(scope, &cursor.used);
+                if let Some(mounted) = rt.scopes.get_mut(scope) {
+                    mounted.children = cursor.next;
+                    mounted.produced = Rc::clone(&out);
+                }
+            }
+
+            out
+        }
+    }
+}
+
+fn refresh_produced(held: &RuntimeRef, items: &[Produced]) -> Rc<Vec<Produced>> {
+    let mut updated = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Produced::Component(child_scope, prev) => {
+                let needs_run = held
+                    .borrow()
+                    .scopes
+                    .get(*child_scope)
+                    .is_some_and(|m| m.dirty || m.child_dirty);
+                let next = if needs_run {
+                    run(held, *child_scope)
+                } else {
+                    Rc::clone(prev)
+                };
+                updated.push(Produced::Component(*child_scope, next));
+            }
+            Produced::Host {
+                scope,
+                host_desc,
+                children,
+                too_small,
+            } => {
+                updated.push(Produced::Host {
+                    scope: *scope,
+                    host_desc: Rc::clone(host_desc),
+                    children: refresh_produced(held, children),
+                    too_small: too_small.as_ref().map(|fb| refresh_produced(held, fb)),
+                });
+            }
+        }
+    }
+    Rc::new(updated)
+}
+
+/// Turns one node into the hosts and component boundaries it stands for.
+fn expand(held: &RuntimeRef, node: Node, owner: ScopeId, cursor: &mut Cursor) -> Vec<Produced> {
     let mut flat = Vec::new();
     node.flatten(&mut flat);
 
@@ -166,7 +273,7 @@ fn expand(held: &RuntimeRef, node: Node, owner: ScopeId, cursor: &mut Cursor) ->
 
                 cursor.used.insert(scope);
                 cursor.next.push(scope);
-                out.extend(run(held, scope));
+                out.push(Produced::Component(scope, run(held, scope)));
             }
             Node::Empty | Node::Fragment(_) => {}
         }
@@ -174,7 +281,7 @@ fn expand(held: &RuntimeRef, node: Node, owner: ScopeId, cursor: &mut Cursor) ->
     out
 }
 
-fn host_into(held: &RuntimeRef, mut host: Host, owner: ScopeId, cursor: &mut Cursor) -> Fiber {
+fn host_into(held: &RuntimeRef, mut host: Host, owner: ScopeId, cursor: &mut Cursor) -> Produced {
     let children = std::mem::take(&mut host.children);
     let too_small = host.too_small.take();
 
@@ -185,7 +292,7 @@ fn host_into(held: &RuntimeRef, mut host: Host, owner: ScopeId, cursor: &mut Cur
 
     let too_small = too_small.map(|node| Rc::new(expand(held, *node, owner, cursor)));
 
-    Fiber {
+    Produced::Host {
         scope: owner,
         host_desc: Rc::new(HostDesc {
             name: host.name,

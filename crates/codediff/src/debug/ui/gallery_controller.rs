@@ -2,10 +2,9 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::mpsc::{self, Sender};
 
 use anyhow::Result;
-use loom::{Flow, Tree, deliver_input};
+use loom::{Flow, Sender, Tree};
 
 use super::catalog;
 use super::catalog_view::{CatalogRoot, CatalogRootProps};
@@ -14,9 +13,6 @@ use super::preview::{PreviewAction, StoryPreview};
 use super::story_host::{StoryServices, settle_story_tree, story_props};
 
 enum GalleryEvent {
-    Terminal(ui::crossterm::event::Event),
-    #[cfg(unix)]
-    Signal(i32),
     OpenStory(usize),
     PreviewAction(PreviewAction),
     Redraw,
@@ -124,48 +120,30 @@ impl GalleryController {
 }
 
 pub fn run() -> Result<()> {
-    let (events_tx, events_rx) = mpsc::channel();
+    let (events_tx, events_rx) = loom::channel();
     let mut controller = GalleryController::new(events_tx.clone());
     let mut tree = controller.catalog_tree();
     let failure = Rc::new(RefCell::new(None));
     let failure_in_loop = Rc::clone(&failure);
 
-    #[cfg(unix)]
-    ui::spawn_signals(events_tx.clone(), GalleryEvent::Signal);
+    drop(events_tx);
 
-    loom::run(
-        &mut tree,
-        events_rx,
-        events_tx,
-        GalleryEvent::Terminal,
-        move |event, tree| {
-            let result = match event {
-                GalleryEvent::Terminal(event) => {
-                    deliver_input(tree, &event);
-                    Ok(())
-                }
-                #[cfg(unix)]
-                GalleryEvent::Signal(signal) => {
-                    loom::restore();
-                    std::process::exit(128 + signal);
-                }
-                GalleryEvent::OpenStory(index) => controller.open_story(index, tree),
-                GalleryEvent::PreviewAction(action) => {
-                    controller.apply_preview_action(action, tree)
-                }
-                GalleryEvent::Redraw => {
-                    controller.redraw(tree);
-                    Ok(())
-                }
-            };
-            if let Err(error) = result {
-                *failure_in_loop.borrow_mut() = Some(error);
-                Flow::Quit
-            } else {
-                Flow::Continue
+    loom::run_with(&mut tree, events_rx, move |event, tree| {
+        let result = match event {
+            GalleryEvent::OpenStory(index) => controller.open_story(index, tree),
+            GalleryEvent::PreviewAction(action) => controller.apply_preview_action(action, tree),
+            GalleryEvent::Redraw => {
+                controller.redraw(tree);
+                Ok(())
             }
-        },
-    )?;
+        };
+        if let Err(error) = result {
+            *failure_in_loop.borrow_mut() = Some(error);
+            Flow::Quit
+        } else {
+            Flow::Continue
+        }
+    })?;
 
     if let Some(error) = failure.borrow_mut().take() {
         return Err(error);

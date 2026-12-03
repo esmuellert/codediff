@@ -28,7 +28,6 @@ crokey.workspace = true
 anyhow.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-signal-hook.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]

@@ -59,6 +59,13 @@ impl Harness {
         self
     }
 
+    /// Drains pending cross-thread `Resolver` and `Observer` deliveries on the
+    /// UI thread without painting a frame.
+    pub fn flush(&mut self) -> &mut Self {
+        self.tree.flush();
+        self
+    }
+
     /// Draws if anything is marked. Idempotent.
     pub fn draw(&mut self) -> &mut Self {
         if self.tree.needs_draw() {
@@ -67,7 +74,7 @@ impl Harness {
         self
     }
 
-    /// Marks every component, as the application does after background work.
+    /// Marks every component, as a terminal resize does.
     pub fn redraw_all(&mut self) -> &mut Self {
         self.tree.redraw_all();
         self
