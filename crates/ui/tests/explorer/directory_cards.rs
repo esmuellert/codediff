@@ -62,8 +62,7 @@ fn ExplorerDiffHost(
         Ui {
             value: Context {
                 theme: Rc::new(Theme::DARK),
-                repo: Rc::from(Path::new("/repo")),
-                file,
+                    file,
                 set_file: Some(set_file),
                 directory,
                 set_directory: Some(set_directory),
@@ -687,7 +686,7 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
     config.ui.theme = "catppuccin-mocha".to_owned();
     let mut harness = Harness::new::<ui::components::App>(
         ui::components::AppProps {
-            cwd: Rc::from(Path::new("/repo")),
+            repo_name: Some(Rc::from("repo")),
             revision_range: ui::RevisionRange::Worktree,
             config: Rc::new(config),
             keybindings: Rc::new(ui::KeyMap::default()),

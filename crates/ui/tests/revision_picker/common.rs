@@ -131,8 +131,8 @@ pub fn mount_picker(props: PickerFixture, width: u16, height: u16) -> Harness {
     let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        move |_, _| Ok(files.clone()),
-        move |_, _, limit| Ok(commits_vec.iter().take(limit).cloned().collect()),
+        move |_| Ok(files.clone()),
+        move |_, limit| Ok(commits_vec.iter().take(limit).cloned().collect()),
     ));
     let watcher = Rc::new(ui::services::WatcherService::fake());
     let mut h = Harness::new::<PickerHost>(

@@ -8,11 +8,10 @@ mod read;
 mod revision_range;
 
 pub use commits::{Commit, CommitOrder, CommitScope, find_commit};
-pub use fake::FakeOpener;
 pub use revision_range::RevisionRange;
 
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 use file_types::Revs;
 
@@ -22,8 +21,8 @@ use crate::repo::Repo;
 #[derive(Debug)]
 enum Source {
     Git {
-        /// Resolved once on first use — a mid-review commit must not split naming.
-        revs: OnceLock<Revs>,
+        /// Resolved lazily and cleared by [`Repository::invalidate`] when `HEAD` changes.
+        revs: Mutex<Option<Revs>>,
         /// The `cat-file --batch` child, opened on first use.
         blobs: Option<cat_file::Batch>,
     },
@@ -46,7 +45,7 @@ impl Repository {
         Ok(Self {
             repo: rev_parse::find_repo(path)?,
             source: Source::Git {
-                revs: OnceLock::new(),
+                revs: Mutex::new(None),
                 blobs: None,
             },
         })
@@ -58,6 +57,13 @@ impl Repository {
     /// file watcher needs to notice a branch switch.
     pub fn repo_path(&self) -> &Repo {
         &self.repo
+    }
+
+    /// Clears cached working-tree `HEAD` revisions after a commit or branch switch.
+    pub fn invalidate(&self) {
+        if let Source::Git { revs, .. } = &self.source {
+            *revs.lock().unwrap() = None;
+        }
     }
 
     /// Checks that the revisions named by `revision_range` resolve in this repository.
@@ -89,11 +95,12 @@ impl Repository {
         let Source::Git { revs, .. } = &self.source else {
             return Ok(Revs::worktree_against(file_types::CommitHash::new("HEAD")));
         };
-        if let Some(resolved) = revs.get() {
+        if let Some(resolved) = revs.lock().unwrap().as_ref() {
             return Ok(resolved.clone());
         }
         let commit = rev_parse::resolve_or_empty(&self.repo, "HEAD")?;
-        let _ = revs.set(Revs::worktree_against(commit));
-        Ok(revs.get().expect("just resolved").clone())
+        let next = Revs::worktree_against(commit);
+        let mut guard = revs.lock().unwrap();
+        Ok(guard.get_or_insert(next).clone())
     }
 }

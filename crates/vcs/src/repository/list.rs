@@ -45,7 +45,7 @@ impl Repository {
         pathspec: &[String],
     ) -> crate::Result<Vec<File>> {
         if let super::Source::Fake(fake) = &self.source {
-            return fake.list_files(&self.repo.root, revision_range);
+            return fake.list_files(revision_range);
         }
         let command = git::resolve_command(&self.repo, revision_range)?;
         let git_line_stats = read_git_line_stats(&self.repo, &command, pathspec)?;

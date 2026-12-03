@@ -28,8 +28,7 @@ fn SelectionHost(
         Ui {
             value: Context {
                 theme: Rc::new(Theme::DARK),
-                repo: Rc::from(Path::new("/repo")),
-                file: file.as_ref().map(Rc::clone),
+                    file: file.as_ref().map(Rc::clone),
                 set_file: Some(set_file),
                 vcs: Some(Rc::clone(vcs)),
                 watcher: Some(Rc::clone(watcher)),
@@ -54,8 +53,7 @@ fn ReviewHost(
         Ui {
             value: Context {
                 theme: Rc::new(Theme::DARK),
-                repo: Rc::from(Path::new("/repo")),
-                file: file.as_ref().map(Rc::clone),
+                    file: file.as_ref().map(Rc::clone),
                 set_file: Some(set_file),
                 vcs: Some(Rc::clone(vcs)),
                 diff: Some(Rc::clone(diff)),

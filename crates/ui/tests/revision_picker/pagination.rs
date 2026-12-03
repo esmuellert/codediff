@@ -65,8 +65,8 @@ fn lazy_loads_five_hundred_commit_batches_at_four_hundred_waterline_without_jump
     let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        |_, _| Ok(Vec::new()),
-        move |_, _, limit| {
+        |_| Ok(Vec::new()),
+        move |_, limit| {
             if limit != usize::MAX {
                 limits_for_vcs.lock().unwrap().push(limit);
             }

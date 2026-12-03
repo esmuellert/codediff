@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::rc::Rc;
 
 use file_types::CommitHash;
@@ -77,7 +76,7 @@ fn HeaderHost(
     let (picking, set_picking) = use_state(scope, move || init_picking);
     let context = Context {
         theme: Rc::new(Theme::DARK),
-        repo: Rc::from(Path::new("/repos/codediff")),
+        repo_name: Some(Rc::from("codediff")),
         revision_range: revision_range.clone(),
         set_revision_range: Some(set_revision_range),
         picking,
@@ -106,8 +105,8 @@ fn mount_with_commits(
     let (pool, redraws) = support::fake_services::test_pool();
     let vcs = Rc::new(ui::services::VcsService::fake(
         pool.clone(),
-        |_, _| Ok(Vec::new()),
-        move |_, _, limit| Ok(commits.iter().take(limit).cloned().collect()),
+        |_| Ok(Vec::new()),
+        move |_, limit| Ok(commits.iter().take(limit).cloned().collect()),
     ));
     let mut harness = Harness::new::<HeaderHost>(
         HeaderHostProps {

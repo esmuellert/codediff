@@ -43,7 +43,6 @@ pub fn harness(files: Vec<File>, width: u16, height: u16) -> Harness {
     let mut harness =
         Harness::new::<Explorer>(ExplorerProps {}, width, height).provide::<Ui>(Context {
             theme: Rc::new(Theme::DARK),
-            repo: Rc::from(Path::new("/repo")),
             vcs: Some(vcs),
             ..Default::default()
         });

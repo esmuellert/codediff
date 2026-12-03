@@ -49,8 +49,8 @@ pub fn fake_services(
 
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        move |_, _| Ok(lists.next().unwrap_or_default()),
-        |_, _, _| Ok(Vec::new()),
+        move |_| Ok(lists.next().unwrap_or_default()),
+        |_, _| Ok(Vec::new()),
     ));
 
     let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
@@ -82,8 +82,8 @@ pub fn fake_vcs(lists: Vec<Vec<File>>) -> (Rc<VcsService>, WorkPool, Receiver<()
     let mut lists = lists.into_iter();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        move |_, _| Ok(lists.next().unwrap_or_default()),
-        |_, _, _| Ok(Vec::new()),
+        move |_| Ok(lists.next().unwrap_or_default()),
+        |_, _| Ok(Vec::new()),
     ));
     (vcs, pool, redraws)
 }

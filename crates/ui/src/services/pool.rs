@@ -78,7 +78,7 @@ impl WorkPool {
         self.push(true, Box::new(job));
     }
 
-    /// Queues a non-urgent prefetch or cache-warming job onto the background queue.
+    /// Queues a non-urgent prefetch job onto the background queue.
     pub(super) fn spawn_background(&self, job: impl FnOnce() + Send + 'static) {
         self.push(false, Box::new(job));
     }
