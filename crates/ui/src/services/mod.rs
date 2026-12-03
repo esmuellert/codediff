@@ -7,6 +7,7 @@ pub mod vcs;
 pub mod watcher;
 
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 pub use self::diff::DiffService;
 pub use self::pool::WorkPool;
@@ -38,16 +39,6 @@ impl<T> Resource<T> {
         })))
     }
 
-    pub(super) fn pending() -> (Self, Weak<Mutex<Slot<T>>>) {
-        let inner = Arc::new(Mutex::new(Slot {
-            value: None,
-            latest_rev: 1,
-            published_rev: 0,
-        }));
-        let weak = Arc::downgrade(&inner);
-        (Self(inner), weak)
-    }
-
     pub(super) fn spawn(
         pool: &WorkPool,
         compute: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -55,9 +46,32 @@ impl<T> Resource<T> {
     where
         T: Send + 'static,
     {
-        let (resource, weak) = Self::pending();
+        Self::spawn_after(pool, Duration::ZERO, || false, compute)
+    }
+
+    pub(super) fn spawn_after(
+        pool: &WorkPool,
+        delay: Duration,
+        is_cancelled: impl Fn() -> bool + Send + 'static,
+        compute: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Self
+    where
+        T: Send + 'static,
+    {
+        let inner = Arc::new(Mutex::new(Slot {
+            value: None,
+            latest_rev: 1,
+            published_rev: 0,
+        }));
+        let weak = Arc::downgrade(&inner);
         let notify_pool = pool.clone();
         pool.spawn(move || {
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            if is_cancelled() {
+                return;
+            }
             let Some(slot) = weak.upgrade() else {
                 return;
             };
@@ -66,6 +80,9 @@ impl<T> Resource<T> {
             }
             drop(slot);
             let value = compute();
+            if is_cancelled() {
+                return;
+            }
             if let Some(slot) = weak.upgrade() {
                 let mut guard = slot.lock().unwrap();
                 if guard.latest_rev == 1 {
@@ -76,7 +93,7 @@ impl<T> Resource<T> {
                 }
             }
         });
-        resource
+        Self(inner)
     }
 
     pub(super) fn next_revision(&self) -> (u64, Weak<Mutex<Slot<T>>>) {
