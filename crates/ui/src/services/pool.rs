@@ -1,4 +1,4 @@
-//! Shared worker pool with normal and background queues.
+//! Shared worker pool with normal and background queues, plus [`Resource`] handles.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,6 +8,54 @@ use std::thread;
 const WORKER_COUNT: usize = 4;
 
 type Job = Box<dyn FnOnce() + Send>;
+
+struct Slot<T> {
+    value: Option<Result<T, String>>,
+    latest_rev: u64,
+    published_rev: u64,
+}
+
+/// An asynchronous result populated on a [`WorkPool`].
+pub struct Resource<T>(Arc<Mutex<Slot<T>>>);
+
+impl<T> Clone for Resource<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> Resource<T> {
+    pub(super) fn ready(value: Result<T, String>) -> Self {
+        Self(Arc::new(Mutex::new(Slot {
+            value: Some(value),
+            latest_rev: 1,
+            published_rev: 1,
+        })))
+    }
+
+    fn pending() -> Self {
+        Self(Arc::new(Mutex::new(Slot {
+            value: None,
+            latest_rev: 0,
+            published_rev: 0,
+        })))
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.0.lock().unwrap().value.is_some()
+    }
+
+    pub fn take(&self) -> Option<Result<T, String>> {
+        self.0.lock().unwrap().value.take()
+    }
+
+    pub fn get(&self) -> Option<Result<T, String>>
+    where
+        T: Clone,
+    {
+        self.0.lock().unwrap().value.clone()
+    }
+}
 
 #[derive(Default)]
 struct Queues {
@@ -81,6 +129,60 @@ impl WorkPool {
     /// Queues a non-urgent prefetch job onto the background queue.
     pub(super) fn spawn_background(&self, job: impl FnOnce() + Send + 'static) {
         self.push(false, Box::new(job));
+    }
+
+    /// Computes a new [`Resource`] on the normal queue.
+    pub(super) fn compute<T: Send + 'static>(
+        &self,
+        compute: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Resource<T> {
+        let resource = Resource::pending();
+        self.refresh(&resource, compute, |_, _| true);
+        resource
+    }
+
+    /// Recomputes `resource` in place on the normal queue without overwriting newer revisions.
+    ///
+    /// When both the existing and computed values are `Ok`, `should_publish(old, new)`
+    /// decides whether to replace the stored value and notify the UI.
+    pub(super) fn refresh<T: Send + 'static>(
+        &self,
+        resource: &Resource<T>,
+        compute: impl FnOnce() -> Result<T, String> + Send + 'static,
+        should_publish: impl FnOnce(&T, &T) -> bool + Send + 'static,
+    ) {
+        let rev = {
+            let mut guard = resource.0.lock().unwrap();
+            guard.latest_rev += 1;
+            guard.latest_rev
+        };
+        let weak = Arc::downgrade(&resource.0);
+        let pool = self.clone();
+        self.spawn(move || {
+            let Some(slot) = weak.upgrade() else {
+                return;
+            };
+            if slot.lock().unwrap().latest_rev > rev {
+                return;
+            }
+            drop(slot);
+            let value = compute();
+            if let Some(slot) = weak.upgrade() {
+                let mut guard = slot.lock().unwrap();
+                if rev < guard.published_rev || rev < guard.latest_rev {
+                    return;
+                }
+                guard.published_rev = rev;
+                if let (Some(Ok(old)), Ok(new)) = (guard.value.as_ref(), &value)
+                    && !should_publish(old, new)
+                {
+                    return;
+                }
+                guard.value = Some(value);
+                drop(guard);
+                pool.notify();
+            }
+        });
     }
 
     fn push(&self, normal: bool, job: Job) {

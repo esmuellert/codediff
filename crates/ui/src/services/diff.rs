@@ -43,7 +43,7 @@ impl DiffService {
     /// Starts reading and diffing `file`.
     pub fn compute(&self, file: File) -> Resource<Arc<DiffContent>> {
         let compute = Arc::clone(&self.compute);
-        Resource::spawn(&self.pool, move || compute(&file).map(Arc::new))
+        self.pool.compute(move || compute(&file).map(Arc::new))
     }
 
     /// Computes `file`'s diff again into an existing `resource`.
@@ -51,34 +51,12 @@ impl DiffService {
     /// Keeps the current `Arc<DiffContent>` untouched when the text on both
     /// sides is unchanged so downstream syntax spans stay valid.
     pub fn refresh(&self, file: File, resource: &Resource<Arc<DiffContent>>) {
-        let (rev, weak) = resource.next_revision();
-        let pool = self.pool.clone();
         let compute = Arc::clone(&self.compute);
-        self.pool.spawn(move || {
-            let Some(slot) = weak.upgrade() else {
-                return;
-            };
-            if slot.lock().unwrap().latest_rev > rev {
-                return;
-            }
-            drop(slot);
-            let value = compute(&file).map(Arc::new);
-            if let Some(slot) = weak.upgrade() {
-                let mut guard = slot.lock().unwrap();
-                if rev < guard.published_rev || rev < guard.latest_rev {
-                    return;
-                }
-                guard.published_rev = rev;
-                if let (Some(Ok(old)), Ok(new)) = (guard.value.as_ref(), &value)
-                    && same_text(old, new)
-                {
-                    return;
-                }
-                guard.value = Some(value);
-                drop(guard);
-                pool.notify();
-            }
-        });
+        self.pool.refresh(
+            resource,
+            move || compute(&file).map(Arc::new),
+            |old, new| !same_text(old, new),
+        );
     }
 }
 

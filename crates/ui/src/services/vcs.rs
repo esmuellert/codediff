@@ -3,7 +3,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use file_types::{File, RepoPath, Rev, Revs};
 use vcs::{Commit, CommitOrder, CommitScope, Repository, RevisionRange, find_commit};
@@ -11,7 +10,6 @@ use vcs::{Commit, CommitOrder, CommitScope, Repository, RevisionRange, find_comm
 use super::{Resource, WorkPool};
 
 const PREFETCH_COMMIT_LIMIT: usize = 501;
-const SEARCH_DEBOUNCE: Duration = Duration::from_millis(80);
 
 #[derive(Default)]
 struct CommitCache {
@@ -71,7 +69,6 @@ struct StageQueue {
 pub struct VcsService {
     pool: WorkPool,
     repo: Arc<Repository>,
-    debounce: Duration,
     cache: Arc<Mutex<CommitCache>>,
     stage_queue: Arc<Mutex<StageQueue>>,
     search_gen: Arc<AtomicU64>,
@@ -80,7 +77,13 @@ pub struct VcsService {
 impl VcsService {
     /// Creates a [`VcsService`] sharing `pool` backed by `repo`.
     pub fn new(pool: WorkPool, repo: Repository) -> Self {
-        Self::build(pool, SEARCH_DEBOUNCE, repo)
+        Self {
+            pool,
+            repo: Arc::new(repo),
+            cache: Arc::new(Mutex::new(CommitCache::default())),
+            stage_queue: Arc::new(Mutex::new(StageQueue::default())),
+            search_gen: Arc::new(AtomicU64::new(0)),
+        }
     }
 
     /// Creates a [`VcsService`] sharing `pool` with in-memory fake repository callbacks.
@@ -89,27 +92,12 @@ impl VcsService {
         list_files: impl FnMut(&RevisionRange) -> Result<Vec<File>, String> + Send + 'static,
         list_commits: impl FnMut(CommitScope, usize) -> Result<Vec<Commit>, String> + Send + 'static,
     ) -> Self {
-        Self::build(
-            pool,
-            Duration::ZERO,
-            Repository::fake(list_files, list_commits),
-        )
-    }
-
-    fn build(pool: WorkPool, debounce: Duration, repo: Repository) -> Self {
-        Self {
-            pool,
-            repo: Arc::new(repo),
-            debounce,
-            cache: Arc::new(Mutex::new(CommitCache::default())),
-            stage_queue: Arc::new(Mutex::new(StageQueue::default())),
-            search_gen: Arc::new(AtomicU64::new(0)),
-        }
+        Self::new(pool, Repository::fake(list_files, list_commits))
     }
 
     pub fn list_files(&self, range: RevisionRange) -> Resource<Vec<File>> {
         let repo = Arc::clone(&self.repo);
-        Resource::spawn(&self.pool, move || {
+        self.pool.compute(move || {
             tracing::info!("listing files");
             let files = repo.get_changed_files(&range, &[]).map_err(|e| match e {
                 vcs::Error::Fake(msg) => msg,
@@ -140,7 +128,7 @@ impl VcsService {
         };
         let repo = Arc::clone(&self.repo);
         let cache = Arc::clone(&self.cache);
-        Resource::spawn(&self.pool, move || {
+        self.pool.compute(move || {
             let commits = repo
                 .list_commits(CommitOrder::Topological, scope, skip, limit)
                 .map_err(|e| format!("{e:#}"))?;
@@ -164,7 +152,7 @@ impl VcsService {
         };
         let repo = Arc::clone(&self.repo);
         let cache = Arc::clone(&self.cache);
-        Resource::spawn(&self.pool, move || {
+        self.pool.compute(move || {
             let refs = repo.list_refs().map_err(|e| format!("{e:#}"))?;
             let mut guard = cache.lock().unwrap();
             if guard.epoch == epoch {
@@ -183,15 +171,13 @@ impl VcsService {
         let query = trimmed.to_owned();
         let repo = Arc::clone(&self.repo);
         let search_gen = Arc::clone(&self.search_gen);
-        Resource::spawn_after(
-            &self.pool,
-            self.debounce,
-            move || search_gen.load(Ordering::SeqCst) != generation,
-            move || {
-                repo.search_commits(&query, limit)
-                    .map_err(|e| format!("{e:#}"))
-            },
-        )
+        self.pool.compute(move || {
+            if search_gen.load(Ordering::SeqCst) != generation {
+                return Ok(Vec::new());
+            }
+            repo.search_commits(&query, limit)
+                .map_err(|e| format!("{e:#}"))
+        })
     }
 
     pub fn prefetch_commits(&self) {
@@ -238,9 +224,8 @@ impl VcsService {
             return Resource::ready(Ok(resolved));
         }
         let repo = Arc::clone(&self.repo);
-        Resource::spawn(&self.pool, move || {
-            repo.resolve_commits(&revs).map_err(|e| format!("{e:#}"))
-        })
+        self.pool
+            .compute(move || repo.resolve_commits(&revs).map_err(|e| format!("{e:#}")))
     }
 
     pub fn toggle_stage(&self, path: &RepoPath, revs: &Revs) {
