@@ -253,7 +253,7 @@ fn enter_on_a_file_sets_the_focused_file() {
     }
 
     let files = vec![file("src/app.rs"), file("src/lib.rs")];
-    let (vcs, redraws) = fake_vcs(vec![files]);
+    let (vcs, pool, redraws) = fake_vcs(vec![files]);
     let file_set = Rc::new(Cell::new(false));
     let mut h = Harness::new::<WithFile>(
         WithFileProps {
@@ -265,7 +265,7 @@ fn enter_on_a_file_sets_the_focused_file() {
     );
 
     h.force_draw();
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     h.force_draw();
     h.press(crokey::key!(j));
     h.force_draw();
@@ -444,7 +444,7 @@ fn moving_to_a_file_opens_it() {
     }
 
     let files = vec![file("a.rs"), file("b.rs")];
-    let (vcs, redraws) = fake_vcs(vec![files]);
+    let (vcs, pool, redraws) = fake_vcs(vec![files]);
     let opened = Rc::new(RefCell::new(Vec::new()));
     let mut h = Harness::new::<Recorder>(
         RecorderProps {
@@ -455,7 +455,7 @@ fn moving_to_a_file_opens_it() {
         10,
     );
     h.force_draw();
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     for _ in 0..4 {
         h.force_draw();
     }

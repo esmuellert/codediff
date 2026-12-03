@@ -7,7 +7,7 @@ use ui::Theme;
 use ui::components::{Context, Explorer, ExplorerProps, Ui};
 
 pub use crate::fake_services::{
-    FakeServices, fake_diff, fake_services, fake_vcs, wait, wait_diff, wait_vcs,
+    FakeServices, fake_diff, fake_services, fake_vcs, test_pool, wait, wait_pool,
 };
 
 pub fn file(path: &str) -> File {
@@ -39,15 +39,15 @@ pub fn draw(files: Vec<File>, width: u16, height: u16) -> Vec<String> {
 }
 
 pub fn harness(files: Vec<File>, width: u16, height: u16) -> Harness {
-    let (vcs, redraws) = fake_vcs(vec![files]);
+    let (vcs, pool, redraws) = fake_vcs(vec![files]);
     let mut harness =
         Harness::new::<Explorer>(ExplorerProps {}, width, height).provide::<Ui>(Context {
             theme: Rc::new(Theme::DARK),
             repo: Rc::from(Path::new("/repo")),
-            vcs: Some(Rc::clone(&vcs)),
+            vcs: Some(vcs),
             ..Default::default()
         });
-    wait_vcs(&vcs, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     harness
 }
 

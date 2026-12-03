@@ -2,7 +2,6 @@
 
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -15,7 +14,7 @@ use loom::testing::Harness;
 use loom::{Flow, Tree, deliver_input};
 use ui::Theme;
 use ui::components::Context as UiContext;
-use ui::services::{DiffService, SyntaxService, VcsService};
+use ui::services::{DiffService, SyntaxService, VcsService, WorkPool};
 
 #[cfg(test)]
 use super::catalog;
@@ -30,14 +29,12 @@ enum StoryEvent {
 }
 
 pub(super) struct StoryServices {
-    pub vcs: Rc<VcsService>,
-    pub diff: Rc<DiffService>,
-    pub syntax: Rc<SyntaxService>,
+    pub pool: WorkPool,
 }
 
 impl StoryServices {
     pub fn is_busy(&self) -> bool {
-        self.vcs.is_busy() || self.diff.is_busy() || self.syntax.is_busy()
+        self.pool.is_busy()
     }
 }
 
@@ -49,37 +46,30 @@ pub(super) fn story_props(
     redraw: impl Fn() + Send + Sync + 'static,
     navigate: Option<Rc<dyn Fn(PreviewAction)>>,
 ) -> (StoryServices, StoryPreviewProps, Option<LiveRepo>) {
-    let redraw: Arc<dyn Fn() + Send + Sync> = Arc::new(redraw);
+    let pool = WorkPool::new(redraw);
     if let StoryFixture::Repository {
         repo,
         revision_range,
     } = fixture
     {
-        let vcs_redraw = Arc::clone(&redraw);
-        let vcs = Rc::new(VcsService::start(move || vcs_redraw()));
-        let diff_redraw = Arc::clone(&redraw);
-        let diff = Rc::new(DiffService::start(
-            move || diff_redraw(),
-            diff::Settings::default(),
-        ));
-        let syntax_redraw = Arc::clone(&redraw);
-        let syntax = Rc::new(SyntaxService::start(move || syntax_redraw()));
+        let vcs = Rc::new(VcsService::new(pool.clone()));
+        let diff = Rc::new(DiffService::new(pool.clone(), diff::Settings::default()));
+        let syntax = Rc::new(SyntaxService::new(pool.clone()));
         let props = StoryPreviewProps {
             definition,
             base_context: UiContext {
                 theme: Rc::new(Theme::DARK),
                 repo: Rc::from(repo.path()),
                 revision_range,
-                vcs: Some(Rc::clone(&vcs)),
-                diff: Some(Rc::clone(&diff)),
-                syntax: Some(Rc::clone(&syntax)),
+                vcs: Some(vcs),
+                diff: Some(diff),
+                syntax: Some(syntax),
                 ..UiContext::default()
             },
             files: Rc::new(Vec::new()),
             navigate,
         };
-        let services = StoryServices { vcs, diff, syntax };
-        return (services, props, Some(repo));
+        return (StoryServices { pool }, props, Some(repo));
     }
 
     let (listed, contents, commits, picking, branch_drawing, open) = match fixture {
@@ -142,25 +132,19 @@ pub(super) fn story_props(
     } else {
         Vec::new()
     };
-    let vcs_redraw = Arc::clone(&redraw);
     let vcs = Rc::new(VcsService::fake(
-        move || vcs_redraw(),
+        pool.clone(),
         move |_, _| Ok(listed.clone().unwrap_or_default()),
         move |_, _, limit| Ok(commits.iter().take(limit).cloned().collect()),
     ));
-    let diff_redraw = Arc::clone(&redraw);
-    let diff = Rc::new(DiffService::fake(
-        move || diff_redraw(),
-        move |file| {
-            contents
-                .iter()
-                .find(|content| content.file() == file)
-                .cloned()
-                .ok_or_else(|| format!("the story has no diff for {}", file.path()))
-        },
-    ));
-    let syntax_redraw = Arc::clone(&redraw);
-    let syntax = Rc::new(SyntaxService::start(move || syntax_redraw()));
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
+        contents
+            .iter()
+            .find(|content| content.file() == file)
+            .cloned()
+            .ok_or_else(|| format!("the story has no diff for {}", file.path()))
+    }));
+    let syntax = Rc::new(SyntaxService::new(pool.clone()));
     let files = opened.into_iter().map(|file| diff.load(file)).collect();
     let props = StoryPreviewProps {
         definition,
@@ -169,15 +153,15 @@ pub(super) fn story_props(
             branch_drawing,
             repo: Rc::from(Path::new("/codediff")),
             picking,
-            vcs: Some(Rc::clone(&vcs)),
-            diff: Some(Rc::clone(&diff)),
-            syntax: Some(Rc::clone(&syntax)),
+            vcs: Some(vcs),
+            diff: Some(diff),
+            syntax: Some(syntax),
             ..UiContext::default()
         },
         files: Rc::new(files),
         navigate,
     };
-    let services = StoryServices { vcs, diff, syntax };
+    let services = StoryServices { pool };
     (services, props, None)
 }
 

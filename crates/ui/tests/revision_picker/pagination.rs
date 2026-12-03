@@ -10,7 +10,7 @@ use ui::{Commit, Theme};
 
 use crate::common::{
     PickerFixture, PickerHost, PickerHostProps, commit, harness, mount_picker, press_text,
-    selected_row_containing, wait_vcs,
+    selected_row_containing, test_pool, wait_pool,
 };
 
 #[test]
@@ -62,11 +62,9 @@ fn lazy_loads_five_hundred_commit_batches_at_four_hundred_waterline_without_jump
 
     let requested_limits = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
     let limits_for_vcs = std::sync::Arc::clone(&requested_limits);
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
+        pool.clone(),
         |_, _| Ok(Vec::new()),
         move |_, _, limit| {
             if limit != usize::MAX {
@@ -90,7 +88,7 @@ fn lazy_loads_five_hundred_commit_batches_at_four_hundred_waterline_without_jump
         100,
         21, // header = 1 row -> viewport_rows = 20 (PageDown steps by 19 rows)
     );
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
 
     // Initial mount fetched exactly batch 1 (`skip=0, limit=501`).
     assert_eq!(*requested_limits.lock().unwrap(), vec![501]);
@@ -101,7 +99,7 @@ fn lazy_loads_five_hundred_commit_batches_at_four_hundred_waterline_without_jump
     for _ in 0..20 {
         h.press(key!(pagedown)).force_draw();
     }
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     assert_eq!(
         *requested_limits.lock().unwrap(),
         vec![501],
@@ -117,7 +115,7 @@ fn lazy_loads_five_hundred_commit_batches_at_four_hundred_waterline_without_jump
     let row_before_append = selected_row_containing(&mut h, "subject-0399")
         .expect("subject-0399 selected at waterline");
 
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     assert_eq!(*requested_limits.lock().unwrap(), vec![501, 1001]);
     assert_eq!(
         selected_row_containing(&mut h, "subject-0399"),
@@ -135,13 +133,13 @@ fn lazy_loads_five_hundred_commit_batches_at_four_hundred_waterline_without_jump
     for _ in 0..27 {
         h.press(key!(pagedown)).force_draw();
     }
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     assert_eq!(*requested_limits.lock().unwrap(), vec![501, 1001, 1501]);
     assert!(selected_row_containing(&mut h, "subject-0912").is_some());
 
     // Jump to the very end (`$`) -> reaches commit #1199 (`subject-1199`) and triggers NO further batch requests!
     h.press(key!('$')).force_draw().force_draw();
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     assert_eq!(
         *requested_limits.lock().unwrap(),
         vec![501, 1001, 1501],

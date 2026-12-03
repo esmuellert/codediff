@@ -12,7 +12,7 @@ use ui::{Commit, Theme};
 
 use crate::common::{
     PickerFixture, PickerHost, PickerHostProps, commit, decorated_commits, fake_worktree_files,
-    harness, mount_picker, press_text, selected_row_containing, wait_vcs,
+    harness, mount_picker, press_text, selected_row_containing, test_pool, wait_pool,
 };
 
 #[test]
@@ -133,11 +133,9 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
     // header shell (no `"No commits"` flash), then mounts `PickerList` scrolled to commit #25 once ready.
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let release_rx = std::sync::Mutex::new(Some(release_rx));
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
+        pool.clone(),
         |_, _| Ok(Vec::new()),
         move |_, _, limit| {
             if let Some(rx) = release_rx.lock().unwrap().take() {
@@ -165,7 +163,7 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
     assert!(async_h.screen_line(0).starts_with("git log"));
 
     let _ = release_tx.send(());
-    wait_vcs(&vcs, &redraws, &mut async_h);
+    wait_pool(&pool, &redraws, &mut async_h);
 
     let async_row = selected_row_containing(&mut async_h, "subject-25")
         .expect("expected async-loaded commit #25 selected and scrolled into view");
@@ -213,11 +211,9 @@ fn reloading_commits_preserves_selected_commit_by_hash_and_settles() {
     ]));
     let shared_for_vcs = std::sync::Arc::clone(&shared_commits);
     let files = fake_worktree_files(6);
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
+        pool.clone(),
         move |_, _| Ok(files.clone()),
         move |_, _, limit| {
             Ok(shared_for_vcs
@@ -244,7 +240,7 @@ fn reloading_commits_preserves_selected_commit_by_hash_and_settles() {
         80,
         8,
     );
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
 
     // Row 0 = header, Row 1 = Working tree, Row 2 = separator, Row 3 = first, Row 4 = target.
     h.press(key!(j)).press(key!(j)).force_draw();
@@ -261,7 +257,7 @@ fn reloading_commits_preserves_selected_commit_by_hash_and_settles() {
         head: true,
         ..Default::default()
     });
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
 
     assert!(!h.needs_draw());
     assert_eq!(h.style_at(0, 5).bg, cursor_bg);
@@ -402,22 +398,19 @@ fn warmed_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
         .collect();
     let target_hash = CommitHash::new("0000019"); // commit #25 (`subject-25`)
 
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
+        pool.clone(),
         |_, _| Ok(Vec::new()),
         move |_, _, limit| Ok(commits.iter().take(limit).cloned().collect()),
     ));
     let repo_path: Rc<Path> = Rc::from(Path::new("/repo"));
     vcs.warm_commits(&repo_path);
 
-    let diff = Rc::new(ui::services::DiffService::fake(
-        || {},
-        |_| Err("no files".to_owned()),
-    ));
-    let syntax = Rc::new(ui::services::SyntaxService::start(|| {}));
+    let diff = Rc::new(ui::services::DiffService::fake(pool.clone(), |_| {
+        Err("no files".to_owned())
+    }));
+    let syntax = Rc::new(ui::services::SyntaxService::new(pool.clone()));
     let watcher = Rc::new(ui::services::WatcherService::fake());
 
     let mut app = Harness::new::<ui::components::App>(
@@ -434,7 +427,7 @@ fn warmed_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
         110,
         16,
     );
-    wait_vcs(&vcs, &redraws, &mut app);
+    wait_pool(&pool, &redraws, &mut app);
     assert!(!app.screen().join("\n").contains("git log"));
 
     // Press `a` and draw ONCE without waiting for any background worker:
