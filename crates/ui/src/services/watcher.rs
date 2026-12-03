@@ -1,9 +1,10 @@
 //! Watches a repository and multicasts refresh events directly to [`loom::Observer`]s.
 
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use loom::{Observer, observable};
+use loom::{Observer, Scope, observable, use_effect, use_state};
 use watcher::{Refresh, Subscription};
 
 type RefreshHook = Box<dyn Fn(Refresh) + Send + Sync>;
@@ -52,6 +53,29 @@ impl WatcherService {
         let mut observers = self.observers.lock().expect("watcher observers");
         observers.retain(Observer::is_wanted);
         observers.push(observer);
+    }
+
+    /// Subscribes to repository refresh notifications matching `matches` and
+    /// returns a monotonic counter that increments on each match.
+    pub fn use_refresh<D: Clone + PartialEq + 'static>(
+        scope: &mut Scope,
+        watcher: Option<&Rc<Self>>,
+        deps: D,
+        matches: impl Fn(Refresh) -> bool + 'static,
+    ) -> u32 {
+        let (refreshes, set_refreshes) = use_state(scope, || 0u32);
+        let watcher = watcher.map(Rc::clone);
+        use_effect(scope, deps, move || {
+            let Some(watcher) = watcher else {
+                return;
+            };
+            watcher.subscribe(move |refresh| {
+                if matches(refresh) {
+                    set_refreshes.update(|n| *n += 1);
+                }
+            });
+        });
+        refreshes
     }
 
     /// Delivers `refresh` to every active subscriber.

@@ -19,6 +19,7 @@ use super::single_file::{SingleFile, SingleFileGeometry, SingleFileProps, single
 use super::terminal_lines::{TerminalLine, WrappedViewLine, find_terminal_line_index};
 use super::welcome::Welcome;
 use crate::components::context::Ui;
+use crate::services::SyntaxService;
 
 /// The part of the Loom viewport that a diff renderer is allowed to read.
 #[derive(Clone)]
@@ -137,7 +138,7 @@ pub fn DiffViewerContainer(
     let scroll_position = *scroll_position;
     let ctx = use_context::<Ui>(scope);
     let theme = &ctx.theme;
-    let colours = super::use_syntax_colours(scope, ctx.syntax.as_ref(), content.as_ref());
+    let colours = SyntaxService::use_spans(scope, ctx.syntax.as_ref(), content.as_ref());
     let (node_ref, size) = use_measure(scope);
     let content_id = content
         .as_ref()

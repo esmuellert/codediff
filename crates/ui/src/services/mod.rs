@@ -8,6 +8,6 @@ pub mod watcher;
 
 pub use self::diff::DiffService;
 pub use self::pool::WorkPool;
-pub use self::syntax::SyntaxService;
+pub use self::syntax::{SideSpans, SyntaxService};
 pub use self::vcs::VcsService;
 pub use self::watcher::WatcherService;
