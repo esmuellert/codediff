@@ -152,10 +152,11 @@ fn the_previous_file_is_hidden_while_the_next_one_loads() {
     let first = file("first.rs");
     let second = file("second.rs");
     let (release, released) = mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
     let (pool, redraws) = test_pool();
     let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
         if file.path().as_str() == "second.rs" {
-            released.recv().unwrap();
+            released.lock().unwrap().recv().unwrap();
         }
         let text = format!("{} body", file.path().as_str().trim_end_matches(".rs"));
         Ok(make_single_with_text(file.clone(), &text))

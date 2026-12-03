@@ -351,7 +351,8 @@ fn use_range_commits(
         range_revs(revision_range),
         vcs,
         watcher,
-        |vcs, revs| Some(vcs.resolve_commits(revs.clone())),
+        |vcs, revs| vcs.cached_resolved_commits(revs),
+        |vcs, revs, resolver| vcs.resolve_commits(revs.clone(), resolver),
     )
     .0
 }

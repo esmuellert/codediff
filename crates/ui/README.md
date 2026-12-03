@@ -18,17 +18,17 @@ App
                   └─ SingleFile
 ```
 
-`Explorer` owns its loaded file list, selection, folds, and tree/list mode. `DiffViewer` holds the `Resource<Arc<DiffContent>>` that `DiffService::compute` returned for the selected file (or for a selected directory's opened files), requests syntax spans from `SyntaxService::highlight`, chooses the layout, and keeps the active diff's screen state. `Gutter`, `CodeText`, and `Filler` receive the values they paint as props.
+`Explorer` owns its loaded file list, selection, folds, and tree/list mode. `DiffViewer` requests the selected file's diff from `DiffService` (or opens a selected directory's files one card at a time), streams syntax chunks from `SyntaxService::highlight` via `loom::observable`, chooses the layout, and keeps the active diff's screen state. `Gutter`, `CodeText`, and `Filler` receive the values they paint as props.
 
 ## Services and background work
 
-- `WorkPool` runs normal interactive requests ahead of background prefetching across four worker threads.
-- `VcsService` lists changed files, lists commits, searches history, and stages or unstages paths on the shared `WorkPool`.
-- `DiffService` reads file contents and computes aligned diffs on the shared `WorkPool`.
-- `SyntaxService` highlights diffed files in chunks on the shared `WorkPool`.
-- `WatcherService` multicasts `watcher::Refresh` values.
+- `WorkPool` runs normal interactive requests ahead of background prefetching across four worker threads, with zero UI callbacks.
+- `VcsService` lists changed files, lists commits, searches history, and stages or unstages paths on the shared `WorkPool`, preserving synchronous Frame-0 cache reads for prefetched commits and refs.
+- `DiffService` reads file contents and computes aligned diffs on the shared `WorkPool`, delivering into `loom::Resolver`.
+- `SyntaxService` highlights diffed files in chunks on the shared `WorkPool` into `loom::Observer<(DiffVersion, Vec<Vec<Span>>)>`.
+- `WatcherService` multicasts `watcher::Refresh` values directly from the filesystem watcher thread into subscribed `loom::Observer<Refresh>` handles.
 
-The UI thread never runs Git or computes a diff while painting. Selecting another file or directory drops the old resources, and the threads skip work for files nobody holds.
+The UI thread never runs Git or computes a diff while painting. Background threads deliver directly into `loom` promises and observables, waking `loom::run` natively and marking only the target component's scope dirty. Selecting another file or directory invalidates the previous effect's liveness flag so worker threads skip superseded work immediately.
 
 ## Navigation
 

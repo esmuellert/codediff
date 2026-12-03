@@ -65,22 +65,17 @@ impl GalleryController {
         self.selected_story_index = index;
         while services.is_busy() {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            tree.redraw_all();
             settle_story_tree(tree);
         }
-        tree.redraw_all();
         settle_story_tree(tree);
         for &key in definition.initial_keys {
             tree.press(key);
-            tree.redraw_all();
             settle_story_tree(tree);
         }
         while services.is_busy() {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            tree.redraw_all();
             settle_story_tree(tree);
         }
-        tree.redraw_all();
         settle_story_tree(tree);
         self.active_story = Some(ActiveStory {
             _services: services,

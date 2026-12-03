@@ -1,7 +1,7 @@
 //! One full-width column showing original and modified lines in sequence.
 
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use align::{Alignment, DiffVersion};
 use file_types::ViewerMode;
@@ -74,7 +74,7 @@ pub(crate) fn inline_geometry(
 pub(crate) fn Inline(
     scope: &mut Scope,
     content: Arc<diff::DiffContent>,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
     geometry: Rc<InlineGeometry>,
     viewport: DiffVisibleRange,
     auto_focus: bool,
@@ -85,7 +85,6 @@ pub(crate) fn Inline(
     let horizontal_scroll_extent = geometry.horizontal_scroll_extent;
     let viewport = viewport.clone();
     let ctx = use_context::<Ui>(scope);
-    let colours = colours.lock().unwrap();
     let theme = &ctx.theme;
     let diff::DiffContent::Diff(diff) = content.as_ref() else {
         unreachable!("DiffViewer sends diffs to Inline")

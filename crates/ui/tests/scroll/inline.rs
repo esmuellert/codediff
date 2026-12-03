@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx, use_ref};
@@ -17,7 +17,7 @@ use crate::fake_services::highlighted;
 fn TestInline(
     scope: &mut Scope,
     content: Arc<diff::DiffContent>,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
 ) -> Node {
     let scroll_positions = use_ref(scope, HashMap::<String, ScrollPosition>::new);
     let content_id = Arc::as_ptr(content) as usize;
@@ -59,7 +59,7 @@ fn TestInlineUnwrapped(scope: &mut Scope, content: Arc<diff::DiffContent>) -> No
         DiffViewerContainer {
             key: content_id,
             content: Some(Arc::clone(content)),
-            colours: Arc::default(),
+            colours: Rc::default(),
             viewer_mode: file_types::ViewerMode::Inline,
             scroll_position,
             wrap: false,
@@ -84,7 +84,7 @@ fn harness_with_colours(
     modified: &[&str],
     width: u16,
     height: u16,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
 ) -> Harness {
     let content = Arc::new(diff::DiffContent::Diff(make_diff(
         "test.rs", original, modified,
@@ -98,7 +98,7 @@ fn harness_with_colours(
 }
 
 fn harness(original: &[&str], modified: &[&str], width: u16, height: u16) -> Harness {
-    let mut harness = harness_with_colours(original, modified, width, height, Arc::default());
+    let mut harness = harness_with_colours(original, modified, width, height, Rc::default());
     settle(&mut harness);
     harness
 }
@@ -278,7 +278,7 @@ fn each_file_restores_its_vertical_position() {
     )));
     let mut harness = Harness::new::<TestInline>(
         TestInlineProps {
-            colours: Arc::default(),
+            colours: Rc::default(),
             content: Arc::clone(&first_content),
         },
         30,
@@ -296,7 +296,7 @@ fn each_file_restores_its_vertical_position() {
     assert!(harness.screen_line(0).contains("first 05"));
 
     harness.set_props::<TestInline>(TestInlineProps {
-        colours: Arc::default(),
+        colours: Rc::default(),
         content: Arc::clone(&second_content),
     });
     settle(&mut harness);
@@ -305,7 +305,7 @@ fn each_file_restores_its_vertical_position() {
     assert!(harness.screen_line(0).contains("second 02"));
 
     harness.set_props::<TestInline>(TestInlineProps {
-        colours: Arc::default(),
+        colours: Rc::default(),
         content: first_content,
     });
     settle(&mut harness);

@@ -25,7 +25,7 @@ fn InlineHost(scope: &mut Scope, content: Arc<diff::DiffContent>, wrap: bool) ->
         DiffViewerContainer {
             key: content_id,
             content: Some(Arc::clone(content)),
-            colours: Arc::default(),
+            colours: Rc::default(),
             viewer_mode: ViewerMode::Inline,
             scroll_position,
             wrap: *wrap,

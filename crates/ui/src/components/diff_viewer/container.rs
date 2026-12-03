@@ -1,6 +1,6 @@
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use diff::DiffContent;
 use file_types::ViewerMode;
@@ -122,7 +122,7 @@ pub(crate) fn diff_geometry(
 pub fn DiffViewerContainer(
     scope: &mut Scope,
     content: Option<Arc<DiffContent>>,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
     viewer_mode: ViewerMode,
     scroll_position: Ref<ScrollPosition>,
     wrap: bool,
@@ -202,7 +202,7 @@ pub fn DiffViewerContainer(
     let listeners = use_diff_viewer_navigation(scope, scroll_handle);
     let view_node = render_view(
         content,
-        Arc::clone(colours),
+        Rc::clone(colours),
         viewer_mode,
         geometry.as_ref(),
         visible_range,
@@ -238,7 +238,7 @@ pub fn DiffViewerContainer(
 
 fn render_view(
     content: Option<Arc<DiffContent>>,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
     viewer_mode: ViewerMode,
     geometry: &DiffGeometry,
     visible_range: DiffVisibleRange,

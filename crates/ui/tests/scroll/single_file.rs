@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx, use_ref};
@@ -16,7 +16,7 @@ use crate::fake_services::highlighted;
 fn SingleFile(
     scope: &mut Scope,
     content: Arc<diff::DiffContent>,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
     wrap: bool,
     compact: bool,
 ) -> Node {
@@ -71,7 +71,7 @@ fn harness_with_colours(
     deleted: bool,
     width: u16,
     height: u16,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
 ) -> Harness {
     let file = file(deleted);
     let content = Arc::new(diff::DiffContent::SingleFile(diff::SingleFile {
@@ -95,7 +95,7 @@ fn harness_with_colours(
 }
 
 fn harness(lines: Vec<String>, deleted: bool, width: u16, height: u16) -> Harness {
-    harness_with_colours(lines, deleted, width, height, Arc::default())
+    harness_with_colours(lines, deleted, width, height, Rc::default())
 }
 
 fn harness_unwrapped(lines: Vec<String>, deleted: bool, width: u16, height: u16) -> Harness {
@@ -106,7 +106,7 @@ fn harness_unwrapped(lines: Vec<String>, deleted: bool, width: u16, height: u16)
     }));
     let mut harness = Harness::new::<SingleFile>(
         SingleFileProps {
-            colours: Arc::default(),
+            colours: Rc::default(),
             content,
             wrap: false,
             compact: false,
@@ -171,7 +171,7 @@ fn toggling_wrap_preserves_the_current_terminal_line() {
     }));
     let mut harness = Harness::new::<SingleFile>(
         SingleFileProps {
-            colours: Arc::default(),
+            colours: Rc::default(),
             content: Arc::clone(&content),
             wrap: true,
             compact: false,
@@ -190,7 +190,7 @@ fn toggling_wrap_preserves_the_current_terminal_line() {
         .force_draw();
 
     harness.set_props::<SingleFile>(SingleFileProps {
-        colours: Arc::default(),
+        colours: Rc::default(),
         content,
         wrap: false,
         compact: false,
@@ -308,7 +308,7 @@ fn each_file_restores_its_position() {
     }));
     let mut harness = Harness::new::<SingleFile>(
         SingleFileProps {
-            colours: Arc::default(),
+            colours: Rc::default(),
             content: first.clone(),
             wrap: true,
             compact: false,
@@ -327,7 +327,7 @@ fn each_file_restores_its_position() {
     assert!(harness.screen_line(0).contains("first 04"));
 
     harness.set_props::<SingleFile>(SingleFileProps {
-        colours: Arc::default(),
+        colours: Rc::default(),
         content: second.clone(),
         wrap: true,
         compact: false,
@@ -337,7 +337,7 @@ fn each_file_restores_its_position() {
     harness.press(crokey::key!(j)).force_draw();
 
     harness.set_props::<SingleFile>(SingleFileProps {
-        colours: Arc::default(),
+        colours: Rc::default(),
         content: first,
         wrap: true,
         compact: false,

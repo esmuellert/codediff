@@ -3,30 +3,48 @@
 //! Cards are appended in file order as their diffs arrive. The line after
 //! the last card asks for the next file when it comes into view.
 
-use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use diff::DiffContent;
 use file_types::ViewerMode;
 use loom::{
     Basis, Bubble, Column, ColumnProps, Layout, Listeners, Node, Scope, Scroll, ScrollOffset,
-    ScrollProps, Text, TextProps, component, rsx, use_context, use_effect, use_measure, use_ref,
-    use_scroll,
+    ScrollProps, Text, TextProps, component, rsx, use_context, use_effect, use_measure, use_scroll,
 };
-use syntax::Span;
 
 use super::card::{DiffCard, DiffCardProps, card_height};
+use super::use_syntax_colours;
 use crate::components::context::Ui;
 use crate::keybindings::Action;
-use crate::services::Resource;
 
-type CachedSpans = (usize, Arc<Mutex<[Vec<Vec<Span>>; 2]>>);
+#[component]
+fn HighlightedDiffCard(
+    scope: &mut Scope,
+    content: Arc<DiffContent>,
+    viewer_mode: ViewerMode,
+    wrap: bool,
+    height: u16,
+    auto_focus: bool,
+) -> Node {
+    let syntax = use_context::<Ui>(scope).syntax;
+    let colours = use_syntax_colours(scope, syntax.as_ref(), Some(content));
+    rsx! {
+        DiffCard {
+            content: Arc::clone(content),
+            colours,
+            viewer_mode: *viewer_mode,
+            wrap: *wrap,
+            height: Some(*height),
+            auto_focus: *auto_focus,
+        }
+    }
+}
 
 #[component]
 pub fn DiffCards(
     scope: &mut Scope,
-    files: Rc<Vec<Resource<Arc<DiffContent>>>>,
+    files: Rc<Vec<Result<Arc<DiffContent>, String>>>,
     more_files: bool,
     open_next: Rc<dyn Fn()>,
     viewer_mode: ViewerMode,
@@ -34,12 +52,10 @@ pub fn DiffCards(
 ) -> Node {
     let ctx = use_context::<Ui>(scope);
     let theme = *ctx.theme;
-    let syntax = ctx.syntax.clone();
     let viewer_mode = *viewer_mode;
     let wrap = *wrap;
     let (node_ref, size) = use_measure(scope);
     let (view, scroll) = use_scroll(scope, || ScrollOffset::ZERO);
-    let card_colours = use_ref(scope, HashMap::<usize, CachedSpans>::new);
     let card_width = size.width.saturating_sub(2);
     let line = |key: usize, text: String| {
         rsx! {
@@ -56,62 +72,34 @@ pub fn DiffCards(
     let mut cards = Vec::new();
     let mut heights = Vec::new();
     let mut has_focusable_card = false;
-    let mut reading = false;
-    for (index, resource) in files.iter().enumerate() {
-        match resource.get() {
-            Some(Ok(content)) => {
+    for (index, item) in files.iter().enumerate() {
+        match item {
+            Ok(content) => {
                 let first_card = !has_focusable_card;
                 has_focusable_card = true;
-                let content_id = Arc::as_ptr(&content) as usize;
-                let colours = {
-                    let mut cached = card_colours.current();
-                    match cached.get(&index) {
-                        Some((cached_id, colours)) if *cached_id == content_id => {
-                            Arc::clone(colours)
-                        }
-                        _ => {
-                            let next_colours = match &syntax {
-                                Some(syntax) => syntax.highlight(Arc::clone(&content)),
-                                None => Arc::new(Mutex::new([Vec::new(), Vec::new()])),
-                            };
-                            cached.insert(index, (content_id, Arc::clone(&next_colours)));
-                            next_colours
-                        }
-                    }
-                };
-                let height = card_height(&content, card_width, viewer_mode, wrap);
+                let height = card_height(content, card_width, viewer_mode, wrap);
                 heights.push(height);
                 cards.push(rsx! {
-                    DiffCard {
+                    HighlightedDiffCard {
                         key: index,
-                        content,
-                        colours,
+                        content: Arc::clone(content),
                         viewer_mode,
                         wrap,
-                        height: Some(height),
+                        height,
                         auto_focus: first_card,
                     }
                 });
             }
-            Some(Err(error)) => {
-                card_colours.current().remove(&index);
+            Err(error) => {
                 heights.push(1);
-                cards.push(line(index, error));
-            }
-            None => {
-                // A later file waits until this one has been read.
-                reading = true;
-                break;
+                cards.push(line(index, error.clone()));
             }
         }
     }
-    card_colours
-        .current()
-        .retain(|&index, _| index < files.len());
 
     let shown = cards.len();
     let mut content_height: u32 = heights.iter().map(|height| u32::from(*height)).sum();
-    let has_end_line = reading || *more_files;
+    let has_end_line = *more_files;
     let end_line_visible = if has_end_line {
         let end_line = content_height;
         content_height = end_line + 1;

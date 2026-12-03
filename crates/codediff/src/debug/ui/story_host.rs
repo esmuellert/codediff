@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -127,10 +128,11 @@ pub(super) fn story_props(
             true,
         ),
     };
-    let opened: Vec<_> = if open {
+    let files: Vec<Result<Arc<diff::DiffContent>, String>> = if open {
         contents
             .iter()
-            .map(|content| content.file().clone())
+            .cloned()
+            .map(|content| Ok(Arc::new(content)))
             .collect()
     } else {
         Vec::new()
@@ -148,7 +150,6 @@ pub(super) fn story_props(
             .ok_or_else(|| format!("the story has no diff for {}", file.path()))
     }));
     let syntax = Rc::new(SyntaxService::new(pool.clone()));
-    let files = opened.into_iter().map(|file| diff.compute(file)).collect();
     let props = StoryPreviewProps {
         definition,
         base_context: UiContext {
@@ -228,7 +229,6 @@ fn story_harness(definition: &'static StoryDefinition, width: u16, height: u16) 
         if let Some(key) = key {
             harness.press(key);
         }
-        harness.redraw_all();
         settle_harness(&mut harness);
     })?;
     Ok(harness)
@@ -241,10 +241,8 @@ pub fn run(definition: &'static StoryDefinition) -> Result<()> {
         if let Some(key) = key {
             tree.press(key);
         }
-        tree.redraw_all();
         settle_story_tree(&mut tree);
     })?;
-
     loom::run(&mut tree)?;
     Ok(())
 }

@@ -1,7 +1,7 @@
 //! Two columns showing both versions of a file, paired line by line.
 
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use align::{Alignment, DiffVersion};
 use file_types::ViewerMode;
@@ -90,7 +90,7 @@ pub(crate) fn side_by_side_geometry(
 pub(crate) fn SideBySide(
     scope: &mut Scope,
     content: Arc<diff::DiffContent>,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
     geometry: Rc<SideBySideGeometry>,
     viewport: DiffVisibleRange,
     auto_focus: bool,
@@ -103,7 +103,6 @@ pub(crate) fn SideBySide(
     let modified_horizontal_scroll_extent = geometry.modified_horizontal_scroll_extent;
     let viewport = viewport.clone();
     let ctx = use_context::<Ui>(scope);
-    let colours = colours.lock().unwrap();
     let theme = &ctx.theme;
     let diff::DiffContent::Diff(diff) = content.as_ref() else {
         unreachable!("DiffViewer sends diffs to SideBySide")
@@ -150,7 +149,7 @@ pub(crate) fn SideBySide(
                 original_gutter_width,
                 diff,
                 theme,
-                &colours,
+                colours.as_ref(),
             )
         };
         let (modified_gutter, modified_code) = if folded {
@@ -174,7 +173,7 @@ pub(crate) fn SideBySide(
                 modified_gutter_width,
                 diff,
                 theme,
-                &colours,
+                colours.as_ref(),
             )
         };
 
@@ -301,7 +300,7 @@ fn make_side(
     gutter_width: u16,
     diff: &diff::Diff,
     theme: &crate::theme::Theme,
-    colours: &[Vec<Vec<Span>>; 2],
+    colours: &[Rc<Vec<Vec<Span>>>; 2],
 ) -> (Node, Node) {
     let alignment = &diff.alignment;
     match line {

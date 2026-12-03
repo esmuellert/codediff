@@ -15,7 +15,15 @@ pub(super) fn use_refs(
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
 ) -> Rc<Vec<Commit>> {
-    use_vcs_commits(scope, (), vcs, watcher, |vcs, ()| Some(vcs.list_refs())).0
+    use_vcs_commits(
+        scope,
+        (),
+        vcs,
+        watcher,
+        |vcs, ()| vcs.cached_refs(),
+        |vcs, (), resolver| vcs.list_refs(resolver),
+    )
+    .0
 }
 
 pub(super) fn use_search_commits(
@@ -26,15 +34,18 @@ pub(super) fn use_search_commits(
 ) -> (Rc<Vec<Commit>>, bool) {
     let empty = use_memo(scope, (), Vec::<Commit>::new);
     let trimmed = query.trim().to_owned();
-    let (results, matched_query) =
-        use_vcs_commits(scope, trimmed.clone(), vcs, watcher, |vcs, q| {
-            if q.is_empty() {
-                let _ = vcs.search_commits(String::new(), 0);
-                None
-            } else {
-                Some(vcs.search_commits(q.clone(), SEARCH_COMMIT_LIMIT))
+    let (results, matched_query) = use_vcs_commits(
+        scope,
+        trimmed.clone(),
+        vcs,
+        watcher,
+        |_, _| None,
+        |vcs, q, resolver| {
+            if !q.is_empty() {
+                vcs.search_commits(q.clone(), SEARCH_COMMIT_LIMIT, resolver);
             }
-        });
+        },
+    );
     if trimmed.is_empty() {
         (empty, false)
     } else {

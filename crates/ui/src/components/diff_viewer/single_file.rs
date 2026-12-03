@@ -1,7 +1,7 @@
 //! One full-width file with no diff decorations.
 
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use align::{ViewLine, ViewLineContent, ViewLineType};
 use file_types::{DiffVersion, ViewerMode};
@@ -53,7 +53,7 @@ pub(crate) fn single_file_geometry(
 pub(crate) fn SingleFile(
     scope: &mut Scope,
     content: Arc<diff::DiffContent>,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
     geometry: Rc<SingleFileGeometry>,
     viewport: DiffVisibleRange,
     auto_focus: bool,
@@ -63,7 +63,6 @@ pub(crate) fn SingleFile(
     let horizontal_scroll_extent = geometry.horizontal_scroll_extent;
     let viewport = viewport.clone();
     let ctx = use_context::<Ui>(scope);
-    let colours = colours.lock().unwrap();
     let diff::DiffContent::SingleFile(single) = content.as_ref() else {
         unreachable!("SingleFile requires one-sided file content")
     };

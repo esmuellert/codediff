@@ -7,7 +7,7 @@ pub mod vcs;
 pub mod watcher;
 
 pub use self::diff::DiffService;
-pub use self::pool::{Resource, WorkPool};
+pub use self::pool::WorkPool;
 pub use self::syntax::SyntaxService;
 pub use self::vcs::VcsService;
 pub use self::watcher::WatcherService;
