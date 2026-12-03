@@ -1,6 +1,5 @@
 //! Shared state provided at the root by `App`.
 
-use std::path::Path;
 use std::rc::Rc;
 
 use file_types::{File, RepoPath, Revs};
@@ -39,7 +38,7 @@ pub struct Context {
     pub keybindings: Rc<KeyMap>,
     pub theme: Rc<Theme>,
     pub branch_drawing: bool,
-    pub repo: Rc<Path>,
+    pub repo_name: Option<Rc<str>>,
     pub revision_range: RevisionRange,
     pub set_revision_range: Option<SetState<RevisionRange>>,
     pub picking: Option<RevisionSide>,
@@ -61,7 +60,7 @@ impl Default for Context {
             keybindings: Rc::new(KeyMap::default()),
             theme: Rc::new(Theme::DARK),
             branch_drawing: false,
-            repo: Rc::from(Path::new("")),
+            repo_name: None,
             revision_range: RevisionRange::Worktree,
             set_revision_range: None,
             picking: None,
@@ -84,7 +83,7 @@ impl Context {
             && Rc::ptr_eq(&self.keybindings, &other.keybindings)
             && Rc::ptr_eq(&self.theme, &other.theme)
             && self.branch_drawing == other.branch_drawing
-            && Rc::ptr_eq(&self.repo, &other.repo)
+            && same_rc(&self.repo_name, &other.repo_name)
             && self.revision_range == other.revision_range
             && self.set_revision_range == other.set_revision_range
             && self.picking == other.picking

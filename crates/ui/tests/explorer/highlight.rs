@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::rc::Rc;
 
 use loom::testing::Harness;
@@ -40,7 +39,6 @@ fn selection_background_fills_every_cell_inside_the_border() {
     let mut harness = Harness::new::<BorderedExplorer>(BorderedExplorerProps {}, 44, 8)
         .provide::<Ui>(Context {
             theme: Rc::new(Theme::DARK),
-            repo: Rc::from(Path::new("/repo")),
             vcs: Some(Rc::clone(&vcs)),
             ..Context::default()
         });

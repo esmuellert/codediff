@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::path::Path;
 use std::rc::Rc;
 
 use loom::crokey::key;
@@ -374,8 +373,8 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
     let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        |_, _| Ok(Vec::new()),
-        move |_, scope, limit| {
+        |_| Ok(Vec::new()),
+        move |scope, limit| {
             if limit != usize::MAX {
                 calls_for_vcs.lock().unwrap().push(scope);
             }
@@ -505,8 +504,8 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
     let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        |_, _| Ok(fake_worktree_files(2)),
-        move |_, scope, limit| {
+        |_| Ok(fake_worktree_files(2)),
+        move |scope, limit| {
             let source = match scope {
                 ui::CommitScope::Smart => &smart_history,
                 ui::CommitScope::All => &full_repo_history,
@@ -514,8 +513,7 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
             Ok(source.iter().take(limit).cloned().collect())
         },
     ));
-    let repo_path: Rc<Path> = Rc::from(Path::new("/repo"));
-    vcs.warm_commits(&repo_path);
+    vcs.prefetch_commits();
 
     let watcher = Rc::new(ui::services::WatcherService::fake());
     let range_log = Rc::new(RefCell::new(RevisionRange::Worktree));
@@ -642,15 +640,15 @@ fn slash_search_with_real_vcs_preserves_commit_body_and_author_email_hits_withou
     );
 
     let (pool, redraws) = test_pool();
-    let vcs = Rc::new(VcsService::new(pool.clone()));
+    let opened = vcs::Repository::open(repo_dir.path()).unwrap();
+    let vcs = Rc::new(VcsService::new(pool.clone(), opened));
     #[component]
-    fn RealRepoPickerHost(scope: &mut Scope, repo: Rc<Path>, vcs: Rc<VcsService>) -> Node {
+    fn RealRepoPickerHost(scope: &mut Scope, vcs: Rc<VcsService>) -> Node {
         let _ = scope;
         rsx! {
             Ui {
                 value: Context {
                     theme: Rc::new(Theme::DARK),
-                    repo: Rc::clone(repo),
                     picking: Some(RevisionSide::Left),
                     vcs: Some(Rc::clone(vcs)),
                     ..Context::default()
@@ -660,11 +658,8 @@ fn slash_search_with_real_vcs_preserves_commit_body_and_author_email_hits_withou
         }
     }
 
-    let repo_rc: Rc<Path> = Rc::from(repo_dir.path());
-
     let mut h = Harness::new::<RealRepoPickerHost>(
         RealRepoPickerHostProps {
-            repo: repo_rc,
             vcs: Rc::clone(&vcs),
         },
         100,

@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::path::Path;
 use std::rc::Rc;
 
 use file_types::CommitHash;
@@ -136,8 +135,8 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
     let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        |_, _| Ok(Vec::new()),
-        move |_, _, limit| {
+        |_| Ok(Vec::new()),
+        move |_, limit| {
             if limit != usize::MAX
                 && let Some(rx) = release_rx.lock().unwrap().take()
             {
@@ -218,8 +217,8 @@ fn reloading_commits_preserves_selected_commit_by_hash_and_settles() {
     let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        move |_, _| Ok(files.clone()),
-        move |_, _, limit| {
+        move |_| Ok(files.clone()),
+        move |_, limit| {
             Ok(shared_for_vcs
                 .lock()
                 .unwrap()
@@ -387,7 +386,7 @@ fn clicking_an_unselected_row_selects_it_and_clicking_again_opens_it() {
 }
 
 #[test]
-fn warmed_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
+fn prefetched_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
     let commits: Vec<Commit> = (0..40)
         .map(|index| {
             let hash = format!("{index:07x}");
@@ -405,11 +404,10 @@ fn warmed_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
     let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        |_, _| Ok(Vec::new()),
-        move |_, _, limit| Ok(commits.iter().take(limit).cloned().collect()),
+        |_| Ok(Vec::new()),
+        move |_, limit| Ok(commits.iter().take(limit).cloned().collect()),
     ));
-    let repo_path: Rc<Path> = Rc::from(Path::new("/repo"));
-    vcs.warm_commits(&repo_path);
+    vcs.prefetch_commits();
 
     let diff = Rc::new(ui::services::DiffService::fake(pool.clone(), |_| {
         Err("no files".to_owned())
@@ -419,7 +417,7 @@ fn warmed_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
 
     let mut app = Harness::new::<ui::components::App>(
         ui::components::AppProps {
-            cwd: Rc::clone(&repo_path),
+            repo_name: Some(Rc::from("repo")),
             revision_range: RevisionRange::Against(target_hash.as_str().to_owned()),
             config: Rc::new(config::Config::default()),
             keybindings: Rc::new(ui::KeyMap::default()),
@@ -461,8 +459,8 @@ fn right_side_shows_loading_commits_below_working_tree_while_first_batch_is_in_f
     let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        |_, _| Ok(fake_worktree_files(3)),
-        move |_, _, limit| {
+        |_| Ok(fake_worktree_files(3)),
+        move |_, limit| {
             if limit != usize::MAX
                 && let Some(rx) = release_rx.lock().unwrap().take()
             {

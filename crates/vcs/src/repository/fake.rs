@@ -1,6 +1,6 @@
 //! In-memory fake repository operations for tests and stories.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use file_types::File;
@@ -10,14 +10,10 @@ use crate::repo::Repo;
 
 use super::{Commit, CommitScope, Repository, RevisionRange, Source, find_commit};
 
-type FilesCallback = Box<
-    dyn FnMut(&Path, &RevisionRange) -> std::result::Result<Vec<File>, String> + Send + 'static,
->;
-type CommitsCallback = Box<
-    dyn FnMut(&Path, CommitScope, usize) -> std::result::Result<Vec<Commit>, String>
-        + Send
-        + 'static,
->;
+type FilesCallback =
+    Box<dyn FnMut(&RevisionRange) -> std::result::Result<Vec<File>, String> + Send + 'static>;
+type CommitsCallback =
+    Box<dyn FnMut(CommitScope, usize) -> std::result::Result<Vec<Commit>, String> + Send + 'static>;
 
 #[derive(Clone)]
 pub(super) struct Fake {
@@ -31,101 +27,63 @@ impl std::fmt::Debug for Fake {
     }
 }
 
-/// Shared callbacks for opening in-memory [`Repository`] instances at arbitrary paths.
-#[derive(Clone)]
-pub struct FakeOpener(Fake);
-
-impl FakeOpener {
-    /// Wraps `list_files` and `list_commits` callbacks so any requested path opens a fake [`Repository`].
-    pub fn new(
-        list_files: impl FnMut(&Path, &RevisionRange) -> std::result::Result<Vec<File>, String>
+impl Repository {
+    /// Creates an in-memory [`Repository`] backed by `list_files` and `list_commits`.
+    pub fn fake(
+        list_files: impl FnMut(&RevisionRange) -> std::result::Result<Vec<File>, String>
         + Send
         + 'static,
-        list_commits: impl FnMut(&Path, CommitScope, usize) -> std::result::Result<Vec<Commit>, String>
+        list_commits: impl FnMut(CommitScope, usize) -> std::result::Result<Vec<Commit>, String>
         + Send
         + 'static,
     ) -> Self {
-        Self(Fake {
-            files: Arc::new(Mutex::new(Box::new(list_files))),
-            commits: Arc::new(Mutex::new(Box::new(list_commits))),
-        })
-    }
-
-    /// Opens an in-memory [`Repository`] rooted at `path` backed by these callbacks.
-    pub fn open(&self, path: &Path) -> Repository {
-        Repository {
+        Self {
             repo: Repo {
-                root: path.to_path_buf(),
-                control_dir: path.join(".git"),
+                root: PathBuf::new(),
+                control_dir: PathBuf::new(),
             },
-            source: Source::Fake(self.0.clone()),
+            source: Source::Fake(Fake {
+                files: Arc::new(Mutex::new(Box::new(list_files))),
+                commits: Arc::new(Mutex::new(Box::new(list_commits))),
+            }),
         }
     }
 }
 
-impl Repository {
-    /// Creates an in-memory [`Repository`] rooted at `path` backed by `list_files` and `list_commits`.
-    pub fn fake(
-        path: &Path,
-        list_files: impl FnMut(&Path, &RevisionRange) -> std::result::Result<Vec<File>, String>
-        + Send
-        + 'static,
-        list_commits: impl FnMut(&Path, CommitScope, usize) -> std::result::Result<Vec<Commit>, String>
-        + Send
-        + 'static,
-    ) -> Self {
-        FakeOpener::new(list_files, list_commits).open(path)
-    }
-}
-
 impl Fake {
-    pub(super) fn list_files(
-        &self,
-        root: &Path,
-        range: &RevisionRange,
-    ) -> crate::Result<Vec<File>> {
-        (self.files.lock().unwrap())(root, range).map_err(Error::Fake)
+    pub(super) fn list_files(&self, range: &RevisionRange) -> crate::Result<Vec<File>> {
+        (self.files.lock().unwrap())(range).map_err(Error::Fake)
     }
 
     pub(super) fn list_commits(
         &self,
-        root: &Path,
         scope: CommitScope,
         skip: usize,
         limit: usize,
     ) -> crate::Result<Vec<Commit>> {
-        let listed = (self.commits.lock().unwrap())(root, scope, skip.saturating_add(limit))
+        let listed = (self.commits.lock().unwrap())(scope, skip.saturating_add(limit))
             .map_err(Error::Fake)?;
         Ok(listed.into_iter().skip(skip).take(limit).collect())
     }
 
-    pub(super) fn list_refs(&self, root: &Path) -> crate::Result<Vec<Commit>> {
-        let listed = (self.commits.lock().unwrap())(root, CommitScope::All, usize::MAX)
-            .map_err(Error::Fake)?;
+    pub(super) fn list_refs(&self) -> crate::Result<Vec<Commit>> {
+        let listed =
+            (self.commits.lock().unwrap())(CommitScope::All, usize::MAX).map_err(Error::Fake)?;
         Ok(listed
             .into_iter()
             .filter(|c| !c.branches.is_empty() || !c.remotes.is_empty() || !c.tags.is_empty())
             .collect())
     }
 
-    pub(super) fn search_commits(
-        &self,
-        root: &Path,
-        query: &str,
-        limit: usize,
-    ) -> crate::Result<Vec<Commit>> {
-        let all = (self.commits.lock().unwrap())(root, CommitScope::All, usize::MAX)
-            .map_err(Error::Fake)?;
+    pub(super) fn search_commits(&self, query: &str, limit: usize) -> crate::Result<Vec<Commit>> {
+        let all =
+            (self.commits.lock().unwrap())(CommitScope::All, usize::MAX).map_err(Error::Fake)?;
         Ok(search_slice(&all, query, limit))
     }
 
-    pub(super) fn resolve_commits(
-        &self,
-        root: &Path,
-        revs: &[String],
-    ) -> crate::Result<Vec<Commit>> {
-        let all = (self.commits.lock().unwrap())(root, CommitScope::All, usize::MAX)
-            .map_err(Error::Fake)?;
+    pub(super) fn resolve_commits(&self, revs: &[String]) -> crate::Result<Vec<Commit>> {
+        let all =
+            (self.commits.lock().unwrap())(CommitScope::All, usize::MAX).map_err(Error::Fake)?;
         let mut out = Vec::new();
         for rev in revs {
             if let Some(c) = find_commit(rev, &all)
@@ -169,8 +127,6 @@ fn search_slice(commits: &[Commit], query: &str, limit: usize) -> Vec<Commit> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use file_types::CommitHash;
 
     use crate::{Commit, CommitOrder, CommitScope, Repository, RevisionRange};
@@ -197,11 +153,9 @@ mod tests {
             commit("cccc3333", "release v1", &[], &["v1.0.0"]),
         ];
         let repo = Repository::fake(
-            Path::new("/virtual"),
-            |_, _| Err("disk offline".to_owned()),
-            move |_, _, limit| Ok(history.iter().take(limit).cloned().collect()),
+            |_| Err("disk offline".to_owned()),
+            move |_, limit| Ok(history.iter().take(limit).cloned().collect()),
         );
-        assert_eq!(repo.repo_path().root, Path::new("/virtual"));
         assert_eq!(
             repo.get_changed_files(&RevisionRange::Worktree, &[])
                 .unwrap_err()

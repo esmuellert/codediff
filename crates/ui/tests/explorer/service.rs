@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
 
@@ -11,18 +10,12 @@ use ui::services::{VcsService, WatcherService};
 use super::common::{fake_vcs, file, test_pool, wait_pool};
 
 #[component]
-fn Host(
-    scope: &mut Scope,
-    repo: Rc<Path>,
-    vcs: Rc<VcsService>,
-    watcher: Rc<WatcherService>,
-) -> Node {
+fn Host(scope: &mut Scope, vcs: Rc<VcsService>, watcher: Rc<WatcherService>) -> Node {
     let _ = scope;
     rsx! {
         Ui {
             value: Context {
                 theme: Rc::new(Theme::DARK),
-                repo: Rc::clone(repo),
                 vcs: Some(Rc::clone(vcs)),
                 watcher: Some(Rc::clone(watcher)),
                 ..Context::default()
@@ -35,7 +28,6 @@ fn Host(
 #[component]
 fn RevisionRangeHost(
     scope: &mut Scope,
-    repo: Rc<Path>,
     revision_range: vcs::RevisionRange,
     vcs: Rc<VcsService>,
     watcher: Rc<WatcherService>,
@@ -45,7 +37,6 @@ fn RevisionRangeHost(
         Ui {
             value: Context {
                 theme: Rc::new(Theme::DARK),
-                repo: Rc::clone(repo),
                 revision_range: revision_range.clone(),
                 vcs: Some(Rc::clone(vcs)),
                 watcher: Some(Rc::clone(watcher)),
@@ -62,7 +53,6 @@ fn explorer_requests_its_file_list() {
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<Host>(
         HostProps {
-            repo: Rc::from(Path::new("/one")),
             vcs: Rc::clone(&vcs),
             watcher,
         },
@@ -84,92 +74,15 @@ fn explorer_requests_its_file_list() {
 }
 
 #[test]
-fn changing_repository_requests_a_new_file_list() {
-    let (vcs, pool, redraws) = fake_vcs(vec![vec![file("one.rs")], vec![file("two.rs")]]);
-    let watcher = Rc::new(WatcherService::fake());
-    let mut harness = Harness::new::<Host>(
-        HostProps {
-            repo: Rc::from(Path::new("/one")),
-            vcs: Rc::clone(&vcs),
-            watcher: Rc::clone(&watcher),
-        },
-        40,
-        5,
-    );
-    harness.force_draw();
-    wait_pool(&pool, &redraws, &mut harness);
-
-    harness.set_props::<Host>(HostProps {
-        repo: Rc::from(Path::new("/two")),
-        vcs: Rc::clone(&vcs),
-        watcher,
-    });
-    harness.force_draw();
-    wait_pool(&pool, &redraws, &mut harness);
-
-    let screen = harness.screen().join(
-        "
-",
-    );
-    assert!(screen.contains("two.rs"), "got {screen:?}");
-    assert!(!screen.contains("one.rs"), "got {screen:?}");
-}
-
-#[test]
-fn a_list_still_being_read_for_the_previous_repository_never_appears() {
-    let (release, released) = mpsc::channel::<()>();
-    let (pool, redraws) = test_pool();
-    let vcs = Rc::new(VcsService::fake(
-        pool.clone(),
-        move |repo, _| {
-            if repo == Path::new("/one") {
-                released.recv().unwrap();
-                Ok(vec![file("one.rs")])
-            } else {
-                Ok(vec![file("two.rs")])
-            }
-        },
-        |_, _, _| Ok(Vec::new()),
-    ));
-    let watcher = Rc::new(WatcherService::fake());
-    let mut harness = Harness::new::<Host>(
-        HostProps {
-            repo: Rc::from(Path::new("/one")),
-            vcs: Rc::clone(&vcs),
-            watcher: Rc::clone(&watcher),
-        },
-        40,
-        5,
-    );
-    harness.force_draw();
-    harness.set_props::<Host>(HostProps {
-        repo: Rc::from(Path::new("/two")),
-        vcs: Rc::clone(&vcs),
-        watcher,
-    });
-    harness.force_draw();
-    release.send(()).unwrap();
-    wait_pool(&pool, &redraws, &mut harness);
-
-    let screen = harness.screen().join(
-        "
-",
-    );
-    assert!(screen.contains("two.rs"), "got {screen:?}");
-    assert!(!screen.contains("one.rs"), "got {screen:?}");
-}
-
-#[test]
 fn a_list_that_cannot_be_read_says_why() {
     let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        |_, _| Err("not a git repository".to_owned()),
-        |_, _, _| Ok(Vec::new()),
+        |_| Err("not a git repository".to_owned()),
+        |_, _| Ok(Vec::new()),
     ));
     let mut harness = Harness::new::<Host>(
         HostProps {
-            repo: Rc::from(Path::new("/repo")),
             vcs: Rc::clone(&vcs),
             watcher: Rc::new(WatcherService::fake()),
         },
@@ -197,7 +110,6 @@ fn refresh_keeps_the_same_file_selected() {
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<Host>(
         HostProps {
-            repo: Rc::from(Path::new("/repo")),
             vcs: Rc::clone(&vcs),
             watcher: Rc::clone(&watcher),
         },
@@ -230,7 +142,6 @@ fn filesystem_changes_refresh_the_current_repository() {
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<Host>(
         HostProps {
-            repo: Rc::from(Path::new("/repo")),
             vcs: Rc::clone(&vcs),
             watcher: Rc::clone(&watcher),
         },
@@ -262,7 +173,7 @@ fn changing_revision_range_requests_the_new_revision_range_and_drops_stale_in_fl
     let seen_in_worker = std::sync::Arc::clone(&seen);
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        move |_, revision_range| {
+        move |revision_range| {
             seen_in_worker.lock().unwrap().push(revision_range.clone());
             match revision_range {
                 vcs::RevisionRange::Worktree => {
@@ -276,12 +187,11 @@ fn changing_revision_range_requests_the_new_revision_range_and_drops_stale_in_fl
                 other => panic!("unexpected revision_range {other:?}"),
             }
         },
-        |_, _, _| Ok(Vec::new()),
+        |_, _| Ok(Vec::new()),
     ));
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<RevisionRangeHost>(
         RevisionRangeHostProps {
-            repo: Rc::from(Path::new("/repo")),
             revision_range: vcs::RevisionRange::Worktree,
             vcs: Rc::clone(&vcs),
             watcher: Rc::clone(&watcher),
@@ -295,7 +205,6 @@ fn changing_revision_range_requests_the_new_revision_range_and_drops_stale_in_fl
         .expect("the vcs worker started listing Worktree");
 
     harness.set_props::<RevisionRangeHost>(RevisionRangeHostProps {
-        repo: Rc::from(Path::new("/repo")),
         revision_range: vcs::RevisionRange::Between("a".into(), "b".into()),
         vcs: Rc::clone(&vcs),
         watcher: Rc::clone(&watcher),
@@ -326,16 +235,15 @@ fn worktree_only_refresh_does_not_relist_commit_to_commit_range() {
     let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        move |_, _| {
+        move |_| {
             let call = calls_in_worker.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(vec![file(&format!("call-{call}.rs"))])
         },
-        |_, _, _| Ok(Vec::new()),
+        |_, _| Ok(Vec::new()),
     ));
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<RevisionRangeHost>(
         RevisionRangeHostProps {
-            repo: Rc::from(Path::new("/repo")),
             revision_range: vcs::RevisionRange::Between("a".into(), "b".into()),
             vcs: Rc::clone(&vcs),
             watcher: Rc::clone(&watcher),
@@ -428,10 +336,10 @@ fn pressing_space_on_a_commit_to_commit_file_does_not_stage_worktree_changes() {
     .unwrap();
 
     let (pool, redraws) = test_pool();
-    let vcs = Rc::new(VcsService::new(pool.clone()));
+    let repo = vcs::Repository::open(repo_dir.path()).unwrap();
+    let vcs = Rc::new(VcsService::new(pool.clone(), repo));
     let mut harness = Harness::new::<RevisionRangeHost>(
         RevisionRangeHostProps {
-            repo: Rc::from(repo_dir.path()),
             revision_range: vcs::RevisionRange::Between(first, second),
             vcs: Rc::clone(&vcs),
             watcher: Rc::new(WatcherService::fake()),

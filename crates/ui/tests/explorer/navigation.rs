@@ -241,7 +241,6 @@ fn enter_on_a_file_sets_the_focused_file() {
             Ui {
                 value: Context {
                     theme: Rc::new(Theme::DARK),
-                    repo: Rc::from(std::path::Path::new("/repo")),
                     vcs: Some(Rc::clone(vcs)),
                     set_file: Some(set_file),
                     file: file.as_ref().map(Rc::clone),
@@ -432,7 +431,6 @@ fn moving_to_a_file_opens_it() {
             Ui {
                 value: Context {
                     theme: Rc::new(Theme::DARK),
-                    repo: Rc::from(std::path::Path::new("/repo")),
                     vcs: Some(Rc::clone(vcs)),
                     set_file: Some(set_file),
                     file: file.as_ref().map(Rc::clone),

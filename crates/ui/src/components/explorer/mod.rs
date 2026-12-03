@@ -30,42 +30,34 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
     let set_directory = ctx.set_directory;
     let (files, set_files) = use_state(scope, || Rc::new(Vec::<File>::new()));
     let (list_error, set_list_error) = use_state(scope, || None::<String>);
-    let repo = Rc::clone(&ctx.repo);
     let revision_range = ctx.revision_range.clone();
     let vcs = ctx.vcs.as_ref().map(Rc::clone);
     let watcher = ctx.watcher.as_ref().map(Rc::clone);
     // A change on disk lists the files again; the previous list is dropped.
     let (refreshes, set_refreshes) = use_state(scope, || 0u32);
     let revision_range_for_watcher = revision_range.clone();
-    use_effect(
-        scope,
-        (Rc::clone(&repo), revision_range_for_watcher.clone()),
-        move || {
-            let Some(watcher) = watcher else {
-                return;
-            };
-            watcher.subscribe(move |refresh: watcher::Refresh| {
-                if refresh_affects_listing(refresh, &revision_range_for_watcher) {
-                    set_refreshes.update(|refreshes| *refreshes += 1);
-                }
-            });
-        },
-    );
-    let repo_to_list = Rc::clone(&repo);
+    use_effect(scope, revision_range_for_watcher.clone(), move || {
+        let Some(watcher) = watcher else {
+            return;
+        };
+        watcher.subscribe(move |refresh: watcher::Refresh| {
+            if refresh_affects_listing(refresh, &revision_range_for_watcher) {
+                set_refreshes.update(|refreshes| *refreshes += 1);
+            }
+        });
+    });
     let revision_range_to_list = revision_range.clone();
     let vcs_for_list = vcs.clone();
-    let listing = use_memo(
-        scope,
-        (Rc::clone(&repo), revision_range.clone(), refreshes),
-        move || vcs_for_list.map(|vcs| vcs.list_files(&repo_to_list, revision_range_to_list)),
-    );
+    let listing = use_memo(scope, (revision_range.clone(), refreshes), move || {
+        vcs_for_list.map(|vcs| vcs.list_files(revision_range_to_list))
+    });
     let listing_ready = listing
         .as_ref()
         .as_ref()
         .is_some_and(crate::services::Resource::is_ready);
     use_effect(
         scope,
-        (repo, revision_range, refreshes, listing_ready),
+        (revision_range, refreshes, listing_ready),
         move || {
             let Some(result) = listing
                 .as_ref()

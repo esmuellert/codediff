@@ -5,7 +5,6 @@
 //! reader is marked dirty, and `needs_draw()` is true after every draw.
 //! The loop then hits its 4-extra-draw cap every single frame.
 
-use std::path::Path;
 use std::rc::Rc;
 
 use loom::testing::Harness;
@@ -15,16 +14,12 @@ use ui::services::{DiffService, SyntaxService, VcsService, WatcherService, WorkP
 
 fn idle_app() -> Harness {
     let pool = WorkPool::new(|| {});
-    let vcs = VcsService::fake(
-        pool.clone(),
-        |_, _| Ok(Vec::new()),
-        |_, _, _| Ok(Vec::new()),
-    );
+    let vcs = VcsService::fake(pool.clone(), |_| Ok(Vec::new()), |_, _| Ok(Vec::new()));
     let diff = DiffService::fake(pool.clone(), |_| Err("no files".to_owned()));
     let syntax = SyntaxService::new(pool);
     Harness::new::<App>(
         AppProps {
-            cwd: Rc::from(Path::new("/tmp")),
+            repo_name: Some(Rc::from("tmp")),
             revision_range: RevisionRange::Worktree,
             config: Rc::new(config::Config::default()),
             keybindings: Rc::new(ui::KeyMap::default()),

@@ -22,7 +22,7 @@ App
 
 ## Services and background work
 
-- `WorkPool` runs normal interactive requests ahead of background warming across four worker threads.
+- `WorkPool` runs normal interactive requests ahead of background prefetching across four worker threads.
 - `VcsService` lists changed files, lists commits, searches history, and stages or unstages paths on the shared `WorkPool`.
 - `DiffService` reads file contents and computes aligned diffs on the shared `WorkPool`.
 - `SyntaxService` highlights diffed files in chunks on the shared `WorkPool`.

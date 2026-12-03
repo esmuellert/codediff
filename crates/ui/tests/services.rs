@@ -118,22 +118,19 @@ fn a_file_nobody_holds_any_more_is_not_read() {
     let (pool, redraws) = test_pool();
 
     let mut blockers = Vec::new();
-    for index in 0..4 {
+    for _ in 0..4 {
         let e = Arc::clone(&entered);
         let r = Arc::clone(&released);
         let vcs = VcsService::fake(
             pool.clone(),
-            move |_, _| {
+            move |_| {
                 e.wait();
                 r.wait();
                 Ok(Vec::new())
             },
-            |_, _, _| Ok(Vec::new()),
+            |_, _| Ok(Vec::new()),
         );
-        blockers.push(vcs.list_files(
-            Path::new(&format!("/hold-{index}")),
-            RevisionRange::Worktree,
-        ));
+        blockers.push(vcs.list_files(RevisionRange::Worktree));
     }
     entered.wait();
 
@@ -166,15 +163,15 @@ fn a_listed_repository_reports_its_files_or_why_it_could_not() {
     let mut responses = vec![Err("not a repository".to_owned()), Ok(vec![file("a.rs")])];
     let vcs = VcsService::fake(
         pool.clone(),
-        move |_, _| responses.pop().unwrap(),
-        |_, _, _| Ok(Vec::new()),
+        move |_| responses.pop().unwrap(),
+        |_, _| Ok(Vec::new()),
     );
 
-    let listed = vcs.list_files(Path::new("/repo"), RevisionRange::Worktree);
+    let listed = vcs.list_files(RevisionRange::Worktree);
     wait_until_idle(&pool, &redraws);
     assert_eq!(listed.get(), Some(Ok(vec![file("a.rs")])));
 
-    let failed = vcs.list_files(Path::new("/elsewhere"), RevisionRange::Worktree);
+    let failed = vcs.list_files(RevisionRange::Worktree);
     wait_until_idle(&pool, &redraws);
     assert_eq!(failed.get(), Some(Err("not a repository".to_owned())));
 }
@@ -263,8 +260,8 @@ impl Drop for FixtureRepo {
 fn untracked_and_deleted_files_carry_one_sided_counts() {
     let fixture = FixtureRepo::new("one-sided-counts");
     let (pool, redraws) = test_pool();
-    let vcs = VcsService::new(pool.clone());
-    let files_task = vcs.list_files(&fixture.dir, RevisionRange::Worktree);
+    let vcs = VcsService::new(pool.clone(), vcs::Repository::open(&fixture.dir).unwrap());
+    let files_task = vcs.list_files(RevisionRange::Worktree);
     wait_until_idle(&pool, &redraws);
     let files = files_task.get().unwrap().unwrap();
 
@@ -284,7 +281,7 @@ fn untracked_and_deleted_files_carry_one_sided_counts() {
         .into_iter()
         .find(|file| file.path().as_str() == "picture.png")
         .expect("binary file is listed");
-    let diff = DiffService::new(pool.clone(), Settings::default());
+    let diff = DiffService::new(pool.clone(), fixture.dir.clone(), Settings::default());
     let binary_task = diff.compute(binary);
     wait_until_idle(&pool, &redraws);
     assert_eq!(
@@ -297,8 +294,8 @@ fn untracked_and_deleted_files_carry_one_sided_counts() {
 fn a_file_staged_and_edited_again_carries_a_count_per_revision_pair() {
     let fixture = FixtureRepo::new("counts");
     let (pool, redraws) = test_pool();
-    let vcs = VcsService::new(pool.clone());
-    let files_task = vcs.list_files(&fixture.dir, RevisionRange::Worktree);
+    let vcs = VcsService::new(pool.clone(), vcs::Repository::open(&fixture.dir).unwrap());
+    let files_task = vcs.list_files(RevisionRange::Worktree);
     wait_until_idle(&pool, &redraws);
     let files = files_task.get().unwrap().unwrap();
 
@@ -391,11 +388,11 @@ fn commit_to_commit_listing_open_and_colour_produce_aligned_diffs_and_spans() {
     fs::write(dir.join("dirty.rs"), "pub fn dirty() {}\n").unwrap();
 
     let (pool, redraw_rx) = test_pool();
-    let vcs = VcsService::new(pool.clone());
-    let diff = DiffService::new(pool.clone(), Settings::default());
+    let vcs = VcsService::new(pool.clone(), vcs::Repository::open(&dir).unwrap());
+    let diff = DiffService::new(pool.clone(), dir.clone(), Settings::default());
     let syntax = SyntaxService::new(pool.clone());
 
-    let files_task = vcs.list_files(&dir, RevisionRange::Between(first, second));
+    let files_task = vcs.list_files(RevisionRange::Between(first, second));
     wait_until_idle(&pool, &redraw_rx);
     let files = files_task
         .get()
@@ -512,8 +509,8 @@ fn list_commits_and_toggle_stage_serialize_cleanly_on_vcs_service() {
     fs::write(root.join("a.txt"), "three\n").unwrap();
 
     let (pool, rx) = test_pool();
-    let vcs = VcsService::new(pool.clone());
-    let commits_task = vcs.list_commits(root, vcs::CommitScope::Smart, 0, 10);
+    let vcs = VcsService::new(pool.clone(), vcs::Repository::open(root).unwrap());
+    let commits_task = vcs.list_commits(vcs::CommitScope::Smart, 0, 10);
     rx.recv_timeout(Duration::from_secs(5))
         .expect("redraw notification after list_commits");
     wait_until_idle(&pool, &rx);
@@ -530,7 +527,7 @@ fn list_commits_and_toggle_stage_serialize_cleanly_on_vcs_service() {
     let worktree_revs = Revs::worktree_against(commits[0].hash.clone());
     vcs.toggle_stage(&repo_path, &worktree_revs);
     wait_until_idle(&pool, &rx);
-    let staged_task = vcs.list_files(root, RevisionRange::Worktree);
+    let staged_task = vcs.list_files(RevisionRange::Worktree);
     wait_until_idle(&pool, &rx);
 
     let staged_files = staged_task.get().unwrap().unwrap();
@@ -540,7 +537,7 @@ fn list_commits_and_toggle_stage_serialize_cleanly_on_vcs_service() {
     let index_revs = Revs::new(Rev::Commit(commits[0].hash.clone()), Rev::Index);
     vcs.toggle_stage(&repo_path, &index_revs);
     wait_until_idle(&pool, &rx);
-    let unstaged_task = vcs.list_files(root, RevisionRange::Worktree);
+    let unstaged_task = vcs.list_files(RevisionRange::Worktree);
     wait_until_idle(&pool, &rx);
 
     let unstaged_files = unstaged_task.get().unwrap().unwrap();
@@ -598,22 +595,22 @@ fn real_vcs_service_preloads_refs_and_coalesces_debounced_search_queries() {
     git(&["commit", "-m", "main head commit", "--quiet"]);
 
     let (pool, rx) = test_pool();
-    let vcs = VcsService::new(pool.clone());
-    vcs.warm_commits(root);
+    let vcs = VcsService::new(pool.clone(), vcs::Repository::open(root).unwrap());
+    vcs.prefetch_commits();
     wait_until_idle(&pool, &rx);
 
-    let refs_task = vcs.list_refs(root);
-    assert!(refs_task.is_ready(), "expected warm refs cache hit");
+    let refs_task = vcs.list_refs();
+    assert!(refs_task.is_ready(), "expected prefetched refs cache hit");
     let refs = refs_task.get().unwrap().unwrap();
     assert_eq!(refs.len(), 3);
 
     // Dropping superseded search `Resource` handles skips their `git log` work once the 80ms debounce elapses.
     let t0 = Instant::now();
-    let q1 = vcs.search_commits(root, "u".to_owned(), 200);
+    let q1 = vcs.search_commits("u".to_owned(), 200);
     drop(q1);
-    let q2 = vcs.search_commits(root, "un".to_owned(), 200);
+    let q2 = vcs.search_commits("un".to_owned(), 200);
     drop(q2);
-    let q3 = vcs.search_commits(root, "unique-side".to_owned(), 200);
+    let q3 = vcs.search_commits("unique-side".to_owned(), 200);
     wait_until_idle(&pool, &rx);
     assert!(
         t0.elapsed() < Duration::from_secs(2),
@@ -636,13 +633,13 @@ fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before
     let release_rest_rx = Arc::new(Mutex::new(release_rest_rx));
 
     let mut held = Vec::new();
-    for i in 0..4 {
+    for _ in 0..4 {
         let e = Arc::clone(&entered);
         let one = release_one_rx.take();
         let rest = Arc::clone(&release_rest_rx);
         let blocker = VcsService::fake(
             pool.clone(),
-            move |_, _| {
+            move |_| {
                 e.wait();
                 if let Some(rx) = &one {
                     rx.recv().unwrap();
@@ -651,9 +648,9 @@ fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before
                 }
                 Ok(Vec::new())
             },
-            |_, _, _| Ok(Vec::new()),
+            |_, _| Ok(Vec::new()),
         );
-        held.push(blocker.list_files(Path::new(&format!("/occupy-{i}")), RevisionRange::Worktree));
+        held.push(blocker.list_files(RevisionRange::Worktree));
     }
     entered.wait();
 
@@ -662,28 +659,29 @@ fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before
     let order_for_commits = Arc::clone(&order);
     let vcs = VcsService::fake(
         pool.clone(),
-        move |repo, _| {
-            order_for_files
-                .lock()
-                .unwrap()
-                .push(repo.to_string_lossy().into_owned());
+        move |range| {
+            let label = match range {
+                RevisionRange::Against(rev) => rev.clone(),
+                _ => "worktree".to_owned(),
+            };
+            order_for_files.lock().unwrap().push(label);
             Ok(Vec::new())
         },
-        move |repo, _, _| {
+        move |_, _| {
             order_for_commits
                 .lock()
                 .unwrap()
-                .push(format!("bg:{}", repo.display()));
+                .push("bg:prefetch".to_owned());
             Ok(Vec::new())
         },
     );
 
-    // Queue background warm_commits first and normal list_files after while all 4 workers are occupied.
-    vcs.warm_commits(Path::new("warm"));
-    let n1 = vcs.list_files(Path::new("normal-1"), RevisionRange::Worktree);
-    let n2 = vcs.list_files(Path::new("normal-2"), RevisionRange::Worktree);
+    // Queue background prefetch_commits first and normal list_files after while all 4 workers are occupied.
+    vcs.prefetch_commits();
+    let n1 = vcs.list_files(RevisionRange::Against("normal-1".to_owned()));
+    let n2 = vcs.list_files(RevisionRange::Against("normal-2".to_owned()));
 
-    // Free exactly 1 worker so it drains normal tasks strictly ahead of background warm tasks.
+    // Free exactly 1 worker so it drains normal tasks strictly ahead of background prefetch tasks.
     release_one_tx.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while order.lock().unwrap().len() < 4 {
@@ -695,11 +693,14 @@ fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before
     drop((n1, n2, held));
 
     let recorded = order.lock().unwrap().clone();
-    assert_eq!(recorded, vec!["normal-1", "normal-2", "bg:warm", "bg:warm"]);
+    assert_eq!(
+        recorded,
+        vec!["normal-1", "normal-2", "bg:prefetch", "bg:prefetch"]
+    );
 }
 
 #[test]
-fn invalidate_commits_discards_stale_in_flight_warm_commits() {
+fn invalidate_commits_discards_stale_in_flight_prefetch_commits() {
     let (started_tx, started_rx) = mpsc::channel::<()>();
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let release_rx = Mutex::new(Some(release_rx));
@@ -708,8 +709,8 @@ fn invalidate_commits_discards_stale_in_flight_warm_commits() {
     let (pool, redraws) = test_pool();
     let vcs = VcsService::fake(
         pool.clone(),
-        |_, _| Ok(Vec::new()),
-        move |_, _, _| {
+        |_| Ok(Vec::new()),
+        move |_, _| {
             let v = version_for_vcs.load(Ordering::SeqCst);
             if let Some(rx) = release_rx.lock().unwrap().take() {
                 let _ = started_tx.send(());
@@ -729,8 +730,7 @@ fn invalidate_commits_discards_stale_in_flight_warm_commits() {
         },
     );
 
-    let repo = Path::new("/repo");
-    vcs.warm_commits(repo);
+    vcs.prefetch_commits();
     started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
 
     version.store(2, Ordering::SeqCst);
@@ -738,10 +738,10 @@ fn invalidate_commits_discards_stale_in_flight_warm_commits() {
     let _ = release_tx.send(());
     wait_until_idle(&pool, &redraws);
 
-    let fresh = vcs.list_commits(repo, vcs::CommitScope::Smart, 0, 10);
+    let fresh = vcs.list_commits(vcs::CommitScope::Smart, 0, 10);
     assert!(
         !fresh.is_ready(),
-        "stale warm_commits from an older epoch must not populate cache"
+        "stale prefetch_commits from an older epoch must not populate cache"
     );
     wait_until_idle(&pool, &redraws);
     let listed = fresh.get().unwrap().unwrap();
@@ -791,7 +791,7 @@ fn rapid_consecutive_toggle_stage_calls_execute_in_strict_submission_order() {
     fs::write(root.join("src/b.txt"), "dirty-b\n").unwrap();
 
     let (pool, rx) = test_pool();
-    let vcs = VcsService::new(pool.clone());
+    let vcs = VcsService::new(pool.clone(), vcs::Repository::open(root).unwrap());
     let base = CommitHash::new("HEAD");
     let worktree_revs = Revs::worktree_against(base.clone());
     let index_revs = Revs::new(Rev::Commit(base), Rev::Index);
@@ -808,7 +808,7 @@ fn rapid_consecutive_toggle_stage_calls_execute_in_strict_submission_order() {
     vcs.toggle_stage(&RepoPath::new("src/b.txt", root), &index_revs);
     wait_until_idle(&pool, &rx);
 
-    let listed = vcs.list_files(root, RevisionRange::Worktree);
+    let listed = vcs.list_files(RevisionRange::Worktree);
     wait_until_idle(&pool, &rx);
     let files = listed.get().unwrap().unwrap();
     let mut pairs: Vec<(&str, Rev)> = files

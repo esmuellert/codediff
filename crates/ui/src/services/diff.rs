@@ -1,6 +1,6 @@
 //! Computes file diffs on the shared [`WorkPool`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
@@ -9,8 +9,6 @@ use file_types::{DiffVersion, File};
 use vcs::Repository;
 
 use super::{Resource, WorkPool};
-
-const MAX_IDLE_REPOS: usize = 4;
 
 type ComputeFn = Arc<dyn Fn(&File) -> Result<DiffContent, String> + Send + Sync>;
 
@@ -21,12 +19,12 @@ pub struct DiffService {
 }
 
 impl DiffService {
-    /// Creates a [`DiffService`] sharing `pool` backed by Git repositories.
-    pub fn new(pool: WorkPool, settings: Settings) -> Self {
-        let repos: Mutex<Vec<(PathBuf, Repository)>> = Mutex::new(Vec::new());
+    /// Creates a [`DiffService`] sharing `pool` for the repository at `repo_root`.
+    pub fn new(pool: WorkPool, repo_root: PathBuf, settings: Settings) -> Self {
+        let repos: Mutex<Vec<Repository>> = Mutex::new(Vec::new());
         Self {
             pool,
-            compute: Arc::new(move |file| compute_file_diff(&repos, file, settings)),
+            compute: Arc::new(move |file| compute_file_diff(&repos, &repo_root, file, settings)),
         }
     }
 
@@ -99,27 +97,17 @@ fn same_text(old: &DiffContent, new: &DiffContent) -> bool {
 }
 
 fn compute_file_diff(
-    repos: &Mutex<Vec<(PathBuf, Repository)>>,
+    repos: &Mutex<Vec<Repository>>,
+    repo_root: &Path,
     file: &File,
     settings: Settings,
 ) -> Result<DiffContent, String> {
     let path = file.path().as_str().to_owned();
-    let root = file.path().root();
-    let cached = {
-        let mut guard = repos.lock().unwrap();
-        guard
-            .iter()
-            .position(|(k, r)| k == root || r.repo_path().root == root || root.starts_with(k))
-            .map(|i| guard.swap_remove(i))
-    };
-    let (repo_root, mut repo) = match cached {
-        Some(entry) => entry,
-        None => {
-            let opened = Repository::open(root)
-                .context("opening a repository")
-                .map_err(|why| format!("{path}: {why:#}"))?;
-            (opened.repo_path().root.clone(), opened)
-        }
+    let mut repo = match repos.lock().unwrap().pop() {
+        Some(cached) => cached,
+        None => Repository::open(repo_root)
+            .context("opening a repository")
+            .map_err(|why| format!("{path}: {why:#}"))?,
     };
     let read_pair = (|| {
         let original = repo
@@ -131,13 +119,7 @@ fn compute_file_diff(
         Ok((original, modified))
     })()
     .map_err(|why: anyhow::Error| format!("{path}: {why:#}"));
-    let evicted = {
-        let mut guard = repos.lock().unwrap();
-        let evicted = (guard.len() >= MAX_IDLE_REPOS).then(|| guard.remove(0));
-        guard.push((repo_root, repo));
-        evicted
-    };
-    drop(evicted);
+    repos.lock().unwrap().push(repo);
     let (original, modified) = read_pair?;
     DiffContent::new(file.clone(), &original, &modified, settings).map_err(|why| format!("{why:#}"))
 }

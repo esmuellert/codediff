@@ -52,14 +52,26 @@ pub(super) fn story_props(
         revision_range,
     } = fixture
     {
-        let vcs = Rc::new(VcsService::new(pool.clone()));
-        let diff = Rc::new(DiffService::new(pool.clone(), diff::Settings::default()));
+        let opened = vcs::Repository::open(repo.path()).expect("live story repository opens");
+        let repo_root = opened.repo_path().root.clone();
+        let repo_name = repo
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .map(Rc::from);
+        let vcs = Rc::new(VcsService::new(pool.clone(), opened));
+        let diff = Rc::new(DiffService::new(
+            pool.clone(),
+            repo_root,
+            diff::Settings::default(),
+        ));
         let syntax = Rc::new(SyntaxService::new(pool.clone()));
         let props = StoryPreviewProps {
             definition,
             base_context: UiContext {
                 theme: Rc::new(Theme::DARK),
-                repo: Rc::from(repo.path()),
+                repo_name,
                 revision_range,
                 vcs: Some(vcs),
                 diff: Some(diff),
@@ -134,8 +146,8 @@ pub(super) fn story_props(
     };
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
-        move |_, _| Ok(listed.clone().unwrap_or_default()),
-        move |_, _, limit| Ok(commits.iter().take(limit).cloned().collect()),
+        move |_| Ok(listed.clone().unwrap_or_default()),
+        move |_, limit| Ok(commits.iter().take(limit).cloned().collect()),
     ));
     let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
         contents
@@ -151,7 +163,7 @@ pub(super) fn story_props(
         base_context: UiContext {
             theme: Rc::new(Theme::DARK),
             branch_drawing,
-            repo: Rc::from(Path::new("/codediff")),
+            repo_name: Some(Rc::from("codediff")),
             picking,
             vcs: Some(vcs),
             diff: Some(diff),
