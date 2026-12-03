@@ -40,6 +40,7 @@ pub fn fake_services(lists: Vec<Vec<File>>, diffs: Vec<DiffContent>) -> FakeServ
         |_, _| Ok(Vec::new()),
     ));
 
+    let syntax = Rc::new(SyntaxService::new(pool.clone()));
     let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
         let mut diffs = diffs.lock().unwrap();
         let matching: Vec<usize> = (0..diffs.len())
@@ -51,8 +52,6 @@ pub fn fake_services(lists: Vec<Vec<File>>, diffs: Vec<DiffContent>) -> FakeServ
             [first, ..] => Ok(diffs.remove(*first)),
         }
     }));
-
-    let syntax = Rc::new(SyntaxService::new(pool.clone()));
 
     FakeServices {
         pool,

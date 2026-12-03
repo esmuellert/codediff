@@ -16,8 +16,13 @@ fn empty_spans() -> SideSpans {
     Rc::new([Rc::new(Vec::new()), Rc::new(Vec::new())])
 }
 
+fn to_side_spans(raw: &[Vec<Vec<Span>>; 2]) -> SideSpans {
+    Rc::new([Rc::new(raw[0].clone()), Rc::new(raw[1].clone())])
+}
+
 impl SyntaxService {
-    /// Streams syntax highlight chunks for `content` on the shared [`WorkPool`].
+    /// Streams syntax highlight chunks for `content` on the shared [`WorkPool`],
+    /// seeding Frame 0 synchronously from the span cache or 250-line prefix.
     pub fn use_spans(
         scope: &mut Scope,
         syntax: Option<&Rc<Self>>,
@@ -25,6 +30,31 @@ impl SyntaxService {
     ) -> SideSpans {
         let content_key = content.map(|c| Arc::as_ptr(c) as usize);
         let (state, set_state) = use_state(scope, || (None::<usize>, empty_spans()));
+
+        let seeded = if state.0 != content_key {
+            syntax.zip(content).map(|(s, c)| s.cached_or_prefix(c))
+        } else {
+            None
+        };
+        let already_complete = seeded.as_ref().is_some_and(|(_, complete)| *complete);
+        let skip_lines = seeded
+            .as_ref()
+            .map(|(spans, _)| [spans[0].len(), spans[1].len()])
+            .unwrap_or([0, 0]);
+
+        let mut effective_spans = if state.0 == content_key && content_key.is_some() {
+            Rc::clone(&state.1)
+        } else {
+            empty_spans()
+        };
+        if state.0 != content_key
+            && let Some(key) = content_key
+            && let Some((initial, _)) = &seeded
+        {
+            let initial_spans = to_side_spans(initial);
+            effective_spans = Rc::clone(&initial_spans);
+            set_state.set((Some(key), initial_spans));
+        }
 
         let syntax_for_effect = syntax.map(Rc::clone);
         let content_for_effect = content.map(Arc::clone);
@@ -35,11 +65,9 @@ impl SyntaxService {
                 set_state.set((None, empty_spans()));
                 return;
             };
-            set_state.update(|current| {
-                if current.0 != Some(key) {
-                    *current = (Some(key), empty_spans());
-                }
-            });
+            if already_complete {
+                return;
+            }
             let (observer, chunks) = observable();
             chunks.subscribe(move |(side, lines)| {
                 set_state.update(|(active_key, spans)| {
@@ -53,13 +81,9 @@ impl SyntaxService {
                     *spans = Rc::new(sides);
                 });
             });
-            syntax.highlight(content, observer);
+            syntax.highlight(content, skip_lines, observer);
         });
 
-        if state.0 == content_key && content_key.is_some() {
-            Rc::clone(&state.1)
-        } else {
-            empty_spans()
-        }
+        effective_spans
     }
 }

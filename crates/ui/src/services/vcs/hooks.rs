@@ -6,7 +6,7 @@ use file_types::File;
 use loom::{Resolver, Scope, promise, use_effect, use_memo, use_state};
 use vcs::{Commit, CommitScope, RevisionRange};
 
-use super::VcsService;
+use super::{VcsService, range_matches_refresh};
 use crate::services::WatcherService;
 
 const COMMIT_BATCH_SIZE: usize = 500;
@@ -229,6 +229,27 @@ impl VcsService {
         .0
     }
 
+    /// Lists changed files for `range`, reading synchronously from cache on
+    /// Frame 0 when available and refreshing in place on disk changes.
+    pub fn use_files(
+        scope: &mut Scope,
+        vcs: Option<&Rc<Self>>,
+        watcher: Option<&Rc<WatcherService>>,
+        range: RevisionRange,
+    ) -> (Rc<Vec<File>>, Option<String>) {
+        let empty = use_memo(scope, (), Vec::<File>::new);
+        let (files, _, error) = use_vcs_query(
+            scope,
+            range,
+            vcs,
+            watcher,
+            |refresh, range| range_matches_refresh(range, refresh),
+            |vcs, range| vcs.cached_files(range),
+            |vcs, range, resolver| vcs.list_files(range.clone(), resolver),
+        );
+        (files.unwrap_or(empty), error)
+    }
+
     pub fn use_worktree_files(
         scope: &mut Scope,
         vcs: Option<&Rc<Self>>,
@@ -240,8 +261,11 @@ impl VcsService {
             enabled,
             vcs,
             watcher,
-            true,
-            |_, _| None,
+            |refresh, _| !refresh.is_empty() || refresh.head || refresh.refs,
+            |vcs, &on| {
+                on.then(|| vcs.cached_files(&RevisionRange::Worktree))
+                    .flatten()
+            },
             |vcs, &on, resolver| {
                 if on {
                     vcs.list_files(RevisionRange::Worktree, resolver);
@@ -257,26 +281,34 @@ fn use_vcs_query<T: Clone + PartialEq + Send + 'static, K: Clone + PartialEq + '
     key: K,
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
-    watch_worktree: bool,
+    matches_refresh: impl Fn(watcher::Refresh, &K) -> bool + 'static,
     read_cached: impl FnOnce(&VcsService, &K) -> Option<T>,
     fetch: impl FnOnce(&VcsService, &K, Resolver<Result<T, String>>) + 'static,
-) -> (Option<Rc<T>>, Option<K>) {
-    let (loaded, set_loaded) = use_state(scope, || (None::<K>, None::<Rc<T>>));
-    let refreshes = WatcherService::use_refresh(scope, watcher, (), move |refresh| {
-        (watch_worktree && !refresh.is_empty()) || refresh.head || refresh.refs
+) -> (Option<Rc<T>>, Option<K>, Option<String>) {
+    let (loaded, set_loaded) = use_state(scope, || (None::<K>, None::<Rc<T>>, None::<u32>));
+    let (error, set_error) = use_state(scope, || None::<String>);
+
+    let vcs_for_watcher = vcs.map(Rc::clone);
+    let key_for_watcher = key.clone();
+    let refreshes = WatcherService::use_refresh(scope, watcher, key.clone(), move |refresh| {
+        if let Some(vcs) = vcs_for_watcher.as_ref() {
+            vcs.invalidate(refresh);
+        }
+        matches_refresh(refresh, &key_for_watcher)
     });
 
     let mut matched_key = loaded.0.clone();
     let mut effective = loaded.1.clone();
     let mut cache_hit = false;
-    if let Some(vcs) = vcs
+    let settled_this_gen = loaded.2 == Some(refreshes) && matched_key.as_ref() == Some(&key);
+    if !settled_this_gen
+        && let Some(vcs) = vcs
         && let Some(cached) = read_cached(vcs, &key)
     {
         cache_hit = true;
+        set_error.set(None);
         let next = Rc::new(cached);
-        if matched_key.as_ref() != Some(&key) || effective.as_deref() != Some(next.as_ref()) {
-            set_loaded.set((Some(key.clone()), Some(Rc::clone(&next))));
-        }
+        set_loaded.set((Some(key.clone()), Some(Rc::clone(&next)), Some(refreshes)));
         matched_key = Some(key.clone());
         effective = Some(next);
     }
@@ -295,23 +327,28 @@ fn use_vcs_query<T: Clone + PartialEq + Send + 'static, K: Clone + PartialEq + '
             };
             let settled_key = key_for_effect.clone();
             let (resolver, reply) = promise();
-            reply.then(move |result: Result<T, String>| {
-                let Ok(listed) = result else {
-                    return;
-                };
-                set_loaded.update(|current| {
-                    if current.0.as_ref() != Some(&settled_key)
-                        || current.1.as_deref() != Some(&listed)
-                    {
-                        *current = (Some(settled_key), Some(Rc::new(listed)));
-                    }
-                });
+            reply.then(move |result: Result<T, String>| match result {
+                Ok(listed) => {
+                    set_error.set(None);
+                    set_loaded.update(|current| {
+                        let unchanged = current.0.as_ref() == Some(&settled_key)
+                            && current.1.as_deref() == Some(&listed);
+                        if unchanged {
+                            current.2 = Some(refreshes);
+                        } else {
+                            *current = (Some(settled_key), Some(Rc::new(listed)), Some(refreshes));
+                        }
+                    });
+                }
+                Err(err) => {
+                    set_error.set(Some(err));
+                }
             });
             fetch(&vcs, &key_for_effect, resolver);
         },
     );
 
-    (effective, matched_key)
+    (effective, matched_key, error)
 }
 
 fn use_vcs_commits<K: Clone + PartialEq + 'static>(
@@ -323,6 +360,14 @@ fn use_vcs_commits<K: Clone + PartialEq + 'static>(
     fetch: impl FnOnce(&VcsService, &K, Resolver<Result<Vec<Commit>, String>>) + 'static,
 ) -> (Rc<Vec<Commit>>, Option<K>) {
     let empty = use_memo(scope, (), Vec::<Commit>::new);
-    let (loaded, matched_key) = use_vcs_query(scope, key, vcs, watcher, false, read_cached, fetch);
+    let (loaded, matched_key, _) = use_vcs_query(
+        scope,
+        key,
+        vcs,
+        watcher,
+        |refresh, _| refresh.head || refresh.refs,
+        read_cached,
+        fetch,
+    );
     (loaded.unwrap_or(empty), matched_key)
 }
