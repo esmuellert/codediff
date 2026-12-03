@@ -6,7 +6,7 @@ use loom::{
     Basis, Canvas, CanvasProps, Layout, Node as LoomNode, Paint, Scope, component, rsx, use_context,
 };
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 
 use super::author::{author_color, author_initials, compact_author_name, graph_color_to_ratatui};
 use super::build::ListItem;
@@ -27,11 +27,6 @@ fn fill_entry_background(paint: &mut Paint<'_>, area: Rect, style: Style) {
 }
 
 fn pipe_style(theme: &Theme, base: Style, color: GraphColor, dimmed: bool) -> Style {
-    if color == GraphColor::Highlight {
-        return base
-            .fg(theme.line_number_current.fg.unwrap_or(theme.tree.name))
-            .add_modifier(Modifier::BOLD);
-    }
     fg_style(base, graph_color_to_ratatui(color, theme), dimmed)
 }
 
@@ -115,13 +110,6 @@ pub(super) fn hovered_graph_lane(
     graph: &CommitGraph,
     commits: &[Commit],
 ) -> Option<usize> {
-    let Some(ListItem::Commit {
-        graph_index: Some(graph_idx),
-        ..
-    }) = item
-    else {
-        return None;
-    };
     if local_x < 1 {
         return None;
     }
@@ -130,19 +118,36 @@ pub(super) fn hovered_graph_lane(
     if local_x >= right {
         return None;
     }
-    let cells = graph.clipped_cells(
-        *graph_idx,
-        commits,
-        pane_width,
-        None,
-        &Spotlight::NONE,
-        symbol_set,
-    );
+    let (cells, is_drawer, graph_idx) = match item {
+        Some(ListItem::Commit {
+            graph_index: Some(graph_idx),
+            ..
+        }) => (
+            graph.clipped_cells(
+                *graph_idx,
+                commits,
+                pane_width,
+                &Spotlight::NONE,
+                symbol_set,
+            ),
+            false,
+            *graph_idx,
+        ),
+        Some(ListItem::RefDrawer {
+            graph_index: Some(graph_idx),
+            ..
+        }) => (
+            graph.pass_through_cells(*graph_idx, pane_width, &Spotlight::NONE, symbol_set),
+            true,
+            *graph_idx,
+        ),
+        _ => return None,
+    };
     let offset = local_x - 1;
     let lane = usize::from(offset / 2);
     let cell = cells.get(lane)?;
-    if cell.node == symbol_set.fade_glyph() {
-        return graph.commit_lane(*graph_idx).filter(|&cl| cl >= lane);
+    if !is_drawer && cell.node == symbol_set.fade_glyph() {
+        return graph.commit_lane(graph_idx).filter(|&cl| cl >= lane);
     }
     let on_glyph = if offset.is_multiple_of(2) {
         cell.node != " "

@@ -40,9 +40,9 @@ use self::worktree::{WorktreeEntry, WorktreeEntryProps};
 use self::worktree_summary::use_worktree_summary;
 use super::context::Ui;
 use super::revisions::{RevisionSide, apply_picked_revision, initial_for_side};
-use crate::CommitScope;
 use crate::keybindings::Action;
 use crate::services::VcsService;
+use crate::{Commit, CommitScope};
 
 const SCROLLOFF: u32 = 3;
 const PREFETCH_MARGIN: usize = 100;
@@ -60,33 +60,41 @@ struct SavedBrowse {
     scroll_offset: ScrollOffset,
 }
 
-fn spotlight_target(
-    hovered: Option<(usize, Option<usize>)>,
-    active_selected: usize,
-    disabled: bool,
-    list: &RevisionList,
+fn resolve_pinned_spotlight(
+    pinned: Option<&(CommitHash, Option<usize>)>,
+    commits: &[Commit],
 ) -> Option<SpotlightTarget> {
-    if disabled {
-        return None;
-    }
-    let (item, lane) = match hovered {
-        Some((item_index, lane)) => (list.items.get(item_index), lane),
-        None => (
-            list.item_for_candidate(active_selected)
-                .and_then(|idx| list.items.get(idx)),
-            None,
-        ),
-    };
-    let Some(ListItem::Commit {
-        graph_index: Some(commit_index),
-        ..
-    }) = item
-    else {
-        return None;
-    };
+    let (hash, lane) = pinned?;
+    let commit_index = commits.iter().position(|c| &c.hash == hash)?;
     Some(SpotlightTarget {
-        commit_index: *commit_index,
-        lane,
+        commit_index,
+        lane: *lane,
+    })
+}
+
+fn hovered_graph_target(
+    local_x: u16,
+    pane_width: u16,
+    symbol_set: SymbolSet,
+    item: Option<&ListItem>,
+    graph: &CommitGraph,
+    commits: &[Commit],
+) -> Option<SpotlightTarget> {
+    let commit_index = match item? {
+        ListItem::Commit {
+            graph_index: Some(idx),
+            ..
+        }
+        | ListItem::RefDrawer {
+            graph_index: Some(idx),
+            ..
+        } => *idx,
+        _ => return None,
+    };
+    let lane = hovered_graph_lane(local_x, pane_width, symbol_set, Some(item?), graph, commits)?;
+    Some(SpotlightTarget {
+        commit_index,
+        lane: Some(lane),
     })
 }
 
@@ -99,7 +107,8 @@ pub(super) struct PickerState {
     browse_anchor: Option<Rev>,
     saved_browse: Option<SavedBrowse>,
     jump: JumpHistory,
-    hovered: Option<(usize, Option<usize>)>,
+    hovered_graph: Option<SpotlightTarget>,
+    pinned_spotlight: Option<(CommitHash, Option<usize>)>,
     last_mouse_cell: Option<(u16, u16)>,
     expanded_refs: BTreeSet<CommitHash>,
 }
@@ -121,7 +130,8 @@ impl PickerState {
             self.browse_anchor = current_list.candidates.get(current).cloned();
         }
         self.jump.clear();
-        self.hovered = None;
+        self.hovered_graph = None;
+        self.pinned_spotlight = None;
         self.expanded_refs.clear();
         self.selected = 0;
         self.scope = toggle_commit_scope(self.scope);
@@ -129,7 +139,7 @@ impl PickerState {
 
     fn open_search(&mut self, initial: Option<&Rev>, current_list: &RevisionList, top_line: u32) {
         self.jump.cancel_pending();
-        self.hovered = None;
+        self.hovered_graph = None;
         let current = self.active_index(initial, current_list);
         self.selected = current;
         if self.browse_anchor.is_none() {
@@ -146,7 +156,7 @@ impl PickerState {
 
     fn close_search(&mut self, browse_list: RevisionList, scroll: ScrollHandle) {
         self.jump.cancel_pending();
-        self.hovered = None;
+        self.hovered_graph = None;
         let restored = if let Some(saved) = self.saved_browse.take() {
             scroll.scroll_to(saved.scroll_offset);
             clamp_index(saved.selected, browse_list.candidates.len())
@@ -208,7 +218,7 @@ impl PickerState {
         scroll: ScrollHandle,
     ) {
         self.jump.cancel_pending();
-        self.hovered = None;
+        self.hovered_graph = None;
         let total = current_list.candidates.len();
         if total == 0 {
             return;
@@ -230,7 +240,7 @@ impl PickerState {
 
     fn jump_to(&mut self, to_end: bool, current_list: &RevisionList, scroll: ScrollHandle) {
         self.jump.cancel_pending();
-        self.hovered = None;
+        self.hovered_graph = None;
         let total = current_list.candidates.len();
         if total == 0 {
             return;
@@ -254,7 +264,7 @@ impl PickerState {
         current_scroll: ScrollOffset,
         scroll: ScrollHandle,
     ) -> Option<ScrollOffset> {
-        self.hovered = None;
+        self.hovered_graph = None;
         if !self.query.trim().is_empty() {
             return None;
         }
@@ -277,13 +287,30 @@ impl PickerState {
         current_list: &RevisionList,
         scroll: ScrollHandle,
     ) -> Option<ScrollOffset> {
-        self.hovered = None;
+        self.hovered_graph = None;
         let (candidate, rev, scroll_offset) = self.jump.jump_back(current_list, scroll)?;
         if let Some(candidate) = candidate {
             self.selected = candidate;
         }
         self.browse_anchor = Some(rev);
         Some(scroll_offset)
+    }
+
+    fn toggle_pinned_spotlight(
+        &mut self,
+        target: SpotlightTarget,
+        commit_hash: &CommitHash,
+        graph: &CommitGraph,
+        commits: &[Commit],
+    ) {
+        let same_spotlight = resolve_pinned_spotlight(self.pinned_spotlight.as_ref(), commits)
+            .is_some_and(|prev| graph.spotlight(commits, prev) == graph.spotlight(commits, target));
+        if same_spotlight {
+            self.pinned_spotlight = None;
+        } else {
+            self.pinned_spotlight = Some((commit_hash.clone(), target.lane));
+        }
+        self.hovered_graph = None;
     }
 }
 
@@ -379,18 +406,13 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     let active_selected =
         anchor_index.unwrap_or_else(|| clamp_index(picker.selected, list.candidates.len()));
 
-    let selected_rev = list.candidates.get(active_selected).cloned();
-    let selected_hash = match &selected_rev {
-        Some(Rev::Commit(hash)) => Some(hash.as_str()),
-        _ => None,
+    let spotlight_target = if filtering || picker.searching {
+        None
+    } else {
+        picker
+            .hovered_graph
+            .or_else(|| resolve_pinned_spotlight(picker.pinned_spotlight.as_ref(), commits))
     };
-
-    let spotlight_target = spotlight_target(
-        picker.hovered,
-        active_selected,
-        filtering || picker.searching,
-        &list,
-    );
     let graph_for_spotlight = Rc::clone(&graph);
     let commits_for_spotlight = Rc::clone(commits);
     let spotlight = use_memo(
@@ -523,14 +545,8 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                 } => {
                     let (cells, dimmed) = match graph_index {
                         Some(index) => (
-                            graph.clipped_cells(
-                                *index,
-                                commits,
-                                size.width,
-                                selected_hash,
-                                &spotlight,
-                                symbol_set,
-                            ),
+                            graph
+                                .clipped_cells(*index, commits, size.width, &spotlight, symbol_set),
                             !spotlight.contains_commit(*index),
                         ),
                         None => (Rc::from([]), false),
@@ -552,14 +568,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                 } => {
                     let (cells, dimmed) = match graph_index {
                         Some(index) => (
-                            graph.pass_through_cells(
-                                *index,
-                                commits,
-                                size.width,
-                                selected_hash,
-                                &spotlight,
-                                symbol_set,
-                            ),
+                            graph.pass_through_cells(*index, size.width, &spotlight, symbol_set),
                             !spotlight.contains_commit(*index),
                         ),
                         None => (Rc::from([]), false),
@@ -613,6 +622,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     let pool_for_keys = Rc::clone(&pool);
     let list_for_keys = Rc::clone(&list);
     let graph_for_keys = Rc::clone(&graph);
+    let commits_for_keys = Rc::clone(commits);
     let rendered_query = picker.query.clone();
     let pane_width_for_keys = size.width;
     let picking = ctx.picking;
@@ -722,6 +732,24 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                     state.toggle_scope(init_ref, &current_list);
                     bubble = Bubble::Stop;
                 }
+                k if keybindings.matches(Action::Stage, k) => {
+                    let index = state.active_index(init_ref, &current_list);
+                    if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
+                        && let Some(commit_index) =
+                            commits_for_keys.iter().position(|c| &c.hash == hash)
+                    {
+                        state.toggle_pinned_spotlight(
+                            SpotlightTarget {
+                                commit_index,
+                                lane: None,
+                            },
+                            hash,
+                            &graph_for_keys,
+                            &commits_for_keys,
+                        );
+                    }
+                    bubble = Bubble::Stop;
+                }
                 k if k == key!(t) => {
                     let index = state.active_index(init_ref, &current_list);
                     if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
@@ -771,6 +799,10 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                         bubble = Bubble::Stop;
                     } else if !state.expanded_refs.is_empty() {
                         state.expanded_refs.clear();
+                        bubble = Bubble::Stop;
+                    } else if state.pinned_spotlight.is_some() || state.hovered_graph.is_some() {
+                        state.pinned_spotlight = None;
+                        state.hovered_graph = None;
                         bubble = Bubble::Stop;
                     } else if can_close {
                         should_close = true;
@@ -849,7 +881,6 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     let list_for_mouse = Rc::clone(&list);
     let graph_for_mouse = Rc::clone(&graph);
     let commits_for_mouse = Rc::clone(commits);
-    let selected_hash_for_mouse = selected_hash.map(str::to_owned);
     let spotlight_for_mouse = Rc::clone(&spotlight);
     let revision_range_for_mouse = ctx.revision_range.clone();
     let initial_for_mouse = initial.clone();
@@ -864,7 +895,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
             }
             let cell = (mouse.at.x, mouse.at.y);
             let item_index = (top_line + u32::from(mouse.local.y)) as usize;
-            let lane = hovered_graph_lane(
+            let next_hover = hovered_graph_target(
                 mouse.local.x,
                 pane_width,
                 symbol_set,
@@ -873,11 +904,13 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                 &commits_for_hover,
             );
             set_picker.update(|state| {
-                if state.last_mouse_cell == Some(cell) {
+                if state.last_mouse_cell == Some(cell)
+                    || (state.hovered_graph.is_none() && next_hover.is_none())
+                {
                     return;
                 }
                 state.last_mouse_cell = Some(cell);
-                state.hovered = Some((item_index, lane));
+                state.hovered_graph = next_hover;
             });
             Bubble::Continue
         })
@@ -887,7 +920,43 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
             }
             let cell = (mouse.at.x, mouse.at.y);
             let item_index = (top_line + u32::from(mouse.local.y)) as usize;
-            match list_for_mouse.items.get(item_index) {
+            let item = list_for_mouse.items.get(item_index);
+            if let Some(target) = hovered_graph_target(
+                mouse.local.x,
+                pane_width,
+                symbol_set,
+                item,
+                &graph_for_mouse,
+                &commits_for_mouse,
+            ) && let Some(commit_hash) = commits_for_mouse
+                .get(target.commit_index)
+                .map(|c| c.hash.clone())
+            {
+                let candidate = match item {
+                    Some(ListItem::Commit {
+                        candidate_index, ..
+                    }) => Some(*candidate_index),
+                    _ => None,
+                };
+                set_picker.update(|state| {
+                    state.jump.cancel_pending();
+                    state.last_mouse_cell = Some(cell);
+                    if let Some(candidate) = candidate {
+                        state.selected = candidate;
+                        if state.query.trim().is_empty() {
+                            state.browse_anchor = list_for_mouse.candidates.get(candidate).cloned();
+                        }
+                    }
+                    state.toggle_pinned_spotlight(
+                        target,
+                        &commit_hash,
+                        &graph_for_mouse,
+                        &commits_for_mouse,
+                    );
+                });
+                return Bubble::Stop;
+            }
+            match item {
                 Some(ListItem::RefDrawer { commit_index, .. }) => {
                     let hash = list_for_mouse.commits[*commit_index].hash.clone();
                     set_picker.update(|state| {
@@ -907,7 +976,6 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                             *index,
                             &commits_for_mouse,
                             pane_width,
-                            selected_hash_for_mouse.as_deref(),
                             &spotlight_for_mouse,
                             symbol_set,
                         ),
@@ -933,7 +1001,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
             set_picker.update(|state| {
                 state.jump.cancel_pending();
                 state.last_mouse_cell = Some(cell);
-                state.hovered = None;
+                state.hovered_graph = None;
                 let prev = state.active_index(initial_for_mouse.as_ref(), &list_for_mouse);
                 if candidate == prev {
                     opened = list_for_mouse.candidates.get(candidate).cloned();

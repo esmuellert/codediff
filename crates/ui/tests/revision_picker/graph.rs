@@ -88,24 +88,31 @@ fn branch_drawing_and_box_drawing_modes_render_dag_curves_and_merge_glyphs() {
 }
 
 #[test]
-fn selecting_a_merge_commit_highlights_its_outgoing_pipes_in_both_modes() {
+fn selecting_a_merge_commit_preserves_author_pipe_colors_in_both_modes() {
     for branch_drawing in [false, true] {
         let mut h = harness(graph_fixture_commits(), None, branch_drawing, 100, 7);
 
         // Row 0 is header; row 1 = head, row 2 = merge, row 3 = topic, row 4 = root.
-        // Pipe lane 0 starts at x = 1 (1-column left margin).
-        assert!(!h.style_at(1, 3).add_modifier.contains(Modifier::BOLD));
+        let before_merge = [
+            h.style_at(1, 2).fg,
+            h.style_at(2, 2).fg,
+            h.style_at(3, 2).fg,
+        ];
+        let before_topic = h.style_at(1, 3).fg;
+        let before_root = h.style_at(1, 4).fg;
 
         h.press(key!(j)).force_draw();
-        let highlight_fg = Theme::DARK.line_number_current.fg;
-        for x in [1u16, 2, 3] {
-            assert_eq!(h.style_at(x, 2).fg, highlight_fg, "row 2 col {x}");
-            assert!(h.style_at(x, 2).add_modifier.contains(Modifier::BOLD));
-        }
-        assert_eq!(h.style_at(1, 3).fg, highlight_fg);
-        assert!(h.style_at(1, 3).add_modifier.contains(Modifier::BOLD));
-        assert_eq!(h.style_at(1, 4).fg, highlight_fg);
-        assert!(h.style_at(1, 4).add_modifier.contains(Modifier::BOLD));
+        assert_eq!(
+            [
+                h.style_at(1, 2).fg,
+                h.style_at(2, 2).fg,
+                h.style_at(3, 2).fg
+            ],
+            before_merge
+        );
+        assert_eq!(h.style_at(1, 3).fg, before_topic);
+        assert_eq!(h.style_at(1, 4).fg, before_root);
+        assert!(!h.style_at(1, 2).add_modifier.contains(Modifier::BOLD));
     }
 }
 
@@ -663,48 +670,77 @@ fn single_owner_spotlight_dims_unrelated_branches_via_blend_and_never_fights_sta
         line[..line.find(needle).unwrap()].chars().count() as u16
     };
 
-    // 1. When Working tree is selected (y=1), ALL commits render at 100% normal color!
+    // 1. Default is full brightness (Spotlight::NONE): Working tree AND moving selection via `j`
+    //    keep ALL commits at 100% normal color!
     let side_a_col = subject_x(&buf, 5, "side branch A");
     let side_b_col = subject_x(&buf, 7, "side branch B");
+    let merge_a_col = subject_x(&buf, 4, "merge branch A");
+    let merge_b_col = subject_x(&buf, 6, "merge branch B");
+    let base_col = subject_x(&buf, 8, "shared base");
     assert_eq!(buf.cell((side_a_col, 5)).unwrap().fg, normal_fg);
     assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, normal_fg);
 
-    // 2. Press `j` three times -> selects `side_aa` (y=5, keyboard owns spotlight):
-    //    `merge_a` (y=4) and `base000` (y=8) stay 100% normal_fg, while `side_bb` (y=7) and `head000` (y=3) dim to ~30% blended RGB!
     tree.press(key!(j));
     tree.press(key!(j));
     tree.press(key!(j));
     draw(&mut tree, &mut buf);
-
-    let merge_a_col = subject_x(&buf, 4, "merge branch A");
-    let base_col = subject_x(&buf, 8, "shared base");
     assert_eq!(buf.cell((merge_a_col, 4)).unwrap().fg, normal_fg);
-    assert_eq!(buf.cell((base_col, 8)).unwrap().fg, normal_fg);
-    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, dimmed_subject_fg);
+    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, normal_fg);
 
-    // 3. Move mouse to `side_bb` (y=7, x=15) -> MouseHover claims spotlight:
-    //    `side_bb` (y=7) and `merge_b` (y=6) light up to 100% normal_fg, while `merge_a` (y=4) dims!
+    // 2. Moving mouse over text (y=7, x=15) keeps full brightness (no hover spotlight on text).
     send_move(&mut tree, 15, 7);
     draw(&mut tree, &mut buf);
-    let merge_b_col = subject_x(&buf, 6, "merge branch B");
+    assert_eq!(buf.cell((merge_a_col, 4)).unwrap().fg, normal_fg);
     assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, normal_fg);
-    assert_eq!(buf.cell((merge_b_col, 6)).unwrap().fg, normal_fg);
-    assert_eq!(buf.cell((merge_a_col, 4)).unwrap().fg, dimmed_subject_fg);
 
-    // 4. Press `k` (moves selection from `side_aa` up to `merge_a` at y=4):
-    //    Keyboard IMMEDIATELY reclaims spotlight! And even if a duplicate/stationary mouse event
-    //    fires at the exact same `(15, 7)` cell, MouseHover does NOT steal spotlight back!
-    tree.press(key!(k));
-    send_move(&mut tree, 15, 7); // stationary cell (15, 7) — must be ignored!
-    draw(&mut tree, &mut buf);
-    assert_eq!(buf.cell((side_a_col, 5)).unwrap().fg, normal_fg);
-    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, dimmed_subject_fg);
-
-    // 5. Moving mouse to a genuinely new cell — hovering the pass-through pipe of `side_aa`
-    //    at `merge_b` (y=6, lane 1 -> x=3) — spotlights branch A (`side_aa` + `merge_a`)!
+    // 3. Moving mouse onto the pass-through graph pipe of `side_aa` at `merge_b` (y=6, lane 1 -> x=3)
+    //    previews spotlight on branch A (`side_aa` + `merge_a`) while dimming `side_bb`!
     send_move(&mut tree, 3, 6);
     draw(&mut tree, &mut buf);
     assert_eq!(buf.cell((side_a_col, 5)).unwrap().fg, normal_fg);
     assert_eq!(buf.cell((merge_a_col, 4)).unwrap().fg, normal_fg);
     assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, dimmed_subject_fg);
+
+    // Moving mouse off graph glyphs back onto text (x=15, y=6) clears the hover preview.
+    send_move(&mut tree, 15, 6);
+    draw(&mut tree, &mut buf);
+    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, normal_fg);
+
+    // 4. Press `Space` on `side_aa` (y=5) to pin spotlight; moving selection with `k` keeps the pin,
+    //    and stationary mouse events do not steal it; `Space` or `Esc` unpins back to full brightness.
+    tree.press(key!(space));
+    draw(&mut tree, &mut buf);
+    assert_eq!(buf.cell((merge_a_col, 4)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((base_col, 8)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, dimmed_subject_fg);
+
+    tree.press(key!(k));
+    send_move(&mut tree, 15, 6);
+    draw(&mut tree, &mut buf);
+    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, dimmed_subject_fg);
+
+    tree.press(key!(esc));
+    draw(&mut tree, &mut buf);
+    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, normal_fg);
+
+    // 5. Left-clicking a graph glyph (`side_bb` dot at y=7, lane 2 -> x=5) selects the row AND pins
+    //    branch B (`side_bb` + `merge_b`), and clicking it again unpins without closing!
+    let send_click = |tree: &mut Tree, column: u16, line: u16| {
+        tree.mouse(MouseEvent {
+            kind: MouseEventKind::Down(loom::crossterm::event::MouseButton::Left),
+            column,
+            row: line,
+            modifiers: KeyModifiers::NONE,
+        });
+    };
+    send_click(&mut tree, 5, 7);
+    draw(&mut tree, &mut buf);
+    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((merge_b_col, 6)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((merge_a_col, 4)).unwrap().fg, dimmed_subject_fg);
+
+    send_click(&mut tree, 5, 7);
+    draw(&mut tree, &mut buf);
+    assert_eq!(buf.cell((merge_a_col, 4)).unwrap().fg, normal_fg);
+    assert_eq!(buf.cell((side_b_col, 7)).unwrap().fg, normal_fg);
 }
