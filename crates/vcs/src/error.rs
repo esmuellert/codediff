@@ -36,6 +36,8 @@ pub enum Error {
         path: PathBuf,
         source: std::io::Error,
     },
+    /// An in-memory fake repository reported an error.
+    Fake(String),
 }
 
 impl std::fmt::Display for Error {
@@ -67,6 +69,7 @@ impl std::fmt::Display for Error {
                 write!(f, "`{command}` produced output that is not valid UTF-8")
             }
             Error::Io { path, source } => write!(f, "reading {}: {source}", path.display()),
+            Error::Fake(message) => f.write_str(message),
         }
     }
 }

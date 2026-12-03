@@ -96,6 +96,9 @@ impl Repository {
         skip: usize,
         limit: usize,
     ) -> crate::Result<Vec<Commit>> {
+        if let super::Source::Fake(fake) = &self.source {
+            return fake.list_commits(&self.repo.root, scope, skip, limit);
+        }
         Ok(log::list(
             &self.repo,
             order.git_order(),
@@ -110,6 +113,9 @@ impl Repository {
 
     /// Resolves `revs` to deduplicated commits in caller order.
     pub fn resolve_commits(&self, revs: &[String]) -> crate::Result<Vec<Commit>> {
+        if let super::Source::Fake(fake) = &self.source {
+            return fake.resolve_commits(&self.repo.root, revs);
+        }
         Ok(log::resolve(&self.repo, revs)?
             .into_iter()
             .map(entry_to_commit)
@@ -119,11 +125,17 @@ impl Repository {
     /// Lists all branches, remote-tracking refs, and tags sorted newest-first,
     /// coalesced in `O(N)` by target commit so ref badges render identically to commit rows.
     pub fn list_refs(&self) -> crate::Result<Vec<Commit>> {
+        if let super::Source::Fake(fake) = &self.source {
+            return fake.list_refs(&self.repo.root);
+        }
         Ok(entries_to_ref_commits(refs::list(&self.repo)?))
     }
 
     /// Searches the entire repository (`--all`) by commit message, author, or commit hash prefix.
     pub fn search_commits(&self, query: &str, limit: usize) -> crate::Result<Vec<Commit>> {
+        if let super::Source::Fake(fake) = &self.source {
+            return fake.search_commits(&self.repo.root, query, limit);
+        }
         Ok(log::search(&self.repo, query, limit)?
             .into_iter()
             .map(entry_to_commit)
