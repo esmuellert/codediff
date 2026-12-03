@@ -1,6 +1,7 @@
 //! Cross-thread `Resolver` and `Observer` delivery, cancellation, and wakeup coalescing.
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::thread;
 
@@ -215,4 +216,95 @@ fn cross_thread_observer_delivers_chunks_in_order_and_stops_after_complete() {
     handle.join().unwrap();
     h.draw();
     assert_eq!(h.screen_line(0), "1,2");
+}
+
+#[test]
+fn clean_ancestors_stay_unrendered_across_three_levels_when_leaves_resolve() {
+    #[component]
+    fn Leaf(
+        scope: &mut Scope,
+        initial: &'static str,
+        resolvers: Arc<Mutex<Vec<Resolver<String>>>>,
+    ) -> Node {
+        let initial = *initial;
+        let (text, set_text) = use_state(scope, || initial.to_owned());
+        let resolvers = Arc::clone(resolvers);
+        use_effect(scope, (), move || {
+            let (resolver, reply) = promise();
+            reply.then(move |next| set_text.set(next));
+            resolvers.lock().unwrap().push(resolver);
+        });
+        rsx! { Text { text: text.into(), .. } }
+    }
+
+    #[component]
+    fn Parent(
+        scope: &mut Scope,
+        renders: Arc<AtomicUsize>,
+        leaf_a: Arc<Mutex<Vec<Resolver<String>>>>,
+    ) -> Node {
+        let _ = scope;
+        renders.fetch_add(1, Ordering::SeqCst);
+        rsx! {
+            Leaf { initial: "a-v1", resolvers: Arc::clone(leaf_a) }
+        }
+    }
+
+    #[component]
+    fn Grandparent(
+        scope: &mut Scope,
+        grandparent_renders: Arc<AtomicUsize>,
+        parent_renders: Arc<AtomicUsize>,
+        leaf_a: Arc<Mutex<Vec<Resolver<String>>>>,
+        leaf_b: Arc<Mutex<Vec<Resolver<String>>>>,
+    ) -> Node {
+        let _ = scope;
+        grandparent_renders.fetch_add(1, Ordering::SeqCst);
+        rsx! {
+            Column {
+                Parent {
+                    renders: Arc::clone(parent_renders),
+                    leaf_a: Arc::clone(leaf_a),
+                }
+                Leaf { initial: "b-v1", resolvers: Arc::clone(leaf_b) }
+            }
+        }
+    }
+
+    let grandparent_renders = Arc::new(AtomicUsize::new(0));
+    let parent_renders = Arc::new(AtomicUsize::new(0));
+    let leaf_a = Arc::new(Mutex::new(Vec::new()));
+    let leaf_b = Arc::new(Mutex::new(Vec::new()));
+
+    let mut h = Harness::new::<Grandparent>(
+        GrandparentProps {
+            grandparent_renders: Arc::clone(&grandparent_renders),
+            parent_renders: Arc::clone(&parent_renders),
+            leaf_a: Arc::clone(&leaf_a),
+            leaf_b: Arc::clone(&leaf_b),
+        },
+        40,
+        2,
+    );
+    h.draw();
+    assert_eq!(h.screen_line(0), "a-v1");
+    assert_eq!(h.screen_line(1), "b-v1");
+    assert_eq!(grandparent_renders.load(Ordering::SeqCst), 1);
+    assert_eq!(parent_renders.load(Ordering::SeqCst), 1);
+
+    let r_a = leaf_a.lock().unwrap().pop().expect("leaf_a resolver");
+    assert!(r_a.resolve("a-v2".to_owned()));
+    h.draw();
+    assert_eq!(h.screen_line(0), "a-v2");
+    assert_eq!(h.screen_line(1), "b-v1");
+    assert_eq!(grandparent_renders.load(Ordering::SeqCst), 1);
+    assert_eq!(parent_renders.load(Ordering::SeqCst), 1);
+
+    let r_b = leaf_b.lock().unwrap().pop().expect("leaf_b resolver");
+    assert!(r_b.resolve("b-v2".to_owned()));
+    h.draw();
+    assert_eq!(h.screen_line(0), "a-v2");
+    assert_eq!(h.screen_line(1), "b-v2");
+    assert_eq!(grandparent_renders.load(Ordering::SeqCst), 1);
+    assert_eq!(parent_renders.load(Ordering::SeqCst), 1);
 }

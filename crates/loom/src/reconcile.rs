@@ -25,7 +25,7 @@ pub(crate) struct Fiber {
 /// reconcile only dirty descendant components without re-running themselves.
 #[derive(Clone)]
 pub(crate) enum Produced {
-    Component(ScopeId, Rc<Vec<Produced>>),
+    Component(ScopeId),
     Host {
         scope: ScopeId,
         host_desc: Rc<HostDesc>,
@@ -75,14 +75,23 @@ struct Cursor {
 /// Runs the root and everything under it that needs running.
 pub(crate) fn frame(held: &RuntimeRef, root: ScopeId) -> Vec<Fiber> {
     let mut flat = Vec::new();
-    flatten_fibers(&run(held, root), &mut flat);
+    flatten_fibers(held, &run(held, root), &mut flat);
     flat
 }
 
-fn flatten_fibers(items: &[Produced], out: &mut Vec<Fiber>) {
+fn flatten_fibers(held: &RuntimeRef, items: &[Produced], out: &mut Vec<Fiber>) {
     for item in items {
         match item {
-            Produced::Component(_, inner) => flatten_fibers(inner, out),
+            Produced::Component(child_scope) => {
+                let child_produced = held
+                    .borrow()
+                    .scopes
+                    .get(*child_scope)
+                    .map(|m| Rc::clone(&m.produced));
+                if let Some(inner) = child_produced {
+                    flatten_fibers(held, &inner, out);
+                }
+            }
             Produced::Host {
                 scope,
                 host_desc,
@@ -90,10 +99,10 @@ fn flatten_fibers(items: &[Produced], out: &mut Vec<Fiber>) {
                 too_small,
             } => {
                 let mut flat_children = Vec::new();
-                flatten_fibers(children, &mut flat_children);
+                flatten_fibers(held, children, &mut flat_children);
                 let flat_fallback = too_small.as_ref().map(|fb| {
                     let mut out_fb = Vec::new();
-                    flatten_fibers(fb, &mut out_fb);
+                    flatten_fibers(held, fb, &mut out_fb);
                     Rc::new(out_fb)
                 });
                 out.push(Fiber {
@@ -111,7 +120,7 @@ fn flatten_fibers(items: &[Produced], out: &mut Vec<Fiber>) {
 fn run(held: &RuntimeRef, scope: ScopeId) -> Rc<Vec<Produced>> {
     enum Step {
         Clean(Rc<Vec<Produced>>),
-        RefreshChildren(Rc<Vec<Produced>>),
+        RefreshChildren(Rc<Vec<Produced>>, Vec<ScopeId>),
         Render(
             Rc<dyn std::any::Any>,
             crate::node::RenderFn,
@@ -129,7 +138,7 @@ fn run(held: &RuntimeRef, scope: ScopeId) -> Rc<Vec<Produced>> {
             }
             Some(mounted) if !mounted.dirty => {
                 mounted.child_dirty = false;
-                Step::RefreshChildren(Rc::clone(&mounted.produced))
+                Step::RefreshChildren(Rc::clone(&mounted.produced), mounted.children.clone())
             }
             Some(mounted) => {
                 mounted.dirty = false;
@@ -148,12 +157,18 @@ fn run(held: &RuntimeRef, scope: ScopeId) -> Rc<Vec<Produced>> {
     match step {
         Step::Clean(produced) => produced,
         Step::Missing => Rc::new(Vec::new()),
-        Step::RefreshChildren(produced) => {
-            let refreshed = refresh_produced(held, &produced);
-            if let Some(mounted) = held.borrow_mut().scopes.get_mut(scope) {
-                mounted.produced = Rc::clone(&refreshed);
+        Step::RefreshChildren(produced, children) => {
+            for child in children {
+                let needs_run = held
+                    .borrow()
+                    .scopes
+                    .get(child)
+                    .is_some_and(|m| m.dirty || m.child_dirty);
+                if needs_run {
+                    let _ = run(held, child);
+                }
             }
-            refreshed
+            produced
         }
         Step::Render(props, render, name, old) => {
             {
@@ -199,41 +214,6 @@ fn run(held: &RuntimeRef, scope: ScopeId) -> Rc<Vec<Produced>> {
     }
 }
 
-fn refresh_produced(held: &RuntimeRef, items: &[Produced]) -> Rc<Vec<Produced>> {
-    let mut updated = Vec::with_capacity(items.len());
-    for item in items {
-        match item {
-            Produced::Component(child_scope, prev) => {
-                let needs_run = held
-                    .borrow()
-                    .scopes
-                    .get(*child_scope)
-                    .is_some_and(|m| m.dirty || m.child_dirty);
-                let next = if needs_run {
-                    run(held, *child_scope)
-                } else {
-                    Rc::clone(prev)
-                };
-                updated.push(Produced::Component(*child_scope, next));
-            }
-            Produced::Host {
-                scope,
-                host_desc,
-                children,
-                too_small,
-            } => {
-                updated.push(Produced::Host {
-                    scope: *scope,
-                    host_desc: Rc::clone(host_desc),
-                    children: refresh_produced(held, children),
-                    too_small: too_small.as_ref().map(|fb| refresh_produced(held, fb)),
-                });
-            }
-        }
-    }
-    Rc::new(updated)
-}
-
 /// Turns one node into the hosts and component boundaries it stands for.
 fn expand(held: &RuntimeRef, node: Node, owner: ScopeId, cursor: &mut Cursor) -> Vec<Produced> {
     let mut flat = Vec::new();
@@ -273,7 +253,8 @@ fn expand(held: &RuntimeRef, node: Node, owner: ScopeId, cursor: &mut Cursor) ->
 
                 cursor.used.insert(scope);
                 cursor.next.push(scope);
-                out.push(Produced::Component(scope, run(held, scope)));
+                let _ = run(held, scope);
+                out.push(Produced::Component(scope));
             }
             Node::Empty | Node::Fragment(_) => {}
         }
