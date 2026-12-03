@@ -129,8 +129,8 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
     assert_eq!(sync_h.screen(), sync_screen);
     assert_eq!(sync_h.style_at(0, sync_row).bg, cursor_bg);
 
-    // Case 2: while `VcsService` is still in flight on frame 0, `RevisionPicker` renders only the quiet
-    // header shell (no `"No commits"` flash), then mounts `PickerList` scrolled to commit #25 once ready.
+    // Case 2: while `VcsService` is still in flight on frame 0, `RevisionPicker` renders an honest
+    // `" Loading commits…"` row (never `"No commits"`), then scrolls to commit #25 once ready.
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let release_rx = std::sync::Mutex::new(Some(release_rx));
     let (pool, redraws) = test_pool();
@@ -138,7 +138,9 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
         pool.clone(),
         |_, _| Ok(Vec::new()),
         move |_, _, limit| {
-            if let Some(rx) = release_rx.lock().unwrap().take() {
+            if limit != usize::MAX
+                && let Some(rx) = release_rx.lock().unwrap().take()
+            {
                 let _ = rx.recv();
             }
             Ok(commits.iter().take(limit).cloned().collect())
@@ -161,6 +163,8 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
     );
     async_h.force_draw().force_draw();
     assert!(async_h.screen_line(0).starts_with("git log"));
+    assert_eq!(async_h.screen_line(1), " Loading commits…");
+    assert!(!async_h.screen().join("\n").contains("No commits"));
 
     let _ = release_tx.send(());
     wait_pool(&pool, &redraws, &mut async_h);
@@ -447,4 +451,53 @@ fn warmed_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
         header_line.contains(" \u{f418} main ▾ "),
         "expected RevisionHeader to update in 1 frame from warm cache: {header_line:?}"
     );
+}
+
+#[test]
+fn right_side_shows_loading_commits_below_working_tree_while_first_batch_is_in_flight() {
+    let commits = decorated_commits();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(Some(release_rx));
+    let (pool, redraws) = test_pool();
+    let vcs = Rc::new(VcsService::fake(
+        pool.clone(),
+        |_, _| Ok(fake_worktree_files(3)),
+        move |_, _, limit| {
+            if limit != usize::MAX
+                && let Some(rx) = release_rx.lock().unwrap().take()
+            {
+                let _ = rx.recv();
+            }
+            Ok(commits.iter().take(limit).cloned().collect())
+        },
+    ));
+    let watcher = Rc::new(ui::services::WatcherService::fake());
+    let mut h = Harness::new::<PickerHost>(
+        PickerHostProps {
+            vcs: Rc::clone(&vcs),
+            watcher,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Right),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        100,
+        8,
+    );
+    h.force_draw().force_draw();
+    let pending_screen = h.screen().join("\n");
+    assert!(pending_screen.contains("Working tree"), "{pending_screen}");
+    assert!(
+        pending_screen.contains("Loading commits…"),
+        "{pending_screen}"
+    );
+    assert!(!pending_screen.contains("No commits"), "{pending_screen}");
+
+    let _ = release_tx.send(());
+    wait_pool(&pool, &redraws, &mut h);
+    let ready_screen = h.screen().join("\n");
+    assert!(!ready_screen.contains("Loading commits…"), "{ready_screen}");
+    assert!(ready_screen.contains("HEAD -> main"), "{ready_screen}");
 }

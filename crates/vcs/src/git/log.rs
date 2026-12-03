@@ -46,38 +46,71 @@ pub enum Scope {
     All,
 }
 
-const DEFAULT_TRUNK_REFS: &[&str] = &[
-    "refs/heads/main",
-    "refs/heads/master",
-    "refs/remotes/origin/main",
-    "refs/remotes/origin/master",
-];
+const FORMAT_NO_DECORATE: &str = "--format=%h%x00%p%x00%x00%s%x00%an%x00%cs%x00%ct%x00";
 
-fn push_unique_oid(oids: &mut Vec<String>, oid: &str) {
-    if !oids.iter().any(|seen| seen == oid) {
-        oids.push(oid.to_owned());
+fn push_unique_ref(refs: &mut Vec<String>, item: &str) {
+    if !item.is_empty() && !refs.iter().any(|seen| seen == item) {
+        refs.push(item.to_owned());
     }
 }
 
 fn smart_roots(repo: &Repo) -> Result<Vec<String>> {
-    let mut roots = Vec::new();
-    if let Ok(head) = rev_parse::resolve(repo, "HEAD") {
-        push_unique_oid(&mut roots, head.as_str());
-    }
-    if let Ok(upstream) = rev_parse::resolve(repo, "@{upstream}") {
-        push_unique_oid(&mut roots, upstream.as_str());
-    }
-    let mut ref_args = vec!["for-each-ref", "--format=%(*objectname) %(objectname)"];
-    ref_args.extend_from_slice(DEFAULT_TRUNK_REFS);
-    let out = run::run(&repo.root, &ref_args)?;
+    let args = [
+        "for-each-ref",
+        "--format=%(HEAD)%00%(refname)%00%(*objectname)%00%(objectname)%00%(upstream)",
+        "refs/heads",
+        "refs/remotes/origin/main",
+        "refs/remotes/origin/master",
+    ];
+    let out = run::run(&repo.root, &args)?;
     let text = std::str::from_utf8(&out).map_err(|_| Error::NotUtf8 {
         command: "git for-each-ref".to_owned(),
     })?;
+
+    let mut checked_out: Option<String> = None;
+    let mut upstream: Option<String> = None;
+    let mut trunks: Vec<String> = Vec::new();
     for line in text.lines() {
-        let oid = line.split_whitespace().next().unwrap_or("");
-        if !oid.is_empty() {
-            push_unique_oid(&mut roots, oid);
+        let mut cols = line.split('\0');
+        let head = cols.next().unwrap_or("");
+        let refname = cols.next().unwrap_or("");
+        let peeled = cols.next().unwrap_or("");
+        let oid = cols.next().unwrap_or("");
+        let up = cols.next().unwrap_or("");
+        let target = if !peeled.is_empty() { peeled } else { oid };
+        if head == "*" {
+            if !target.is_empty() {
+                checked_out = Some(target.to_owned());
+            }
+            if !up.is_empty() {
+                upstream = Some(up.to_owned());
+            }
         }
+        if matches!(
+            refname,
+            "refs/heads/main"
+                | "refs/heads/master"
+                | "refs/remotes/origin/main"
+                | "refs/remotes/origin/master"
+        ) {
+            push_unique_ref(&mut trunks, target);
+        }
+    }
+
+    let mut roots = Vec::new();
+    match checked_out {
+        Some(head_oid) => push_unique_ref(&mut roots, &head_oid),
+        None => {
+            if let Ok(head) = rev_parse::resolve(repo, "HEAD") {
+                push_unique_ref(&mut roots, head.as_str());
+            }
+        }
+    }
+    if let Some(up) = upstream {
+        push_unique_ref(&mut roots, &up);
+    }
+    for trunk in trunks {
+        push_unique_ref(&mut roots, &trunk);
     }
     Ok(roots)
 }
@@ -100,8 +133,7 @@ pub fn list(
         Scope::All => Vec::new(),
     };
 
-    let mut args = vec!["log", order.flag(), "--decorate=full"];
-    let has_head = roots.is_empty() && rev_parse::resolve(repo, "HEAD").is_ok();
+    let mut args = vec!["log", order.flag(), "--decorate=full", "--ignore-missing"];
     if roots.is_empty() {
         args.extend_from_slice(&["--branches", "--tags", "--remotes"]);
     }
@@ -111,9 +143,7 @@ pub fn list(
     args.push(&count);
     args.push(FORMAT);
     if roots.is_empty() {
-        if has_head {
-            args.push("HEAD");
-        }
+        args.push("HEAD");
     } else {
         for root in &roots {
             args.push(root.as_str());
@@ -182,8 +212,41 @@ pub fn search(repo: &Repo, query: &str, limit: usize) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
+fn checked_out_branch(repo: &Repo) -> Option<String> {
+    let head = std::fs::read_to_string(repo.control_dir.join("HEAD")).ok()?;
+    let target = head.trim().strip_prefix("ref: ")?;
+    target.starts_with("refs/heads/").then(|| target.to_owned())
+}
+
 /// Resolves `revs` to deduplicated commit records in caller order.
 pub fn resolve(repo: &Repo, revs: &[String]) -> Result<Vec<Entry>> {
+    // Fast path for the startup `Worktree` / `Staged("HEAD")` / `Against("HEAD")` header query:
+    // when `HEAD` points at a local branch, avoid `--decorate=full` (which walks every loose tag
+    // file on disk) and attach `HEAD -> refs/heads/<branch>` directly!
+    if revs.len() == 1
+        && revs[0] == "HEAD"
+        && let Some(branch_ref) = checked_out_branch(repo)
+    {
+        let args = [
+            "log",
+            "--no-walk=unsorted",
+            "--no-decorate",
+            "--ignore-missing",
+            FORMAT_NO_DECORATE,
+            &branch_ref,
+            "--",
+        ];
+        let mut entries = parse(&run::run(&repo.root, &args)?)?;
+        if let Some(entry) = entries.first_mut() {
+            if checked_out_branch(repo).as_deref() == Some(branch_ref.as_str()) {
+                entry.decorations.push(format!("HEAD -> {branch_ref}"));
+                return Ok(entries);
+            }
+        } else {
+            return Ok(entries);
+        }
+    }
+
     let mut oids: Vec<String> = Vec::new();
     for rev in revs {
         if let Ok(hash) = rev_parse::resolve(repo, rev)

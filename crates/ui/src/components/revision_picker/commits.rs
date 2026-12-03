@@ -34,7 +34,7 @@ pub(super) fn use_commits(
     commit_scope: CommitScope,
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
-) -> (Rc<Vec<Commit>>, Option<Rc<dyn Fn()>>) {
+) -> (Rc<Vec<Commit>>, Option<Rc<dyn Fn()>>, bool) {
     let (commits, set_commits) = use_state(scope, || Rc::new(Vec::<Commit>::new()));
     let (has_more, set_has_more) = use_state(scope, || false);
     let (refreshes, set_refreshes) = use_state(scope, || 0u32);
@@ -199,6 +199,7 @@ pub(super) fn use_commits(
         .as_ref()
         .as_ref()
         .is_some_and(|(_, consumed)| !consumed.get());
+    let initial_loading = effective_commits.is_empty() && first_pending;
     let loading = first_pending || active_extra.is_some();
 
     let load_more = if effective_has_more && !loading {
@@ -232,5 +233,5 @@ pub(super) fn use_commits(
         None
     };
 
-    (effective_commits, load_more)
+    (effective_commits, load_more, initial_loading)
 }
