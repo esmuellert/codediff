@@ -241,7 +241,7 @@ impl VcsService {
             vcs,
             watcher,
             true,
-            |_, _| None,
+            |vcs, &on| on.then(|| vcs.cached_files(&RevisionRange::Worktree)).flatten(),
             |vcs, &on, resolver| {
                 if on {
                     vcs.list_files(RevisionRange::Worktree, resolver);
