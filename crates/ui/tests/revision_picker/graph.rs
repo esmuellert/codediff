@@ -50,11 +50,11 @@ fn branch_drawing_and_box_drawing_modes_render_dag_curves_and_merge_glyphs() {
     assert!(row1.starts_with(" \u{f5f6}"), "{row1:?}");
     assert_eq!(branch_h.style_at(0, 1).bg, cursor_bg);
     assert!(
-        row1.contains("HEAD -> main · develop · origin/main · tag: v0.29.0"),
+        row1.contains("\u{e0b6}⇅ main\u{e0b4} \u{e0b6}v0.29.0\u{e0b4} \u{e0b6}+1\u{e0b4}"),
         "{row1:?}"
     );
-    assert!(row1.contains("GitHub Actions"), "{row1:?}");
-    assert!(row1.contains("09-10"), "{row1:?}");
+    assert!(row1.contains("github-acti…"), "{row1:?}");
+    assert!(row1.contains("2026-09-10"), "{row1:?}");
     assert!(row1.contains("fb0d76c"), "{row1:?}");
     assert!(
         branch_h
@@ -64,7 +64,7 @@ fn branch_drawing_and_box_drawing_modes_render_dag_curves_and_merge_glyphs() {
     assert!(branch_h.screen_line(3).starts_with(" \u{f5d1} \u{f5fa}"));
     let row4 = branch_h.screen_line(4);
     assert!(row4.starts_with(" \u{f600}\u{f5d0}\u{f5d9}"), "{row4:?}");
-    assert!(row4.contains("HEAD  initial baseline commit"), "{row4:?}");
+    assert!(row4.contains("\u{e0b6}HEAD\u{e0b4} initial baseline commit"), "{row4:?}");
 
     // BoxDrawing fallback mode.
     let mut box_h = harness(graph_fixture_commits(), None, false, 120, 7);
@@ -127,25 +127,25 @@ fn ref_colours_and_lane_colours_never_emit_rgb_in_basic_themes() {
 
             // Row 0: header, Row 1: Working tree, Row 2: separator, Row 3: first commit.
             let line3 = h.screen_line(3);
-            let head_col = line3[..line3.find("HEAD -> main").unwrap()].chars().count() as u16;
-            let branch_col = line3[..line3.find("develop").unwrap()].chars().count() as u16;
-            let tag_col = line3[..line3.find("tag: v0.29.0").unwrap()].chars().count() as u16;
+            let head_col = line3[..line3.find("⇅ main").unwrap()].chars().count() as u16;
+            let tag_col = line3[..line3.find("v0.29.0").unwrap()].chars().count() as u16;
+            let overflow_col = line3[..line3.find("+1").unwrap()].chars().count() as u16;
 
             assert_eq!(
                 h.style_at(head_col, 3).fg,
-                Some(theme.tree.heading),
-                "{}",
-                theme.name
-            );
-            assert_eq!(
-                h.style_at(branch_col, 3).fg,
-                Some(theme.tree.directory),
+                Some(theme.change.gained),
                 "{}",
                 theme.name
             );
             assert_eq!(
                 h.style_at(tag_col, 3).fg,
-                Some(theme.code.constant),
+                Some(theme.change.modified),
+                "{}",
+                theme.name
+            );
+            assert_eq!(
+                h.style_at(overflow_col, 3).fg,
+                Some(theme.tree.count),
                 "{}",
                 theme.name
             );
@@ -293,7 +293,7 @@ fn per_row_tight_layout_and_one_third_width_cap_rescue_clipped_commit_and_merge_
     );
     let row0_commit = wide_h.screen_line(3);
     assert!(
-        row0_commit.starts_with(" \u{f5f6} HEAD -> main  top linear commit"),
+        row0_commit.starts_with(" \u{f5f6} \u{e0b6}main\u{e0b4} top linear commit"),
         "1-lane row must start text 1 space after its own graph cell: {row0_commit:?}"
     );
 

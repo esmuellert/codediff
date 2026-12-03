@@ -3,6 +3,7 @@
 
 mod author;
 mod build;
+mod capsules;
 pub mod commit_graph;
 mod entry;
 mod header;
@@ -22,8 +23,8 @@ use loom::{
     use_scroll, use_state,
 };
 
-use self::build::{ListItem, PickerPool, RevisionList, build_list};
 use self::author::author_graph_color;
+use self::build::{ListItem, PickerPool, RevisionList, build_list};
 use self::commit_graph::{
     CommitGraph, DEFAULT_MAX_EDGE_SPAN, Spotlight, SpotlightTarget, SymbolSet,
 };

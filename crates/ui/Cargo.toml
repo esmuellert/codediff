@@ -25,6 +25,7 @@ vcs.workspace = true
 crossterm.workspace = true
 crokey.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

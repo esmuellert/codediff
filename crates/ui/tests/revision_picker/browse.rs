@@ -42,7 +42,7 @@ fn browse_mode_renders_header_working_tree_separator_and_skips_separator_on_j_k(
 
     let commit0 = h.screen_line(3);
     assert!(commit0.starts_with(" \u{f5f6}"), "{commit0:?}");
-    assert!(commit0.contains("HEAD -> main"), "{commit0:?}");
+    assert!(commit0.contains("\u{e0b6}⇅ main\u{e0b4}"), "{commit0:?}");
 
     // Working tree aligns cleanly at left margin (1-space inset + marker), matching tight 1-lane row 0!
     assert!(row_wt.starts_with(" \u{f5ee} Working tree"), "{row_wt:?}");
@@ -50,7 +50,7 @@ fn browse_mode_renders_header_working_tree_separator_and_skips_separator_on_j_k(
         row_wt[..row_wt.find("Working tree").unwrap()]
             .chars()
             .count(),
-        commit0[..commit0.find("HEAD -> main").unwrap()]
+        commit0[..commit0.find("\u{e0b6}⇅ main\u{e0b4}").unwrap()]
             .chars()
             .count(),
     );
@@ -294,7 +294,7 @@ fn left_side_worktree_range_resolves_head_commit_after_async_initial_batch() {
     );
     let cursor_bg = Theme::DARK.normal.patch(Theme::DARK.cursor_line).bg;
     assert_eq!(h.style_at(0, 2).bg, cursor_bg);
-    assert!(h.screen_line(2).contains("HEAD -> main"));
+    assert!(h.screen_line(2).contains("\u{e0b6}main\u{e0b4}"));
 }
 
 #[test]
@@ -497,5 +497,194 @@ fn right_side_shows_loading_commits_below_working_tree_while_first_batch_is_in_f
     wait_pool(&pool, &mut h);
     let ready_screen = h.screen().join("\n");
     assert!(!ready_screen.contains("Loading commits…"), "{ready_screen}");
-    assert!(ready_screen.contains("HEAD -> main"), "{ready_screen}");
+    assert!(ready_screen.contains("⇅ main"), "{ready_screen}");
+}
+
+#[test]
+fn deduplicates_branches_prioritizes_semver_tags_extracts_pr_and_cleans_authors() {
+    let mut head = commit(
+        "aa11223",
+        &["bb22334"],
+        "Merged PR 4201: [router] fix fallback route",
+    );
+    head.current = true;
+    head.branches = vec!["main".to_owned(), "release/v1".to_owned()];
+    head.remotes = vec!["origin/main".to_owned(), "origin/other".to_owned()];
+    head.tags = vec!["@scope/pkg@1.0.0".to_owned(), "v1.4.2".to_owned()];
+    head.author = "Montgomery, Alexandria (Vendor Corp)".to_owned();
+    head.timestamp = 1_755_777_600; // 2025-08-21 12:00:00 UTC
+    head.date = "2025-08-21".to_owned();
+
+    let base = commit("bb22334", &[], "chore: init");
+    let mut h = harness(vec![head, base], None, true, 120, 8);
+
+    let line = h.screen_line(1);
+    assert!(line.contains("\u{e0b6}⇅ main\u{e0b4}"), "{line:?}");
+    assert!(line.contains("\u{e0b6}v1.4.2\u{e0b4}"), "{line:?}");
+    assert!(line.contains("\u{e0b6}+3\u{e0b4}"), "{line:?}");
+    assert!(line.contains("\u{e0b6}#4201\u{e0b4}"), "{line:?}");
+    assert!(line.contains("[router] fix fallback route"), "{line:?}");
+    assert!(!line.contains("Merged PR"), "{line:?}");
+    assert!(
+        line.contains("Alexandria …") || line.contains("Alexandria"),
+        "{line:?}"
+    );
+    assert!(line.contains("2025-08-21"), "{line:?}");
+    assert!(line.contains("aa11223"), "{line:?}");
+
+    // Author OKLCH color matches non-selected commit dot color.
+    h.press(key!(j)).force_draw();
+    let line_after = h.screen_line(1);
+    let dot_col = 1u16;
+    let author_col = line_after[..line_after.find("Alexandria").unwrap()]
+        .chars()
+        .count() as u16;
+    assert_eq!(
+        h.style_at(dot_col, 1).fg,
+        h.style_at(author_col, 1).fg,
+        "graph dot and author column must share OKLCH color"
+    );
+}
+
+#[test]
+fn responsive_compact_tier_shows_initials_and_relative_age_without_hash() {
+    let mut c = commit("aa11223", &[], "feat: compact layout");
+    c.author = "Alice Chen".to_owned();
+    c.timestamp = 1; // old timestamp -> relative age in years
+    c.date = "2020-01-01".to_owned();
+
+    let mut h = harness(vec![c], None, true, 60, 6);
+
+    let line = h.screen_line(1);
+    assert!(line.contains("AC "), "{line:?}");
+    assert!(
+        !line.contains("aa11223"),
+        "hash must be hidden on compact tier: {line:?}"
+    );
+    assert!(line.contains("feat: compact layout"), "{line:?}");
+}
+
+#[test]
+fn t_key_and_overflow_pill_click_toggle_inline_tag_drawer_with_continuous_pipes_and_esc_collapse() {
+    let mut top = commit("aa11223", &["bb22334"], "release: multi-tag");
+    top.current = true;
+    top.branches = vec!["main".to_owned(), "develop".to_owned()];
+    top.remotes = vec!["origin/main".to_owned()];
+    top.tags = vec![
+        "v1.0.0".to_owned(),
+        "@pkg/a".to_owned(),
+        "@pkg/b".to_owned(),
+    ];
+
+    let base = commit("bb22334", &[], "chore: base");
+    let picking_log = Rc::new(RefCell::new(Some(RevisionSide::Right)));
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(vec![top, base]),
+            worktree_files: None,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Right),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: Some(Rc::clone(&picking_log)),
+        },
+        110,
+        10,
+    );
+
+    // Initially collapsed: row 3 is `top` (below Working tree + separator), row 4 is `base`.
+    assert!(
+        h.screen_line(3).contains("\u{e0b6}+3\u{e0b4}"),
+        "{}",
+        h.screen().join("\n")
+    );
+    assert!(
+        h.screen_line(4).contains("chore: base"),
+        "{}",
+        h.screen().join("\n")
+    );
+
+    // Move from Working tree to `top`, then press `t` to expand drawer beneath `top`.
+    h.press(key!(j)).force_draw();
+    h.press(key!(t)).force_draw();
+    let drawer = h.screen_line(4);
+    assert!(
+        drawer.starts_with(" \u{f5d1} "),
+        "vertical graph pipe must continue across drawer: {drawer:?}"
+    );
+    assert!(drawer.contains("\u{e0b6}develop\u{e0b4}"), "{drawer:?}");
+    assert!(drawer.contains("\u{e0b6}@pkg/a\u{e0b4}"), "{drawer:?}");
+    assert!(drawer.contains("\u{e0b6}@pkg/b\u{e0b4}"), "{drawer:?}");
+    assert!(
+        h.screen_line(5).contains("chore: base"),
+        "{}",
+        h.screen().join("\n")
+    );
+
+    // `j` skips drawer lines and moves directly to `base` (row 5).
+    let cursor_bg = Theme::DARK.normal.patch(Theme::DARK.cursor_line).bg;
+    h.press(key!(j)).force_draw();
+    assert_eq!(h.style_at(0, 5).bg, cursor_bg);
+
+    // `Esc` collapses the drawer first without closing picking.
+    h.press(key!(esc)).force_draw();
+    assert!(
+        h.screen_line(4).contains("chore: base"),
+        "{}",
+        h.screen().join("\n")
+    );
+    assert_eq!(*picking_log.borrow(), Some(RevisionSide::Right));
+
+    // Clicking directly on `+3` pill expands without confirming/closing.
+    let line3 = h.screen_line(3);
+    let plus_col = line3[..line3.find("\u{e0b6}+3\u{e0b4}").unwrap()]
+        .chars()
+        .count() as u16
+        + 1;
+    h.click(plus_col, 3).force_draw();
+    assert!(
+        h.screen_line(4).contains("\u{e0b6}develop\u{e0b4}"),
+        "{}",
+        h.screen().join("\n")
+    );
+    assert_eq!(*picking_log.borrow(), Some(RevisionSide::Right));
+
+    // Clicking on the drawer row collapses it without closing.
+    h.click(6, 4).force_draw();
+    assert!(
+        h.screen_line(4).contains("chore: base"),
+        "{}",
+        h.screen().join("\n")
+    );
+    assert_eq!(*picking_log.borrow(), Some(RevisionSide::Right));
+}
+
+#[test]
+fn wide_pane_preserves_full_long_branch_and_tag_capsules_without_truncation() {
+    let mut c = commit(
+        "aa11223",
+        &[],
+        "Merged PR 4201: [ui] preserve full branch and tag capsules when pane has room",
+    );
+    c.remotes = vec!["origin/feat/long-nested-topic-branch-for-capsules".to_owned()];
+    c.tags = vec![
+        "v2.14.0-rc.1".to_owned(),
+        "@scope/pkg-a@1.0.0".to_owned(),
+        "@scope/pkg-b@1.0.0".to_owned(),
+    ];
+
+    let mut h = harness(vec![c], None, true, 160, 6);
+    let line = h.screen_line(1);
+    assert!(
+        line.contains("\u{e0b6}origin/feat/long-nested-topic-branch-for-capsules\u{e0b4}"),
+        "long branch should not be truncated on wide pane: {line:?}"
+    );
+    assert!(
+        line.contains("\u{e0b6}v2.14.0-rc.1\u{e0b4}"),
+        "full tag should not be truncated on wide pane: {line:?}"
+    );
+    assert!(line.contains("\u{e0b6}+2\u{e0b4}"), "{line:?}");
+    assert!(line.contains("\u{e0b6}#4201\u{e0b4}"), "{line:?}");
+    assert!(line.contains("[ui] preserve full branch"), "{line:?}");
 }
