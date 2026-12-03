@@ -11,12 +11,17 @@ use std::rc::Rc;
 use loom::testing::Harness;
 use ui::RevisionRange;
 use ui::components::{App, AppProps};
-use ui::services::{DiffService, SyntaxService, VcsService, WatcherService};
+use ui::services::{DiffService, SyntaxService, VcsService, WatcherService, WorkPool};
 
 fn idle_app() -> Harness {
-    let vcs = VcsService::fake(|| {}, |_, _| Ok(Vec::new()), |_, _, _| Ok(Vec::new()));
-    let diff = DiffService::fake(|| {}, |_| Err("no files".to_owned()));
-    let syntax = SyntaxService::start(|| {});
+    let pool = WorkPool::new(|| {});
+    let vcs = VcsService::fake(
+        pool.clone(),
+        |_, _| Ok(Vec::new()),
+        |_, _, _| Ok(Vec::new()),
+    );
+    let diff = DiffService::fake(pool.clone(), |_| Err("no files".to_owned()));
+    let syntax = SyntaxService::new(pool);
     Harness::new::<App>(
         AppProps {
             cwd: Rc::from(Path::new("/tmp")),

@@ -22,9 +22,10 @@ App
 
 ## Services and background work
 
-- `VcsService` lists changed files, lists commits, and stages or unstages paths on one `"vcs"` thread.
-- `DiffService` reads file contents and computes aligned diffs on one `"diff"` thread.
-- `SyntaxService` highlights diffed files in chunks on one `"syntax"` thread.
+- `WorkPool` runs normal interactive requests ahead of background warming across four worker threads.
+- `VcsService` lists changed files, lists commits, searches history, and stages or unstages paths on the shared `WorkPool`.
+- `DiffService` reads file contents and computes aligned diffs on the shared `WorkPool`.
+- `SyntaxService` highlights diffed files in chunks on the shared `WorkPool`.
 - `WatcherService` multicasts `watcher::Refresh` values.
 
 The UI thread never runs Git or computes a diff while painting. Selecting another file or directory drops the old resources, and the threads skip work for files nobody holds.

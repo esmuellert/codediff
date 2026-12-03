@@ -10,7 +10,7 @@ use ui::components::{Context, RevisionPicker, RevisionSide, Ui, UiProps};
 use ui::services::VcsService;
 use ui::{Commit, Theme};
 
-pub use crate::fake_services::wait_vcs;
+pub use crate::fake_services::{test_pool, wait_pool};
 
 pub fn commit(hash: &str, parents: &[&str], subject: &str) -> Commit {
     Commit {
@@ -128,11 +128,9 @@ pub fn mount_picker(props: PickerFixture, width: u16, height: u16) -> Harness {
         .worktree_files
         .map(fake_worktree_files)
         .unwrap_or_default();
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
+        pool.clone(),
         move |_, _| Ok(files.clone()),
         move |_, _, limit| Ok(commits_vec.iter().take(limit).cloned().collect()),
     ));
@@ -151,7 +149,7 @@ pub fn mount_picker(props: PickerFixture, width: u16, height: u16) -> Harness {
         width,
         height,
     );
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     h
 }
 

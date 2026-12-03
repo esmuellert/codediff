@@ -25,7 +25,7 @@ use std::thread;
 use loom::{Flow, Tree, deliver_input};
 
 use components::{App, AppProps};
-use services::{DiffService, SyntaxService, VcsService, WatcherService};
+use services::{DiffService, SyntaxService, VcsService, WatcherService, WorkPool};
 
 enum Event {
     Terminal(crossterm::event::Event),
@@ -65,21 +65,13 @@ pub fn main(
     };
     let (events_tx, events_rx) = mpsc::channel::<Event>();
 
-    let vcs_redraw = events_tx.clone();
-    let vcs = Rc::new(VcsService::start(move || {
-        let _ = vcs_redraw.send(Event::Redraw);
-    }));
-    let diff_redraw = events_tx.clone();
-    let diff = Rc::new(DiffService::start(
-        move || {
-            let _ = diff_redraw.send(Event::Redraw);
-        },
-        diff_settings,
-    ));
-    let syntax_redraw = events_tx.clone();
-    let syntax = Rc::new(SyntaxService::start(move || {
-        let _ = syntax_redraw.send(Event::Redraw);
-    }));
+    let redraw_tx = events_tx.clone();
+    let pool = WorkPool::new(move || {
+        let _ = redraw_tx.send(Event::Redraw);
+    });
+    let vcs = Rc::new(VcsService::new(pool.clone()));
+    let diff = Rc::new(DiffService::new(pool.clone(), diff_settings));
+    let syntax = Rc::new(SyntaxService::new(pool));
     let watcher = Rc::new(
         WatcherService::start(
             &watcher_root,
@@ -101,8 +93,8 @@ pub fn main(
     });
 
     // Enqueued onto `events_rx` so `loom::run` draws Frame 0 first (queuing
-    // `Explorer::list_files` and `RevisionHeader::resolve_commits` onto `"vcs"`),
-    // and then queues `warm_commits` behind them.
+    // `Explorer::list_files` and `RevisionHeader::resolve_commits` onto the normal
+    // queue) before `warm_commits` enters the background queue.
     let _ = events_tx.send(Event::WarmCommits);
 
     #[cfg(unix)]

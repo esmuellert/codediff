@@ -157,9 +157,7 @@ pub const BANNED_TYPE_WORDS: &[(&str, &str)] = &[
 pub const THREAD_FILES: &[&str] = &[
     "crates/loom/src/run.rs",
     "crates/ui/src/lib.rs",
-    "crates/ui/src/services/vcs.rs",
-    "crates/ui/src/services/diff.rs",
-    "crates/ui/src/services/syntax.rs",
+    "crates/ui/src/services/pool.rs",
     "crates/watcher/src/watch.rs",
 ];
 pub const THREAD_MARKERS: &[&str] = &["thread::spawn", "thread::Builder"];

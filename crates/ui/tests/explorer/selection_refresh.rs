@@ -9,9 +9,9 @@ use loom::{Layout, Node, Row, RowProps, Scope, component, rsx};
 use ui::Theme;
 use ui::components::diff_viewer::DiffViewer;
 use ui::components::{Context, Explorer, Ui, UiProps};
-use ui::services::{DiffService, VcsService, WatcherService};
+use ui::services::{DiffService, VcsService, WatcherService, WorkPool};
 
-use super::common::{fake_services, fake_vcs, file, file_with_stats, wait, wait_vcs};
+use super::common::{fake_services, fake_vcs, file, file_with_stats, wait, wait_pool};
 
 #[component]
 fn SelectionHost(
@@ -74,7 +74,7 @@ fn ReviewHost(
 
 struct SelectionHarness {
     harness: Harness,
-    vcs: Rc<VcsService>,
+    pool: WorkPool,
     watcher: Rc<WatcherService>,
     redraws: Receiver<()>,
     observed_file: Rc<RefCell<Option<file_types::File>>>,
@@ -84,12 +84,12 @@ fn selection_harness(
     lists: Vec<Vec<file_types::File>>,
     selected: file_types::File,
 ) -> SelectionHarness {
-    let (vcs, redraws) = fake_vcs(lists);
+    let (vcs, pool, redraws) = fake_vcs(lists);
     let watcher = Rc::new(WatcherService::fake());
     let observed_file = Rc::new(RefCell::new(None));
     let mut harness = Harness::new::<SelectionHost>(
         SelectionHostProps {
-            vcs: Rc::clone(&vcs),
+            vcs,
             watcher: Rc::clone(&watcher),
             initial_file: Rc::new(selected),
             observed_file: Rc::clone(&observed_file),
@@ -97,10 +97,10 @@ fn selection_harness(
         40,
         5,
     );
-    wait_vcs(&vcs, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     SelectionHarness {
         harness,
-        vcs,
+        pool,
         watcher,
         redraws,
         observed_file,
@@ -112,7 +112,7 @@ fn refresh(harness: &mut SelectionHarness) {
         worktree: true,
         ..watcher::Refresh::default()
     });
-    wait_vcs(&harness.vcs, &harness.redraws, &mut harness.harness);
+    wait_pool(&harness.pool, &harness.redraws, &mut harness.harness);
 }
 
 fn added_file(path: &str) -> file_types::File {

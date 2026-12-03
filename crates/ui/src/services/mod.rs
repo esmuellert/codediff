@@ -1,6 +1,7 @@
 //! Bridges between components and worker threads.
 
 pub mod diff;
+pub mod pool;
 pub mod syntax;
 pub mod vcs;
 pub mod watcher;
@@ -8,12 +9,19 @@ pub mod watcher;
 use std::sync::{Arc, Mutex, Weak};
 
 pub use self::diff::DiffService;
+pub use self::pool::WorkPool;
 pub use self::syntax::SyntaxService;
 pub use self::vcs::VcsService;
 pub use self::watcher::WatcherService;
 
-/// An asynchronous result populated on a background service thread.
-pub struct Resource<T>(Arc<Mutex<Option<Result<T, String>>>>);
+pub(super) struct Slot<T> {
+    value: Option<Result<T, String>>,
+    latest_rev: u64,
+    published_rev: u64,
+}
+
+/// An asynchronous result populated on a [`WorkPool`].
+pub struct Resource<T>(Arc<Mutex<Slot<T>>>);
 
 impl<T> Clone for Resource<T> {
     fn clone(&self) -> Self {
@@ -23,63 +31,74 @@ impl<T> Clone for Resource<T> {
 
 impl<T> Resource<T> {
     pub(super) fn ready(value: Result<T, String>) -> Self {
-        Self(Arc::new(Mutex::new(Some(value))))
+        Self(Arc::new(Mutex::new(Slot {
+            value: Some(value),
+            latest_rev: 1,
+            published_rev: 1,
+        })))
     }
 
-    pub(super) fn pending() -> (Self, Writer<T>) {
-        let inner = Arc::new(Mutex::new(None));
-        let writer = Writer(Arc::downgrade(&inner));
-        (Self(inner), writer)
+    pub(super) fn pending() -> (Self, Weak<Mutex<Slot<T>>>) {
+        let inner = Arc::new(Mutex::new(Slot {
+            value: None,
+            latest_rev: 1,
+            published_rev: 0,
+        }));
+        let weak = Arc::downgrade(&inner);
+        (Self(inner), weak)
     }
 
-    pub(super) fn writer(&self) -> Writer<T> {
-        Writer(Arc::downgrade(&self.0))
+    pub(super) fn spawn(
+        pool: &WorkPool,
+        compute: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Self
+    where
+        T: Send + 'static,
+    {
+        let (resource, weak) = Self::pending();
+        let notify_pool = pool.clone();
+        pool.spawn(move || {
+            let Some(slot) = weak.upgrade() else {
+                return;
+            };
+            if slot.lock().unwrap().latest_rev > 1 {
+                return;
+            }
+            drop(slot);
+            let value = compute();
+            if let Some(slot) = weak.upgrade() {
+                let mut guard = slot.lock().unwrap();
+                if guard.latest_rev == 1 {
+                    guard.published_rev = 1;
+                    guard.value = Some(value);
+                    drop(guard);
+                    notify_pool.wake();
+                }
+            }
+        });
+        resource
+    }
+
+    pub(super) fn next_revision(&self) -> (u64, Weak<Mutex<Slot<T>>>) {
+        let mut guard = self.0.lock().unwrap();
+        guard.latest_rev += 1;
+        let rev = guard.latest_rev;
+        drop(guard);
+        (rev, Arc::downgrade(&self.0))
     }
 
     pub fn is_ready(&self) -> bool {
-        self.0.lock().unwrap().is_some()
+        self.0.lock().unwrap().value.is_some()
     }
 
     pub fn take(&self) -> Option<Result<T, String>> {
-        self.0.lock().unwrap().take()
+        self.0.lock().unwrap().value.take()
     }
 
     pub fn get(&self) -> Option<Result<T, String>>
     where
         T: Clone,
     {
-        self.0.lock().unwrap().clone()
-    }
-}
-
-pub(super) struct Writer<T>(Weak<Mutex<Option<Result<T, String>>>>);
-
-impl<T> Writer<T> {
-    pub(super) fn fill(self, compute: impl FnOnce() -> Result<T, String>) {
-        if self.0.strong_count() > 0 {
-            let value = compute();
-            if let Some(target) = self.0.upgrade() {
-                *target.lock().unwrap() = Some(value);
-            }
-        }
-    }
-
-    pub(super) fn update(
-        self,
-        compute: impl FnOnce() -> Result<T, String>,
-        unchanged: impl FnOnce(&T, &T) -> bool,
-    ) {
-        if self.0.strong_count() > 0 {
-            let value = compute();
-            if let Some(target) = self.0.upgrade() {
-                let mut current = target.lock().unwrap();
-                if let (Some(Ok(old)), Ok(new)) = (current.as_ref(), &value)
-                    && unchanged(old, new)
-                {
-                    return;
-                }
-                *current = Some(value);
-            }
-        }
+        self.0.lock().unwrap().value.clone()
     }
 }

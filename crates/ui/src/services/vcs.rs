@@ -1,17 +1,16 @@
-//! Runs repository queries and staging on one background thread.
+//! Runs repository queries and staging on the shared [`WorkPool`].
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Context;
 use file_types::{File, RepoPath, Rev, Revs};
-use vcs::{Commit, CommitOrder, CommitScope, Repository, RevisionRange, find_commit};
+use vcs::{Commit, CommitOrder, CommitScope, RevisionRange, find_commit};
 
-use super::{Resource, Writer};
+use super::{Resource, WorkPool};
 
 const WARM_COMMIT_LIMIT: usize = 501;
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(80);
@@ -84,70 +83,67 @@ impl RepoCache {
     }
 }
 
-type SharedCache = Arc<Mutex<Option<RepoCache>>>;
-type PendingSearch = (PathBuf, String, usize, Writer<Vec<Commit>>);
+type SharedCache = Arc<Mutex<(u64, Option<RepoCache>)>>;
 type FilesFn = Box<dyn FnMut(&Path, &RevisionRange) -> Result<Vec<File>, String> + Send>;
 type CommitsFn = Box<dyn FnMut(&Path, CommitScope, usize) -> Result<Vec<Commit>, String> + Send>;
 
-enum Request {
-    ListFiles(PathBuf, RevisionRange, Writer<Vec<File>>),
-    ListCommits(PathBuf, CommitScope, usize, usize, Writer<Vec<Commit>>),
-    ListRefs(PathBuf, Writer<Vec<Commit>>),
-    SearchCommits(Option<PendingSearch>),
-    WarmCommits(PathBuf),
-    ResolveCommits(PathBuf, Vec<String>, Writer<Vec<Commit>>),
-    ToggleStage(RepoPath, Rev),
-}
-
+#[derive(Clone)]
 enum Backend {
-    Git(Option<Box<(PathBuf, Repository)>>),
-    Fake(FilesFn, CommitsFn),
+    Git,
+    Fake {
+        files: Arc<Mutex<FilesFn>>,
+        commits: Arc<Mutex<CommitsFn>>,
+    },
 }
 
-/// Lists changed files, lists commits, searches history, and toggles staging on one `"vcs"` thread.
+#[derive(Default)]
+struct StageQueue {
+    pending: VecDeque<(RepoPath, Rev)>,
+    running: bool,
+}
+
+/// Lists changed files, lists commits, searches history, and toggles staging on a [`WorkPool`].
 pub struct VcsService {
-    requests: Sender<Request>,
-    pending_jobs: Arc<AtomicUsize>,
+    pool: WorkPool,
+    backend: Backend,
+    debounce: Duration,
     cache: SharedCache,
+    stage_queue: Arc<Mutex<StageQueue>>,
+    search_gen: Arc<AtomicU64>,
 }
 
 impl VcsService {
-    pub fn start(redraw: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::spawn(redraw, SEARCH_DEBOUNCE, Backend::Git(None))
+    /// Creates a [`VcsService`] sharing `pool` backed by Git repositories.
+    pub fn new(pool: WorkPool) -> Self {
+        Self::build(pool, SEARCH_DEBOUNCE, Backend::Git)
     }
 
+    /// Creates a [`VcsService`] sharing `pool` with fake callbacks.
     pub fn fake(
-        redraw: impl Fn() + Send + Sync + 'static,
+        pool: WorkPool,
         list_files: impl FnMut(&Path, &RevisionRange) -> Result<Vec<File>, String> + Send + 'static,
         list_commits: impl FnMut(&Path, CommitScope, usize) -> Result<Vec<Commit>, String>
         + Send
         + 'static,
     ) -> Self {
-        Self::spawn(
-            redraw,
+        Self::build(
+            pool,
             Duration::ZERO,
-            Backend::Fake(Box::new(list_files), Box::new(list_commits)),
+            Backend::Fake {
+                files: Arc::new(Mutex::new(Box::new(list_files))),
+                commits: Arc::new(Mutex::new(Box::new(list_commits))),
+            },
         )
     }
 
-    fn spawn(
-        redraw: impl Fn() + Send + Sync + 'static,
-        debounce: Duration,
-        backend: Backend,
-    ) -> Self {
-        let redraw: Arc<dyn Fn() + Send + Sync> = Arc::new(redraw);
-        let pending_jobs = Arc::new(AtomicUsize::new(0));
-        let cache: SharedCache = Arc::new(Mutex::new(None));
-        let (requests, rx) = channel();
-        let (pending, worker_cache) = (Arc::clone(&pending_jobs), Arc::clone(&cache));
-        thread::Builder::new()
-            .name("vcs".to_owned())
-            .spawn(move || worker(backend, rx, debounce, &worker_cache, &redraw, &pending))
-            .expect("the vcs thread starts");
+    fn build(pool: WorkPool, debounce: Duration, backend: Backend) -> Self {
         Self {
-            requests,
-            pending_jobs,
-            cache,
+            pool,
+            backend,
+            debounce,
+            cache: Arc::new(Mutex::new((0, None))),
+            stage_queue: Arc::new(Mutex::new(StageQueue::default())),
+            search_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -156,13 +152,29 @@ impl VcsService {
             self.cache
                 .lock()
                 .unwrap()
+                .1
                 .as_ref()
                 .filter(|e| e.matches(repo))?,
         )
     }
 
     pub fn list_files(&self, repo: &Path, range: RevisionRange) -> Resource<Vec<File>> {
-        self.request(|out| Request::ListFiles(repo.to_path_buf(), range, out))
+        let repo = repo.to_path_buf();
+        let pool = self.pool.clone();
+        let backend = self.backend.clone();
+        Resource::spawn(&self.pool, move || match &backend {
+            Backend::Git => {
+                tracing::info!("listing files");
+                let mut r = pool.checkout_repo(&repo).map_err(|e| format!("{e:#}"))?;
+                let files = r
+                    .get_changed_files(&range, &[])
+                    .context("listing changed files and line counts")
+                    .map_err(|e| format!("{e:#}"))?;
+                tracing::info!(count = files.len(), "listed files");
+                Ok(files)
+            }
+            Backend::Fake { files, .. } => (files.lock().unwrap())(&repo, &range),
+        })
     }
 
     pub fn list_commits(
@@ -177,14 +189,40 @@ impl VcsService {
         {
             return Resource::ready(Ok(page));
         }
-        self.request(|out| Request::ListCommits(repo.to_path_buf(), scope, skip, limit, out))
+        let repo = repo.to_path_buf();
+        let pool = self.pool.clone();
+        let backend = self.backend.clone();
+        let cache = Arc::clone(&self.cache);
+        let epoch = cache.lock().unwrap().0;
+        Resource::spawn(&self.pool, move || {
+            let (root, commits) = list_page(&pool, &backend, &repo, scope, skip, limit)?;
+            if skip == 0 {
+                let mut guard = cache.lock().unwrap();
+                if guard.0 == epoch {
+                    RepoCache::slot(&mut guard.1, &repo, &root).store_page(scope, limit, &commits);
+                }
+            }
+            Ok(commits)
+        })
     }
 
     pub fn list_refs(&self, repo: &Path) -> Resource<Vec<Commit>> {
         if let Some(refs) = self.cached(repo, |c| c.refs.clone()) {
             return Resource::ready(Ok(refs));
         }
-        self.request(|out| Request::ListRefs(repo.to_path_buf(), out))
+        let repo = repo.to_path_buf();
+        let pool = self.pool.clone();
+        let backend = self.backend.clone();
+        let cache = Arc::clone(&self.cache);
+        let epoch = cache.lock().unwrap().0;
+        Resource::spawn(&self.pool, move || {
+            let (root, refs) = list_all_refs(&pool, &backend, &repo)?;
+            let mut guard = cache.lock().unwrap();
+            if guard.0 == epoch {
+                RepoCache::slot(&mut guard.1, &repo, &root).refs = Some(refs.clone());
+            }
+            Ok(refs)
+        })
     }
 
     pub fn search_commits(
@@ -193,253 +231,214 @@ impl VcsService {
         query: String,
         limit: usize,
     ) -> Resource<Vec<Commit>> {
-        if limit == 0 || query.trim().is_empty() {
-            self.send(Request::SearchCommits(None));
+        let generation = self.search_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let trimmed = query.trim();
+        if limit == 0 || trimmed.is_empty() {
             return Resource::ready(Ok(Vec::new()));
         }
-        self.request(|out| Request::SearchCommits(Some((repo.to_path_buf(), query, limit, out))))
+        let debounce = self.debounce;
+        let repo = repo.to_path_buf();
+        let query = trimmed.to_owned();
+        let pool = self.pool.clone();
+        let backend = self.backend.clone();
+        let search_gen = Arc::clone(&self.search_gen);
+        let (resource, weak) = Resource::pending();
+        self.pool.spawn(move || {
+            if !debounce.is_zero() {
+                std::thread::sleep(debounce);
+            }
+            if weak.strong_count() == 0 || search_gen.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let value = match &backend {
+                Backend::Git => pool
+                    .checkout_repo(&repo)
+                    .and_then(|r| r.search_commits(&query, limit).map_err(anyhow::Error::from))
+                    .map_err(|e| format!("{e:#}")),
+                Backend::Fake { commits, .. } => {
+                    (commits.lock().unwrap())(&repo, CommitScope::All, usize::MAX)
+                        .map(|all| fake_search(&all, &query, limit))
+                }
+            };
+            if search_gen.load(Ordering::SeqCst) == generation
+                && let Some(slot) = weak.upgrade()
+            {
+                let mut guard = slot.lock().unwrap();
+                guard.published_rev = 1;
+                guard.value = Some(value);
+                drop(guard);
+                pool.wake();
+            }
+        });
+        resource
     }
 
     pub fn warm_commits(&self, repo: &Path) {
-        self.send(Request::WarmCommits(repo.to_path_buf()));
+        let epoch = self.cache.lock().unwrap().0;
+        let repo_for_page = repo.to_path_buf();
+        let pool_for_page = self.pool.clone();
+        let backend_for_page = self.backend.clone();
+        let cache_for_page = Arc::clone(&self.cache);
+        self.pool.spawn_background(move || {
+            if let Ok((root, c)) = list_page(
+                &pool_for_page,
+                &backend_for_page,
+                &repo_for_page,
+                CommitScope::Smart,
+                0,
+                WARM_COMMIT_LIMIT,
+            ) {
+                let mut guard = cache_for_page.lock().unwrap();
+                if guard.0 == epoch {
+                    RepoCache::slot(&mut guard.1, &repo_for_page, &root).store_page(
+                        CommitScope::Smart,
+                        WARM_COMMIT_LIMIT,
+                        &c,
+                    );
+                }
+            }
+        });
+
+        let repo_for_refs = repo.to_path_buf();
+        let pool_for_refs = self.pool.clone();
+        let backend_for_refs = self.backend.clone();
+        let cache_for_refs = Arc::clone(&self.cache);
+        self.pool.spawn_background(move || {
+            if let Ok((root, refs)) =
+                list_all_refs(&pool_for_refs, &backend_for_refs, &repo_for_refs)
+            {
+                let mut guard = cache_for_refs.lock().unwrap();
+                if guard.0 == epoch {
+                    RepoCache::slot(&mut guard.1, &repo_for_refs, &root).refs = Some(refs);
+                }
+            }
+        });
     }
 
     pub fn invalidate_commits(&self) {
-        *self.cache.lock().unwrap() = None;
+        let mut guard = self.cache.lock().unwrap();
+        guard.0 += 1;
+        guard.1 = None;
     }
 
     pub fn resolve_commits(&self, repo: &Path, revs: Vec<String>) -> Resource<Vec<Commit>> {
         if let Some(resolved) = self.cached(repo, |c| c.resolve(&revs)) {
             return Resource::ready(Ok(resolved));
         }
-        self.request(|out| Request::ResolveCommits(repo.to_path_buf(), revs, out))
+        let repo = repo.to_path_buf();
+        let pool = self.pool.clone();
+        let backend = self.backend.clone();
+        Resource::spawn(&self.pool, move || match &backend {
+            Backend::Git => pool
+                .checkout_repo(&repo)
+                .and_then(|r| r.resolve_commits(&revs).map_err(anyhow::Error::from))
+                .map_err(|e| format!("{e:#}")),
+            Backend::Fake { commits, .. } => {
+                let all = (commits.lock().unwrap())(&repo, CommitScope::All, usize::MAX)?;
+                let mut out = Vec::new();
+                for rev in &revs {
+                    if let Some(c) = find_commit(rev, &all)
+                        && !out.iter().any(|s: &Commit| s.hash == c.hash)
+                    {
+                        out.push(c.clone());
+                    }
+                }
+                Ok(out)
+            }
+        })
     }
 
     pub fn toggle_stage(&self, path: &RepoPath, revs: &Revs) {
-        if matches!(revs.after, Rev::Index | Rev::Worktree) {
-            self.send(Request::ToggleStage(path.clone(), revs.after.clone()));
+        if !matches!(revs.after, Rev::Index | Rev::Worktree) {
+            return;
         }
-    }
+        let mut queue = self.stage_queue.lock().unwrap();
+        queue.pending.push_back((path.clone(), revs.after.clone()));
+        if queue.running {
+            return;
+        }
+        queue.running = true;
+        drop(queue);
 
-    pub fn is_busy(&self) -> bool {
-        self.pending_jobs.load(Ordering::SeqCst) > 0
+        let pool = self.pool.clone();
+        let backend = self.backend.clone();
+        let stage_queue = Arc::clone(&self.stage_queue);
+        self.pool.spawn(move || {
+            loop {
+                let next = {
+                    let mut queue = stage_queue.lock().unwrap();
+                    match queue.pending.pop_front() {
+                        Some(item) => item,
+                        None => {
+                            queue.running = false;
+                            return;
+                        }
+                    }
+                };
+                if matches!(backend, Backend::Git)
+                    && let Ok(repo) = pool.checkout_repo(next.0.root())
+                {
+                    let _ = match next.1 {
+                        Rev::Index => repo.unstage(next.0.as_str()),
+                        Rev::Worktree => repo.stage(next.0.as_str()),
+                        Rev::Conflict(_) | Rev::Commit(_) => Ok(()),
+                    };
+                }
+            }
+        });
     }
-
-    fn request<T>(&self, make: impl FnOnce(Writer<T>) -> Request) -> Resource<T> {
-        let (resource, out) = Resource::pending();
-        self.send(make(out));
-        resource
-    }
-
-    fn send(&self, request: Request) {
-        self.pending_jobs.fetch_add(1, Ordering::SeqCst);
-        self.requests
-            .send(request)
-            .expect("the vcs thread is running");
-    }
-}
-
-fn open_repo<'a>(
-    cached: &'a mut Option<Box<(PathBuf, Repository)>>,
-    path: &Path,
-) -> Result<&'a mut Repository, String> {
-    if !cached
-        .as_deref()
-        .is_some_and(|(k, r)| k == path || r.repo_path().root == path)
-    {
-        let r = Repository::open(path)
-            .context("opening a repository")
-            .map_err(|e| format!("{e:#}"))?;
-        *cached = Some(Box::new((path.to_path_buf(), r)));
-    }
-    Ok(&mut cached.as_deref_mut().expect("just populated").1)
 }
 
 fn list_page(
-    b: &mut Backend,
+    pool: &WorkPool,
+    b: &Backend,
     repo: &Path,
     scope: CommitScope,
     skip: usize,
     limit: usize,
 ) -> Result<(PathBuf, Vec<Commit>), String> {
     match b {
-        Backend::Git(c) => {
-            let r = open_repo(c, repo)?;
+        Backend::Git => {
+            let r = pool.checkout_repo(repo).map_err(|e| format!("{e:#}"))?;
+            let root = r.repo_path().root.clone();
+            let commits = r
+                .list_commits(CommitOrder::Topological, scope, skip, limit)
+                .map_err(|e| format!("{e:#}"))?;
+            Ok((root, commits))
+        }
+        Backend::Fake { commits, .. } => {
+            let listed = (commits.lock().unwrap())(repo, scope, skip.saturating_add(limit))?;
             Ok((
-                r.repo_path().root.clone(),
-                r.list_commits(CommitOrder::Topological, scope, skip, limit)
-                    .map_err(|e| format!("{e:#}"))?,
+                repo.to_path_buf(),
+                listed.into_iter().skip(skip).take(limit).collect(),
             ))
         }
-        Backend::Fake(_, f) => Ok((
-            repo.to_path_buf(),
-            f(repo, scope, skip.saturating_add(limit))?
-                .into_iter()
-                .skip(skip)
-                .take(limit)
-                .collect(),
-        )),
     }
 }
 
-fn list_all_refs(b: &mut Backend, repo: &Path) -> Result<(PathBuf, Vec<Commit>), String> {
+fn list_all_refs(
+    pool: &WorkPool,
+    b: &Backend,
+    repo: &Path,
+) -> Result<(PathBuf, Vec<Commit>), String> {
     match b {
-        Backend::Git(c) => {
-            let r = open_repo(c, repo)?;
+        Backend::Git => {
+            let r = pool.checkout_repo(repo).map_err(|e| format!("{e:#}"))?;
+            let root = r.repo_path().root.clone();
+            let refs = r.list_refs().map_err(|e| format!("{e:#}"))?;
+            Ok((root, refs))
+        }
+        Backend::Fake { commits, .. } => {
+            let listed = (commits.lock().unwrap())(repo, CommitScope::All, usize::MAX)?;
             Ok((
-                r.repo_path().root.clone(),
-                r.list_refs().map_err(|e| format!("{e:#}"))?,
+                repo.to_path_buf(),
+                listed
+                    .into_iter()
+                    .filter(|c| {
+                        !c.branches.is_empty() || !c.remotes.is_empty() || !c.tags.is_empty()
+                    })
+                    .collect(),
             ))
-        }
-        Backend::Fake(_, f) => Ok((
-            repo.to_path_buf(),
-            f(repo, CommitScope::All, usize::MAX)?
-                .into_iter()
-                .filter(|c| !c.branches.is_empty() || !c.remotes.is_empty() || !c.tags.is_empty())
-                .collect(),
-        )),
-    }
-}
-
-fn worker(
-    mut backend: Backend,
-    requests: Receiver<Request>,
-    debounce: Duration,
-    cache: &SharedCache,
-    redraw: &Arc<dyn Fn() + Send + Sync>,
-    pending_jobs: &AtomicUsize,
-) {
-    let mut pending_search: Option<(Instant, PendingSearch)> = None;
-    let finish_search = |b: &mut Backend, (repo, q, limit, out): PendingSearch| {
-        out.fill(|| match b {
-            Backend::Git(c) => open_repo(c, &repo)?
-                .search_commits(&q, limit)
-                .map_err(|e| format!("{e:#}")),
-            Backend::Fake(_, f) => Ok(fake_search(
-                &f(&repo, CommitScope::All, usize::MAX)?,
-                &q,
-                limit,
-            )),
-        });
-        redraw();
-        pending_jobs.fetch_sub(1, Ordering::SeqCst);
-    };
-
-    loop {
-        let next = match pending_search.as_ref() {
-            None => requests.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some((at, _)) => requests.recv_timeout(at.saturating_duration_since(Instant::now())),
-        };
-        match next {
-            Ok(Request::SearchCommits(replacement)) => {
-                if pending_search.take().is_some() {
-                    pending_jobs.fetch_sub(1, Ordering::SeqCst);
-                }
-                match replacement {
-                    None => {
-                        pending_jobs.fetch_sub(1, Ordering::SeqCst);
-                    }
-                    Some(s) if debounce.is_zero() => finish_search(&mut backend, s),
-                    Some(s) => pending_search = Some((Instant::now() + debounce, s)),
-                }
-            }
-            Ok(req) => {
-                if dispatch(&mut backend, cache, req) {
-                    redraw();
-                }
-                pending_jobs.fetch_sub(1, Ordering::SeqCst);
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                if let Some((_, s)) = pending_search.take() {
-                    finish_search(&mut backend, s);
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-    }
-}
-
-fn dispatch(b: &mut Backend, cache: &SharedCache, req: Request) -> bool {
-    match req {
-        Request::ListFiles(repo, range, out) => {
-            out.fill(|| match b {
-                Backend::Git(c) => {
-                    tracing::info!("listing files");
-                    let files = open_repo(c, &repo)?
-                        .get_changed_files(&range, &[])
-                        .context("listing changed files and line counts")
-                        .map_err(|e| format!("{e:#}"))?;
-                    tracing::info!(count = files.len(), "listed files");
-                    Ok(files)
-                }
-                Backend::Fake(f, _) => f(&repo, &range),
-            });
-            true
-        }
-        Request::ListCommits(repo, scope, skip, limit, out) => {
-            out.fill(|| {
-                let (root, commits) = list_page(b, &repo, scope, skip, limit)?;
-                if skip == 0 {
-                    RepoCache::slot(&mut cache.lock().unwrap(), &repo, &root)
-                        .store_page(scope, limit, &commits);
-                }
-                Ok(commits)
-            });
-            true
-        }
-        Request::ListRefs(repo, out) => {
-            out.fill(|| {
-                let (root, refs) = list_all_refs(b, &repo)?;
-                RepoCache::slot(&mut cache.lock().unwrap(), &repo, &root).refs = Some(refs.clone());
-                Ok(refs)
-            });
-            true
-        }
-        Request::SearchCommits(_) => unreachable!(),
-        Request::WarmCommits(repo) => {
-            if let Ok((root, c)) = list_page(b, &repo, CommitScope::Smart, 0, WARM_COMMIT_LIMIT) {
-                RepoCache::slot(&mut cache.lock().unwrap(), &repo, &root).store_page(
-                    CommitScope::Smart,
-                    WARM_COMMIT_LIMIT,
-                    &c,
-                );
-            }
-            if let Ok((root, refs)) = list_all_refs(b, &repo) {
-                RepoCache::slot(&mut cache.lock().unwrap(), &repo, &root).refs = Some(refs);
-            }
-            false
-        }
-        Request::ResolveCommits(repo, revs, out) => {
-            out.fill(|| match b {
-                Backend::Git(c) => open_repo(c, &repo)?
-                    .resolve_commits(&revs)
-                    .map_err(|e| format!("{e:#}")),
-                Backend::Fake(_, f) => {
-                    let all = f(&repo, CommitScope::All, usize::MAX)?;
-                    let mut out = Vec::new();
-                    for rev in &revs {
-                        if let Some(c) = find_commit(rev, &all)
-                            && !out.iter().any(|s: &Commit| s.hash == c.hash)
-                        {
-                            out.push(c.clone());
-                        }
-                    }
-                    Ok(out)
-                }
-            });
-            true
-        }
-        Request::ToggleStage(path, after) => {
-            if let Backend::Git(c) = b
-                && let Ok(r) = open_repo(c, path.root())
-            {
-                let _ = match after {
-                    Rev::Index => r.unstage(path.as_str()),
-                    Rev::Worktree => r.stage(path.as_str()),
-                    Rev::Conflict(_) | Rev::Commit(_) => Ok(()),
-                };
-            }
-            false
         }
     }
 }

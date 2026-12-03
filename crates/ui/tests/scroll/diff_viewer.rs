@@ -10,7 +10,7 @@ use ui::components::{Context, Explorer, Ui, UiProps};
 use ui::services::DiffService;
 use ui::services::watcher::WatcherService;
 
-use crate::fake_services::{fake_diff, wait_diff};
+use crate::fake_services::{fake_diff, test_pool, wait_pool};
 
 fn file(path: &str) -> file_types::File {
     file_types::File::unchanged_path(
@@ -54,7 +54,7 @@ fn with_response_at(
     width: u16,
     height: u16,
 ) -> Harness {
-    let (diff, redraws) = fake_diff(vec![content]);
+    let (diff, pool, redraws) = fake_diff(vec![content]);
     let mut harness =
         Harness::new::<DiffViewer>(DiffViewerProps {}, width, height).provide::<Ui>(Context {
             theme: Rc::new(Theme::DARK),
@@ -62,7 +62,7 @@ fn with_response_at(
             diff: Some(diff.clone()),
             ..Context::default()
         });
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     harness
 }
 
@@ -130,7 +130,7 @@ fn no_file_shows_welcome() {
 #[test]
 fn a_file_that_cannot_be_read_says_why() {
     let selected = file("selected.rs");
-    let (diff, redraws) = fake_diff(Vec::new());
+    let (diff, pool, redraws) = fake_diff(Vec::new());
     let mut harness =
         Harness::new::<DiffViewer>(DiffViewerProps {}, 60, 10).provide::<Ui>(Context {
             theme: Rc::new(Theme::DARK),
@@ -138,7 +138,7 @@ fn a_file_that_cannot_be_read_says_why() {
             diff: Some(diff.clone()),
             ..Context::default()
         });
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
 
     assert!(
         harness.screen_line(1).contains("cannot read selected.rs"),
@@ -152,19 +152,14 @@ fn the_previous_file_is_hidden_while_the_next_one_loads() {
     let first = file("first.rs");
     let second = file("second.rs");
     let (release, released) = mpsc::channel::<()>();
-    let (redraw, redraws) = mpsc::channel();
-    let diff = Rc::new(DiffService::fake(
-        move || {
-            let _ = redraw.send(());
-        },
-        move |file| {
-            if file.path().as_str() == "second.rs" {
-                released.recv().unwrap();
-            }
-            let text = format!("{} body", file.path().as_str().trim_end_matches(".rs"));
-            Ok(make_single_with_text(file.clone(), &text))
-        },
-    ));
+    let (pool, redraws) = test_pool();
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
+        if file.path().as_str() == "second.rs" {
+            released.recv().unwrap();
+        }
+        let text = format!("{} body", file.path().as_str().trim_end_matches(".rs"));
+        Ok(make_single_with_text(file.clone(), &text))
+    }));
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<ViewerHost>(
         ViewerHostProps {
@@ -175,7 +170,7 @@ fn the_previous_file_is_hidden_while_the_next_one_loads() {
         60,
         10,
     );
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     assert!(harness.screen().join("\n").contains("first body"));
 
     harness.set_props::<ViewerHost>(ViewerHostProps {
@@ -189,7 +184,7 @@ fn the_previous_file_is_hidden_while_the_next_one_loads() {
     assert!(!text.contains("first body"), "got {text:?}");
 
     release.send(()).unwrap();
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     let text = harness.screen().join("\n");
     assert!(text.contains("second body"), "got {text:?}");
     assert!(!text.contains("first body"), "got {text:?}");
@@ -198,7 +193,7 @@ fn the_previous_file_is_hidden_while_the_next_one_loads() {
 #[test]
 fn a_worktree_change_refreshes_the_selected_file() {
     let selected = file("selected.rs");
-    let (diff, redraws) = fake_diff(vec![
+    let (diff, pool, redraws) = fake_diff(vec![
         make_single_with_text(selected.clone(), "before refresh"),
         make_single_with_text(selected.clone(), "after refresh"),
     ]);
@@ -213,7 +208,7 @@ fn a_worktree_change_refreshes_the_selected_file() {
         10,
     );
     harness.force_draw();
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     harness.force_draw().force_draw();
     assert!(harness.screen().join("\n").contains("before refresh"));
 
@@ -221,7 +216,7 @@ fn a_worktree_change_refreshes_the_selected_file() {
         worktree: true,
         ..watcher::Refresh::default()
     });
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     harness.force_draw().force_draw();
 
     let screen = harness.screen().join("\n");
@@ -364,7 +359,7 @@ fn a_diff_scroll_position_survives_switching_files() {
     let second_lines: Vec<String> = (1..=20).map(|line| format!("second {line:02}")).collect();
     let first_lines: Vec<&str> = first_lines.iter().map(String::as_str).collect();
     let second_lines: Vec<&str> = second_lines.iter().map(String::as_str).collect();
-    let (diff, redraws) = fake_diff(vec![
+    let (diff, pool, redraws) = fake_diff(vec![
         make_diff_with_lines(first.clone(), &first_lines, &first_lines),
         make_diff_with_lines(second.clone(), &second_lines, &second_lines),
         make_diff_with_lines(first.clone(), &first_lines, &first_lines),
@@ -380,7 +375,7 @@ fn a_diff_scroll_position_survives_switching_files() {
         10,
     );
     harness.force_draw();
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     harness.force_draw().force_draw();
     for _ in 0..3 {
         harness.press(crokey::key!(j)).force_draw();
@@ -393,7 +388,7 @@ fn a_diff_scroll_position_survives_switching_files() {
         watcher: Rc::clone(&watcher),
     });
     harness.force_draw();
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     harness.force_draw().force_draw();
     assert!(harness.screen_line(1).contains("second 01"));
 
@@ -403,7 +398,7 @@ fn a_diff_scroll_position_survives_switching_files() {
         watcher: Rc::clone(&watcher),
     });
     harness.force_draw();
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     harness.force_draw().force_draw();
     assert!(harness.screen_line(1).contains("first 04"));
 }
@@ -412,7 +407,7 @@ fn a_diff_scroll_position_survives_switching_files() {
 fn t_does_not_bubble_from_the_explorer_to_the_diff_viewer() {
     let file = file("test.rs");
     let content = make_diff(file.clone());
-    let (diff, redraws) = fake_diff(vec![content]);
+    let (diff, pool, redraws) = fake_diff(vec![content]);
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<ExplorerAndViewerHost>(
         ExplorerAndViewerHostProps {
@@ -428,7 +423,7 @@ fn t_does_not_bubble_from_the_explorer_to_the_diff_viewer() {
         ..Context::default()
     });
     harness.force_draw();
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     harness.force_draw().force_draw();
 
     assert_eq!(harness.focused_name(), Some("Explorer"));
@@ -453,7 +448,7 @@ fn switching_to_a_single_file_resets_scroll_and_keeps_diff_history() {
         file: single.clone(),
         lines: Arc::new(single_lines),
     });
-    let (diff, redraws) = fake_diff(vec![
+    let (diff, pool, redraws) = fake_diff(vec![
         make_diff_with_lines(first.clone(), &first_refs, &first_refs),
         single_content.clone(),
         make_diff_with_lines(first.clone(), &first_refs, &first_refs),
@@ -470,7 +465,7 @@ fn switching_to_a_single_file_resets_scroll_and_keeps_diff_history() {
         6,
     );
     harness.force_draw();
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     harness.force_draw().force_draw();
     for _ in 0..4 {
         harness.press(crokey::key!(j)).force_draw();
@@ -484,7 +479,7 @@ fn switching_to_a_single_file_resets_scroll_and_keeps_diff_history() {
         watcher: Rc::clone(&watcher),
     });
     harness.force_draw();
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     harness.force_draw().force_draw();
     assert!(harness.screen_line(1).contains("added 01"));
     for _ in 0..3 {
@@ -499,7 +494,7 @@ fn switching_to_a_single_file_resets_scroll_and_keeps_diff_history() {
         watcher: Rc::clone(&watcher),
     });
     harness.force_draw();
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     harness.force_draw().force_draw();
     assert!(harness.screen_line(1).contains("first 05"));
 
@@ -510,7 +505,7 @@ fn switching_to_a_single_file_resets_scroll_and_keeps_diff_history() {
         watcher,
     });
     harness.force_draw();
-    wait_diff(&diff, &redraws, &mut harness);
+    wait_pool(&pool, &redraws, &mut harness);
     harness.force_draw().force_draw();
     assert!(harness.screen_line(1).contains("added 01"));
 }

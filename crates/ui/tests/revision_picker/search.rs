@@ -12,7 +12,7 @@ use ui::{Commit, Theme};
 
 use crate::common::{
     PickerFixture, PickerHost, PickerHostProps, commit, decorated_commits, fake_worktree_files,
-    harness, mount_picker, press_text, selected_row_containing, wait_vcs,
+    harness, mount_picker, press_text, selected_row_containing, test_pool, wait_pool,
 };
 
 #[test]
@@ -371,11 +371,9 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
 
     let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::<ui::CommitScope>::new()));
     let calls_for_vcs = std::sync::Arc::clone(&calls);
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
+        pool.clone(),
         |_, _| Ok(Vec::new()),
         move |_, scope, limit| {
             if limit != usize::MAX {
@@ -403,7 +401,7 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
         100,
         8,
     );
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
 
     // Default scope is Smart (`[r] smart` shown in header, `stale release branch` absent).
     assert_eq!(*calls.lock().unwrap(), vec![ui::CommitScope::Smart]);
@@ -418,7 +416,7 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
     assert!(selected_row_containing(&mut h, "shared trunk base").is_some());
 
     h.press(key!(r)).force_draw();
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     assert_eq!(
         *calls.lock().unwrap(),
         vec![ui::CommitScope::Smart, ui::CommitScope::All]
@@ -504,11 +502,9 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
     let mut full_repo_history = vec![unmerged];
     full_repo_history.append(&mut smart_history.clone());
 
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
+        pool.clone(),
         |_, _| Ok(fake_worktree_files(2)),
         move |_, scope, limit| {
             let source = match scope {
@@ -537,7 +533,7 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
         110,
         10,
     );
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
 
     // Scroll down in Smart browse mode to commit #18 (`trunk-0018`) before opening search.
     for _ in 0..19 {
@@ -574,7 +570,7 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
         h.press(key!(backspace)).force_draw();
     }
     press_text(&mut h, "lovelace");
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     assert!(
         h.screen_line(2).contains("deep analytical engine commit"),
         "expected full-repo author search result beyond page 1:\n{}",
@@ -645,10 +641,8 @@ fn slash_search_with_real_vcs_preserves_commit_body_and_author_email_hits_withou
         "bot@example.com",
     );
 
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
-    let vcs = Rc::new(VcsService::start(move || {
-        let _ = redraw_tx.send(());
-    }));
+    let (pool, redraws) = test_pool();
+    let vcs = Rc::new(VcsService::new(pool.clone()));
     #[component]
     fn RealRepoPickerHost(scope: &mut Scope, repo: Rc<Path>, vcs: Rc<VcsService>) -> Node {
         let _ = scope;
@@ -676,13 +670,13 @@ fn slash_search_with_real_vcs_preserves_commit_body_and_author_email_hits_withou
         100,
         8,
     );
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     assert!(h.screen().join("\n").contains("feat: latest head"));
 
     // 1. Search by commit BODY token (`INC-94821`) that is NOT in subject, author name, date, or refs!
     h.press(key!('/')).force_draw();
     press_text(&mut h, "INC-94821");
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     assert!(
         h.screen_line(2).contains("chore: routine cleanup"),
         "commit body match from git log --grep must survive into RevisionPicker:\n{}",
@@ -698,7 +692,7 @@ fn slash_search_with_real_vcs_preserves_commit_body_and_author_email_hits_withou
         "stale body-only result must be filtered out during debounce window:\n{}",
         h.screen().join("\n")
     );
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     assert_eq!(h.screen_line(2), " No revisions match.");
 
     // 2. Search by author `<email>` (`security-team@corp.internal`) that is NOT in `commit.author` (`Plain Name`)!
@@ -706,7 +700,7 @@ fn slash_search_with_real_vcs_preserves_commit_body_and_author_email_hits_withou
         h.press(key!(backspace)).force_draw();
     }
     press_text(&mut h, "security-team@corp");
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
     assert!(
         h.screen_line(2).contains("chore: routine cleanup"),
         "author email match from git log --author must survive into RevisionPicker:\n{}",
