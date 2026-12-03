@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 
 use crate::component::Component;
 use crate::node::Part;
-use crate::runtime::{Runtime, Wake};
+use crate::runtime::{Inbox, Runtime};
 use crate::scope::ScopeId;
 
 /// The runtime the application owns. Single-threaded on the UI side, with a
@@ -125,8 +125,8 @@ impl Tree {
         self.runtime.borrow().focused.map(|node| node.scope)
     }
 
-    pub(crate) fn wake(&self) -> Arc<Wake> {
-        self.runtime.borrow().wake()
+    pub(crate) fn inbox(&self) -> Arc<Inbox> {
+        Arc::clone(&self.runtime.borrow().inbox)
     }
 
     pub(crate) fn runtime(&self) -> &Rc<RefCell<Runtime>> {

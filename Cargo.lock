@@ -297,10 +297,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "channel"
-version = "0.41.0"
-
-[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2749,7 +2745,6 @@ version = "0.41.0"
 dependencies = [
  "align",
  "anyhow",
- "channel",
  "config",
  "crokey",
  "crossterm",
@@ -2973,7 +2968,6 @@ name = "watcher"
 version = "0.41.0"
 dependencies = [
  "anyhow",
- "channel",
  "ignore",
  "notify",
  "serde",

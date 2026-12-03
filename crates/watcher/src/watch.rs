@@ -1,7 +1,7 @@
 //! The watcher thread: raw notify + bounded debounce → one Refresh per batch.
 //!
 //! Uses `notify::RecommendedWatcher` directly (pure epoll, zero idle CPU).
-//! Results are sent via an Emitter — no forwarding thread needed.
+//! Results are forwarded to a caller-provided callback — no forwarding thread needed.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use channel::Emitter;
 use notify::RecommendedWatcher;
 
 use crate::Refresh;
@@ -151,10 +150,14 @@ pub struct Subscription {
     _watcher: Arc<Mutex<RecommendedWatcher>>,
 }
 
-/// Subscribes to repository changes and sends them through `emitter`.
+/// Subscribes to repository changes and forwards each refresh to `on_refresh`.
 ///
-/// Returns an error unless the Git directories and every initial watch are ready.
-pub fn subscribe(repo_root: &Path, emitter: Emitter<Refresh>) -> anyhow::Result<Subscription> {
+/// Stops watching when `on_refresh` returns `false`. Returns an error unless the
+/// Git directories and every initial watch are ready.
+pub fn subscribe(
+    repo_root: &Path,
+    mut on_refresh: impl FnMut(Refresh) -> bool + Send + 'static,
+) -> anyhow::Result<Subscription> {
     let repo_root = repo_root.canonicalize()?;
     let worktree_git_dir = git_dirs::worktree_git_dir(&repo_root)?;
     let common_git_dir = git_dirs::common_git_dir(&worktree_git_dir)?;
@@ -212,7 +215,7 @@ pub fn subscribe(repo_root: &Path, emitter: Emitter<Refresh>) -> anyhow::Result<
                         events_lost = batch.events_lost,
                         "refresh triggered"
                     );
-                    if !emitter.send(batch.refresh) {
+                    if !on_refresh(batch.refresh) {
                         break;
                     }
                 }

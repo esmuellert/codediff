@@ -51,8 +51,7 @@ pub fn committed() -> Repo {
 
 pub fn subscribe(repo: &Repo) -> (Subscription, Receiver<Refresh>) {
     let (tx, rx) = std::sync::mpsc::channel();
-    let emitter = channel::Emitter::new(tx, std::convert::identity);
-    let watcher = watcher::subscribe(repo.path(), emitter).unwrap();
+    let watcher = watcher::subscribe(repo.path(), move |r| tx.send(r).is_ok()).unwrap();
     std::thread::sleep(Duration::from_millis(500));
     drain_events(&rx);
     (watcher, rx)

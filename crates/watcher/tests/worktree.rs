@@ -103,8 +103,7 @@ fn setup_worktree() -> (Linked, Subscription, Receiver<Refresh>) {
 
     let linked = Linked { _dir: dir, wt };
     let (tx, rx) = std::sync::mpsc::channel();
-    let emitter = channel::Emitter::new(tx, std::convert::identity);
-    let watcher = watcher::subscribe(&linked.wt, emitter).unwrap();
+    let watcher = watcher::subscribe(&linked.wt, move |r| tx.send(r).is_ok()).unwrap();
 
     (linked, watcher, rx)
 }

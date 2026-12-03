@@ -25,13 +25,10 @@ impl WatcherService {
         let observers: Arc<Mutex<Vec<Observer<Refresh>>>> = Arc::new(Mutex::new(Vec::new()));
         let hook_for_emit = Arc::clone(&on_refresh);
         let observers_for_emit = Arc::clone(&observers);
-        let subscription = watcher::subscribe(
-            repo,
-            channel::Emitter::from_fn(move |refresh| {
-                deliver(&hook_for_emit, &observers_for_emit, refresh);
-                true
-            }),
-        )?;
+        let subscription = watcher::subscribe(repo, move |refresh| {
+            deliver(&hook_for_emit, &observers_for_emit, refresh);
+            true
+        })?;
         Ok(Self {
             _subscription: Some(subscription),
             on_refresh,

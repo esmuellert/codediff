@@ -7,7 +7,7 @@ use std::thread;
 
 use crossterm::event::{self, Event};
 
-use crate::runtime::Wake;
+use crate::runtime::Inbox;
 use crate::screen::Screen;
 use crate::tree::Tree;
 
@@ -67,22 +67,22 @@ pub fn channel<E>() -> (Sender<E>, Receiver<E>) {
     (Sender { tx: tx.clone() }, Receiver { rx, tx })
 }
 
-struct WakeGuard(Arc<Wake>);
+struct WakeGuard(Arc<Inbox>);
 
 impl WakeGuard {
     fn attach<E: Send + 'static>(tree: &Tree, tx: &mpsc::Sender<LoopEvent<E>>) -> Self {
-        let wake = tree.wake();
+        let inbox = tree.inbox();
         let wake_tx = tx.clone();
-        wake.set_callback(Some(Box::new(move || {
+        inbox.set_waker(Some(Box::new(move || {
             let _ = wake_tx.send(LoopEvent::Wake);
         })));
-        Self(wake)
+        Self(inbox)
     }
 
     fn sync<E: Send + 'static>(&mut self, tree: &Tree, tx: &mpsc::Sender<LoopEvent<E>>) {
-        let current = tree.wake();
+        let current = tree.inbox();
         if !Arc::ptr_eq(&self.0, &current) {
-            self.0.set_callback(None);
+            self.0.set_waker(None);
             *self = Self::attach(tree, tx);
         }
     }
@@ -90,7 +90,7 @@ impl WakeGuard {
 
 impl Drop for WakeGuard {
     fn drop(&mut self) {
-        self.0.set_callback(None);
+        self.0.set_waker(None);
     }
 }
 

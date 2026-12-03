@@ -43,7 +43,6 @@ fn CardHost(
     rsx! {
         DiffCard {
             content: Arc::clone(content),
-            colours: Rc::default(),
             viewer_mode: *viewer_mode,
             wrap: *wrap,
             height: None,
