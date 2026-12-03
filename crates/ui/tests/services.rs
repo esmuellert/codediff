@@ -1164,3 +1164,202 @@ fn stale_in_flight_load_finishing_after_newer_refresh_never_overwrites_newer_dif
     assert!(h.screen().join("\n").contains("let fresh = 2;"));
     assert!(!h.screen().join("\n").contains("let stale = 1;"));
 }
+
+#[test]
+fn diff_service_caches_diffs_with_syntax_prefix_and_invalidates_only_mutable_revs() {
+    let pool = WorkPool::new();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let reads_in_worker = Arc::clone(&reads);
+    let syntax = Rc::new(SyntaxService::new(pool.clone()));
+
+    let worktree_file = file("src/worktree.rs");
+    let staged_file = File::unchanged_path(
+        RepoPath::new("src/staged.rs", Path::new("/repo")),
+        Revs::new(Rev::Commit(CommitHash::new("base")), Rev::Index),
+    );
+    let immutable_file = File::unchanged_path(
+        RepoPath::new("src/committed.rs", Path::new("/repo")),
+        Revs::new(
+            Rev::Commit(CommitHash::new("c1")),
+            Rev::Commit(CommitHash::new("c2")),
+        ),
+    );
+
+    let make = |f: &File, rhs: &str| {
+        let before = ["fn run() -> usize { 1 }"];
+        let after = [rhs];
+        let changed = diff::compute(&before, &after, Settings::default()).unwrap();
+        DiffContent::Diff(Diff {
+            file: f.clone(),
+            alignment: diff::align(changed, &before, &after).unwrap(),
+        })
+    };
+    let w_diff = make(&worktree_file, "fn run() -> usize { 2 }");
+    let s_diff = make(&staged_file, "fn run() -> usize { 3 }");
+    let c_diff = make(&immutable_file, "fn run() -> usize { 4 }");
+
+    let diff = Rc::new(
+        DiffService::fake(pool.clone(), move |requested| {
+            reads_in_worker.fetch_add(1, Ordering::SeqCst);
+            match requested.path().as_str() {
+                "src/worktree.rs" => Ok(w_diff.clone()),
+                "src/staged.rs" => Ok(s_diff.clone()),
+                "src/committed.rs" => Ok(c_diff.clone()),
+                other => Err(format!("unexpected {other}")),
+            }
+        })
+        .with_syntax(&syntax),
+    );
+
+    let w1 = eval_promise(&pool, {
+        let d = Rc::clone(&diff);
+        let f = worktree_file.clone();
+        move |r| d.compute(f, r)
+    })
+    .unwrap()
+    .unwrap();
+    let s1 = eval_promise(&pool, {
+        let d = Rc::clone(&diff);
+        let f = staged_file.clone();
+        move |r| d.compute(f, r)
+    })
+    .unwrap()
+    .unwrap();
+    let c1 = eval_promise(&pool, {
+        let d = Rc::clone(&diff);
+        let f = immutable_file.clone();
+        move |r| d.compute(f, r)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+
+    // Repeat loads hit cache with identical Arc and zero extra worker reads.
+    let w2 = eval_promise(&pool, {
+        let d = Rc::clone(&diff);
+        let f = worktree_file.clone();
+        move |r| d.compute(f, r)
+    })
+    .unwrap()
+    .unwrap();
+    assert!(Arc::ptr_eq(&w1, &w2));
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+
+    // Worktree-only invalidation evicts `worktree.rs`, preserving `staged.rs` and `committed.rs`.
+    diff.invalidate(watcher::Refresh {
+        worktree: true,
+        ..watcher::Refresh::default()
+    });
+    let _w3 = eval_promise(&pool, {
+        let d = Rc::clone(&diff);
+        let f = worktree_file.clone();
+        move |r| d.compute(f, r)
+    });
+    let s3 = eval_promise(&pool, {
+        let d = Rc::clone(&diff);
+        let f = staged_file.clone();
+        move |r| d.compute(f, r)
+    })
+    .unwrap()
+    .unwrap();
+    let c3 = eval_promise(&pool, {
+        let d = Rc::clone(&diff);
+        let f = immutable_file.clone();
+        move |r| d.compute(f, r)
+    })
+    .unwrap()
+    .unwrap();
+    assert!(Arc::ptr_eq(&s1, &s3));
+    assert!(Arc::ptr_eq(&c1, &c3));
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+
+    // Staging invalidation (`invalidate_mutable`) evicts worktree + index while keeping Commit..Commit.
+    diff.invalidate_mutable();
+    let _w4 = eval_promise(&pool, {
+        let d = Rc::clone(&diff);
+        move |r| d.compute(worktree_file, r)
+    });
+    let _s4 = eval_promise(&pool, {
+        let d = Rc::clone(&diff);
+        move |r| d.compute(staged_file, r)
+    });
+    let c4 = eval_promise(&pool, {
+        let d = Rc::clone(&diff);
+        move |r| d.compute(immutable_file, r)
+    })
+    .unwrap()
+    .unwrap();
+    assert!(Arc::ptr_eq(&c1, &c4));
+    assert_eq!(reads.load(Ordering::SeqCst), 6);
+}
+
+#[test]
+fn large_file_populates_viewport_syntax_prefix_synchronously_on_frame_zero() {
+    let lines: Vec<String> = (0..1_500)
+        .map(|index| format!("pub fn item_{index}(value: usize) -> usize {{ value + {index} }}"))
+        .collect();
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let changed = diff::compute(&refs, &refs, Settings::default()).unwrap();
+    let big_diff = DiffContent::Diff(Diff {
+        file: file("src/large.rs"),
+        alignment: diff::align(changed, &refs, &refs).unwrap(),
+    });
+
+    let pool = WorkPool::new();
+    let syntax = Rc::new(SyntaxService::new(pool.clone()));
+    let diff = Rc::new(
+        DiffService::fake(pool.clone(), move |_| Ok(big_diff.clone())).with_syntax(&syntax),
+    );
+
+    let loaded = eval_promise(&pool, {
+        let d = Rc::clone(&diff);
+        move |r| d.compute(file("src/large.rs"), r)
+    })
+    .unwrap()
+    .unwrap();
+
+    #[component]
+    fn CachedSpansHost(
+        scope: &mut Scope,
+        syntax: Rc<SyntaxService>,
+        diff: Rc<DiffService>,
+        content: Arc<DiffContent>,
+        out: Rc<RefCell<ui::services::SideSpans>>,
+    ) -> Node {
+        let spans = SyntaxService::use_cached_spans(scope, Some(syntax), Some(diff), Some(content));
+        *out.borrow_mut() = spans;
+        rsx! { Column {} }
+    }
+
+    let out = Rc::new(RefCell::new(Rc::new([
+        Rc::new(Vec::new()),
+        Rc::new(Vec::new()),
+    ])));
+    let mut h = Harness::new::<CachedSpansHost>(
+        CachedSpansHostProps {
+            syntax: Rc::clone(&syntax),
+            diff: Rc::clone(&diff),
+            content: Arc::clone(&loaded),
+            out: Rc::clone(&out),
+        },
+        1,
+        1,
+    );
+    // Frame 0 (before waiting for background SyntaxService chunks) already has 250 lines!
+    h.force_draw();
+    {
+        let immediate = out.borrow();
+        assert_eq!(immediate[0].len(), 250);
+        assert_eq!(immediate[1].len(), 250);
+        assert!(!immediate[0][0].is_empty());
+        assert!(!immediate[1][249].is_empty());
+    }
+
+    // After background chunking finishes, all 1,500 lines are highlighted.
+    wait_harness(&pool, &mut h);
+    let full = out.borrow();
+    assert_eq!(full[0].len(), 1_500);
+    assert_eq!(full[1].len(), 1_500);
+    assert!(!full[1][1_499].is_empty());
+}
+

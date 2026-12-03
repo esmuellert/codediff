@@ -72,20 +72,20 @@ pub fn main(
     let pool = WorkPool::new();
     let vcs_service = VcsService::new(pool.clone(), repository);
     let vcs = Rc::new(vcs_service.clone());
-    let diff = Rc::new(DiffService::new(
-        pool.clone(),
-        repo_root.clone(),
-        diff_settings,
-    ));
-    let syntax = Rc::new(SyntaxService::new(pool));
+    let syntax = Rc::new(SyntaxService::new(pool.clone()));
+    let diff_service =
+        DiffService::new(pool, repo_root.clone(), diff_settings).with_syntax(&syntax);
+    let diff = Rc::new(diff_service.clone());
 
     let vcs_for_watcher = vcs_service;
+    let diff_for_watcher = diff_service;
     let watcher = Rc::new(
         WatcherService::start(&repo_root, move |refresh| {
+            vcs_for_watcher.invalidate(refresh);
             if refresh.head || refresh.refs {
-                vcs_for_watcher.invalidate_commits();
                 vcs_for_watcher.prefetch_commits();
             }
+            diff_for_watcher.invalidate(refresh);
         })
         .map_err(std::io::Error::other)?,
     );
