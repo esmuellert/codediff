@@ -142,6 +142,7 @@ mod tests {
             subject: subject.to_owned(),
             author: "Alice".to_owned(),
             date: "2026-12-03".to_owned(),
+            timestamp: 0,
         }
     }
 

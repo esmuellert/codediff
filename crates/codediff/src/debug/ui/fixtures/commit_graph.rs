@@ -20,6 +20,7 @@ impl CommitBuilder {
                 subject: subject.to_owned(),
                 author: author.to_owned(),
                 date: date.to_owned(),
+                timestamp: 0,
             },
         }
     }

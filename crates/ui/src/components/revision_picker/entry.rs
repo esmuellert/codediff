@@ -8,8 +8,9 @@ use loom::{
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
+use super::author::{author_color, compact_author_name, graph_color_to_ratatui};
 use super::build::ListItem;
-use super::commit_graph::{CommitGraph, GraphCell, HIGHLIGHT_COLOR, Spotlight, SymbolSet};
+use super::commit_graph::{CommitGraph, GraphCell, GraphColor, Spotlight, SymbolSet};
 use crate::Commit;
 use crate::components::context::Ui;
 use crate::theme::{Rgb, Theme, blend};
@@ -53,35 +54,13 @@ fn fg_style(base: Style, fg: Color, dimmed: bool) -> Style {
     }
 }
 
-fn pipe_style(theme: &Theme, base: Style, color_index: u8, dimmed: bool) -> Style {
-    if color_index == HIGHLIGHT_COLOR {
+fn pipe_style(theme: &Theme, base: Style, color: GraphColor, dimmed: bool) -> Style {
+    if color == GraphColor::Highlight {
         return base
             .fg(theme.line_number_current.fg.unwrap_or(theme.tree.name))
             .add_modifier(Modifier::BOLD);
     }
-    let palette = [
-        theme.border_focused.fg.unwrap_or(theme.tree.marker),
-        theme.change.gained,
-        theme.change.modified,
-        theme.code.keyword,
-        theme.code.property,
-        theme.change.untracked,
-    ];
-    let fg = palette
-        .get(usize::from(color_index))
-        .copied()
-        .unwrap_or(theme.tree.marker);
-    fg_style(base, fg, dimmed)
-}
-
-fn short_author(author: &str) -> &str {
-    if author.contains("github-actions") {
-        "GitHub Actions"
-    } else if author.contains("copilot") {
-        "Copilot"
-    } else {
-        author
-    }
+    fg_style(base, graph_color_to_ratatui(color, theme), dimmed)
 }
 
 fn short_date(date: &str) -> &str {
@@ -371,12 +350,17 @@ fn paint_entry(
         dimmed,
     );
 
+    let author_name = compact_author_name(&commit.author, 16);
     let texts = [
-        short_author(&commit.author),
+        author_name.as_str(),
         short_date(&commit.date),
         commit.hash.as_str(),
     ];
-    let colors = [theme.tree.name, theme.tree.heading, theme.tree.previous];
+    let colors = [
+        author_color(&commit.author, theme),
+        theme.tree.heading,
+        theme.tree.previous,
+    ];
     for index in 0..3 {
         let (field_x, field_width) = fields[index];
         if field_width > 0 {

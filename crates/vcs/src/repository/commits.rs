@@ -44,6 +44,7 @@ pub struct Commit {
     pub subject: String,
     pub author: String,
     pub date: String,
+    pub timestamp: i64,
 }
 
 impl Commit {
@@ -163,6 +164,7 @@ fn entries_to_ref_commits(entries: Vec<refs::Entry>) -> Vec<Commit> {
                     subject: entry.subject,
                     author: entry.author,
                     date: entry.date,
+                    timestamp: entry.timestamp,
                 });
                 index
             }
@@ -224,6 +226,7 @@ fn entry_to_commit(entry: Entry) -> Commit {
         subject: entry.subject,
         author: entry.author,
         date: entry.date,
+        timestamp: entry.timestamp,
     }
 }
 

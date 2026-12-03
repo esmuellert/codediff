@@ -1,6 +1,7 @@
 //! Revision picker with `/` search filtering, pinned `Working tree`, and
 //! scroll/selection restoration on search exit.
 
+mod author;
 mod build;
 pub mod commit_graph;
 mod entry;
@@ -22,6 +23,7 @@ use loom::{
 };
 
 use self::build::{ListItem, PickerPool, RevisionList, build_list};
+use self::author::author_graph_color;
 use self::commit_graph::{
     CommitGraph, DEFAULT_MAX_EDGE_SPAN, Spotlight, SpotlightTarget, SymbolSet,
 };
@@ -333,7 +335,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     let max_edge_span = usize::from(size.height).max(DEFAULT_MAX_EDGE_SPAN);
     let commits_for_graph = Rc::clone(commits);
     let graph = use_memo(scope, (Rc::clone(commits), max_edge_span), move || {
-        CommitGraph::with_max_edge_span(&commits_for_graph, max_edge_span)
+        CommitGraph::with_author_colors(&commits_for_graph, max_edge_span, author_graph_color)
     });
 
     let pool_for_list = Rc::clone(&pool);

@@ -24,6 +24,7 @@ pub fn commit(hash: &str, parents: &[&str], subject: &str) -> Commit {
         subject: subject.to_owned(),
         author: "Yanuo Ma".to_owned(),
         date: "2026-09-10".to_owned(),
+        timestamp: 0,
     }
 }
 

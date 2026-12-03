@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use file_types::CommitHash;
 use ui::Commit;
 use ui::components::revision_picker::commit_graph::{
-    CommitGraph, DEFAULT_COLOR, DEFAULT_MAX_EDGE_SPAN, GraphCell, HIGHLIGHT_COLOR, Spotlight,
+    CommitGraph, DEFAULT_MAX_EDGE_SPAN, GraphCell, GraphColor, Spotlight,
     SpotlightTarget, SymbolSet, format_cells,
 };
 
@@ -20,6 +20,7 @@ fn commit(hash: &str, parents: &[&str]) -> Commit {
         subject: format!("commit {hash}"),
         author: "Test".to_owned(),
         date: "2026-09-10".to_owned(),
+        timestamp: 0,
     }
 }
 
@@ -174,7 +175,7 @@ fn verify_graph_topology(built: &CommitGraph, commits: &[Commit], selected_hash:
     }
 }
 
-fn cell_styles(cells: &[GraphCell]) -> Vec<u8> {
+fn cell_styles(cells: &[GraphCell]) -> Vec<GraphColor> {
     let char_len = format_cells(cells).chars().count();
     let mut styles = Vec::with_capacity(cells.len() * 2);
     for cell in cells {
@@ -756,10 +757,15 @@ fn compact_baseline_box_and_branch_cases_and_lane_styles() {
         ))
     };
     assert_eq!(built.lane_count(), 2);
-    assert_eq!(styles(0), vec![0]);
-    assert_eq!(styles(1), vec![0, 1, 1]);
-    assert_eq!(styles(2), vec![0, DEFAULT_COLOR, 1]);
-    assert_eq!(styles(3), vec![0, 1, 1]);
+    let test_author = built.cells(0, &commits, None, &Spotlight::NONE, SymbolSet::BranchDrawing)[0].node_color;
+    assert!(matches!(test_author, GraphColor::Author(_)));
+    assert_eq!(styles(0), vec![test_author]);
+    assert_eq!(styles(1), vec![test_author, test_author, test_author]);
+    assert_eq!(
+        styles(2),
+        vec![test_author, GraphColor::Default, test_author]
+    );
+    assert_eq!(styles(3), vec![test_author, test_author, test_author]);
     let sel_styles = cell_styles(&built.cells(
         1,
         &commits,
@@ -769,7 +775,7 @@ fn compact_baseline_box_and_branch_cases_and_lane_styles() {
     ));
     assert_eq!(
         sel_styles,
-        vec![HIGHLIGHT_COLOR, HIGHLIGHT_COLOR, HIGHLIGHT_COLOR]
+        vec![GraphColor::Highlight, GraphColor::Highlight, GraphColor::Highlight]
     );
 }
 
