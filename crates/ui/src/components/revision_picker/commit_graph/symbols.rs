@@ -81,16 +81,6 @@ impl CommitGraph {
         index: usize,
         commits: &[Commit],
         selected_hash: Option<&str>,
-        symbol_set: SymbolSet,
-    ) -> Rc<[GraphCell]> {
-        self.spotlight_cells(index, commits, selected_hash, &Spotlight::NONE, symbol_set)
-    }
-
-    pub fn spotlight_cells(
-        &self,
-        index: usize,
-        commits: &[Commit],
-        selected_hash: Option<&str>,
         spotlight: &Spotlight,
         symbol_set: SymbolSet,
     ) -> Rc<[GraphCell]> {
@@ -120,29 +110,11 @@ impl CommitGraph {
         commits: &[Commit],
         pane_width: u16,
         selected_hash: Option<&str>,
-        symbol_set: SymbolSet,
-    ) -> Rc<[GraphCell]> {
-        self.clipped_spotlight_cells(
-            index,
-            commits,
-            pane_width,
-            selected_hash,
-            &Spotlight::NONE,
-            symbol_set,
-        )
-    }
-
-    pub fn clipped_spotlight_cells(
-        &self,
-        index: usize,
-        commits: &[Commit],
-        pane_width: u16,
-        selected_hash: Option<&str>,
         spotlight: &Spotlight,
         symbol_set: SymbolSet,
     ) -> Rc<[GraphCell]> {
         let mut tight = self
-            .spotlight_cells(index, commits, selected_hash, spotlight, symbol_set)
+            .cells(index, commits, selected_hash, spotlight, symbol_set)
             .to_vec();
         while tight.len() > 1
             && tight
@@ -194,11 +166,7 @@ impl CommitGraph {
         Rc::from(tight)
     }
 
-    pub fn continuation_cells(&self, symbol_set: SymbolSet) -> Rc<[GraphCell]> {
-        self.continuation_spotlight_cells(0, &Spotlight::NONE, symbol_set)
-    }
-
-    pub fn continuation_spotlight_cells(
+    pub fn continuation_cells(
         &self,
         commit_count: usize,
         spotlight: &Spotlight,

@@ -1,12 +1,13 @@
 //! Parent and fork-base jump stack with bounded auto-pagination.
 
-use file_types::{CommitHash, Rev};
-use loom::{ScrollHandle, ScrollOffset};
+use std::rc::Rc;
 
-use super::SCROLLOFF;
+use file_types::{CommitHash, Rev};
+use loom::{Scope, ScrollHandle, ScrollOffset, SetState, use_effect, use_layout_effect};
+
 use super::build::RevisionList;
 use super::commit_graph::CommitGraph;
-use crate::Commit;
+use super::{PickerState, SCROLLOFF};
 
 const MAX_PENDING_JUMP_BATCHES: usize = 10;
 
@@ -46,13 +47,11 @@ impl JumpHistory {
         self.pending.take().is_some()
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn jump_to_parent(
         &mut self,
         current_rev: Option<&Rev>,
         current_list: &RevisionList,
         graph: &CommitGraph,
-        commits: &[Commit],
         can_load_more: bool,
         current_scroll: ScrollOffset,
         scroll: ScrollHandle,
@@ -62,6 +61,7 @@ impl JumpHistory {
         let Rev::Commit(ref current_hash) = current_rev else {
             return None;
         };
+        let commits = &current_list.commits;
         let commit_index = commits
             .iter()
             .position(|entry| entry.hash == *current_hash)?;
@@ -170,6 +170,84 @@ impl JumpHistory {
             active.batches_used += 1;
         }
     }
+}
+
+pub(super) fn use_pending_jump(
+    scope: &mut Scope,
+    picker: &PickerState,
+    list: &Rc<RevisionList>,
+    load_more: Option<Rc<dyn Fn()>>,
+    scroll: ScrollHandle,
+    set_picker: SetState<PickerState>,
+) {
+    let filtering = !picker.query.trim().is_empty();
+    let commits_len = list.commits.len();
+    let pending_jump = picker.jump.pending.clone();
+    let list_for_pending = Rc::clone(list);
+    use_layout_effect(
+        scope,
+        (pending_jump.clone(), commits_len, filtering),
+        move || {
+            if pending_jump.is_none() {
+                return;
+            }
+            if filtering {
+                set_picker.update(|state| {
+                    state.jump.cancel_pending();
+                });
+                return;
+            }
+            set_picker.update(|state| {
+                if let Some((candidate, target_rev)) =
+                    state.jump.resolve_pending(&list_for_pending, scroll)
+                {
+                    state.selected = candidate;
+                    state.browse_anchor = Some(target_rev);
+                }
+            });
+        },
+    );
+
+    let jump_for_fetch = picker.jump.clone();
+    let list_for_fetch = Rc::clone(list);
+    use_effect(
+        scope,
+        (
+            jump_for_fetch.pending.clone(),
+            commits_len,
+            load_more.is_some(),
+            filtering,
+        ),
+        move || {
+            if filtering {
+                return;
+            }
+            let Some(pending) = jump_for_fetch.pending.as_ref() else {
+                return;
+            };
+            match jump_for_fetch.plan_pending_fetch(
+                &list_for_fetch,
+                commits_len,
+                load_more.is_some(),
+            ) {
+                JumpFetchAction::None => {}
+                JumpFetchAction::Cancel => {
+                    set_picker.update(|state| {
+                        state.jump.cancel_pending();
+                    });
+                }
+                JumpFetchAction::LoadMore => {
+                    if let Some(load_more) = load_more {
+                        let target = pending.target.clone();
+                        set_picker.update(|state| {
+                            state.jump.mark_batch_requested(&target, commits_len);
+                        });
+                        load_more();
+                    }
+                }
+            }
+        },
+    );
 }
 
 fn projected_scroll_offset(

@@ -3,6 +3,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use file_types::CommitHash;
+
+use super::CommitGraph;
 use crate::Commit;
 
 const FOXTROT_MAX_TOPIC_COMMITS: usize = 12;
@@ -141,4 +144,112 @@ fn is_short_topic_branch<'a>(
     }
 
     visited_count > 0
+}
+
+impl CommitGraph {
+    pub fn jump_target(&self, index: usize, commits: &[Commit]) -> Option<CommitHash> {
+        let commit = commits.get(index)?;
+        if commit.parents.is_empty() {
+            return None;
+        }
+
+        if self.trunk.contains(index) {
+            if commit.parents.len() > 1 {
+                return self.trunk_merge_jump_target(index, commits);
+            }
+            return commit.parents.first().cloned();
+        }
+
+        self.side_branch_jump_target(index, commits)
+    }
+
+    fn trunk_merge_jump_target(&self, index: usize, commits: &[Commit]) -> Option<CommitHash> {
+        let commit = &commits[index];
+        let parents = &self.parent_indices[index];
+        let count = commits.len();
+        let trunk_next = self.trunk.next_index(index);
+        let side_pos = parents
+            .iter()
+            .position(|&parent_idx| (parent_idx < count).then_some(parent_idx) != trunk_next)
+            .or_else(|| (commit.parents.len() > 1).then_some(1));
+
+        if let Some(pos) = side_pos
+            && let Some((fork_index, fork_base)) =
+                self.trace_side_chain_to_trunk(parents[pos], &commit.parents[pos], commits)
+            && fork_base != commit.hash
+            && (fork_index != Some(index + 1)
+                || commit.parents.len() == 1
+                || trunk_next == fork_index)
+        {
+            return Some(fork_base);
+        }
+
+        if let Some(trunk_index) = trunk_next {
+            return Some(commits[trunk_index].hash.clone());
+        }
+        side_pos
+            .map(|pos| commit.parents[pos].clone())
+            .or_else(|| commit.parents.first().cloned())
+    }
+
+    fn side_branch_jump_target(&self, index: usize, commits: &[Commit]) -> Option<CommitHash> {
+        let first_parent = commits[index].parents.first()?;
+        let count = commits.len();
+        let first_index = self.parent_indices[index][0];
+        if first_index >= count || first_index != index + 1 || self.trunk.contains(first_index) {
+            return Some(first_parent.clone());
+        }
+
+        let mut current = first_index;
+        let mut visited = vec![false; count];
+        visited[index] = true;
+        while !visited[current] {
+            visited[current] = true;
+            let Some(parent_hash) = commits[current].parents.first() else {
+                return Some(commits[current].hash.clone());
+            };
+            let parent_index = self.parent_indices[current][0];
+            if parent_index >= count
+                || self.trunk.contains(parent_index)
+                || parent_index != current + 1
+            {
+                return Some(parent_hash.clone());
+            }
+            current = parent_index;
+        }
+        Some(first_parent.clone())
+    }
+
+    fn trace_side_chain_to_trunk(
+        &self,
+        start_index: usize,
+        start_hash: &CommitHash,
+        commits: &[Commit],
+    ) -> Option<(Option<usize>, CommitHash)> {
+        let count = commits.len();
+        if start_index >= count {
+            return Some((None, start_hash.clone()));
+        }
+        if self.trunk.contains(start_index) {
+            return Some((Some(start_index), start_hash.clone()));
+        }
+
+        let mut current = start_index;
+        let mut visited = vec![false; count];
+        while !visited[current] {
+            visited[current] = true;
+            let Some(parent_hash) = commits[current].parents.first() else {
+                return Some((Some(current), commits[current].hash.clone()));
+            };
+            let parent_index = self.parent_indices[current][0];
+            if parent_index >= count {
+                return Some((None, parent_hash.clone()));
+            }
+            if self.trunk.contains(parent_index) {
+                return Some((Some(parent_index), parent_hash.clone()));
+            }
+            current = parent_index;
+        }
+        None
+    }
 }
