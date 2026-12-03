@@ -8,7 +8,8 @@ use loom::{
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
-use super::commit_graph::{GraphCell, HIGHLIGHT_COLOR};
+use super::build::ListItem;
+use super::commit_graph::{CommitGraph, GraphCell, HIGHLIGHT_COLOR, Spotlight, SymbolSet};
 use crate::Commit;
 use crate::components::context::Ui;
 use crate::theme::{Rgb, Theme, blend};
@@ -143,12 +144,57 @@ fn entry_columns(area: Rect, graph_end: u16, has_graph: bool) -> (u16, u16, [(u1
     (text_x, right.saturating_sub(text_x), [author, date, hash])
 }
 
-pub(super) fn max_graph_width_for_pane(width: u16) -> u16 {
+fn max_graph_width_for_pane(width: u16) -> u16 {
     if width >= 18 {
         width / 3
     } else {
         6.min(width.saturating_sub(1))
     }
+}
+
+pub(super) fn hovered_graph_lane(
+    local_x: u16,
+    pane_width: u16,
+    symbol_set: SymbolSet,
+    item: Option<&ListItem>,
+    graph: &CommitGraph,
+    commits: &[Commit],
+) -> Option<usize> {
+    let Some(ListItem::Commit {
+        graph_index: Some(graph_idx),
+        ..
+    }) = item
+    else {
+        return None;
+    };
+    if local_x < 1 {
+        return None;
+    }
+    let max_graph_width = max_graph_width_for_pane(pane_width);
+    let right = 1u16.saturating_add(max_graph_width);
+    if local_x >= right {
+        return None;
+    }
+    let cells = graph.clipped_cells(
+        *graph_idx,
+        commits,
+        pane_width,
+        None,
+        &Spotlight::NONE,
+        symbol_set,
+    );
+    let offset = local_x - 1;
+    let lane = usize::from(offset / 2);
+    let cell = cells.get(lane)?;
+    if cell.node == symbol_set.fade_glyph() {
+        return graph.commit_lane(*graph_idx).filter(|&cl| cl >= lane);
+    }
+    let on_glyph = if offset.is_multiple_of(2) {
+        cell.node != " "
+    } else {
+        cell.link != " "
+    };
+    on_glyph.then_some(lane)
 }
 
 fn paint_git_graph(
@@ -191,13 +237,13 @@ fn paint_git_graph(
 
 fn paint_refs_and_subject(
     paint: &mut Paint<'_>,
-    at: (u16, u16, u16),
+    area: Rect,
     commit: &Commit,
     theme: &Theme,
     base: Style,
     dimmed: bool,
 ) {
-    let (x, y, budget) = at;
+    let (x, y, budget) = (area.x, area.y, area.width);
     if budget == 0 {
         return;
     }
@@ -318,7 +364,7 @@ fn paint_entry(
     let (text_x, text_width, fields) = entry_columns(area, graph_end, !cells.is_empty());
     paint_refs_and_subject(
         paint,
-        (text_x, area.y, text_width),
+        Rect::new(text_x, area.y, text_width, 1),
         commit,
         theme,
         base,
