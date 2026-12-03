@@ -16,7 +16,6 @@ file-types.workspace = true
 align.workspace = true
 line-index.workspace = true
 diff.workspace = true
-channel.workspace = true
 tracing.workspace = true
 watcher.workspace = true
 syntax.workspace = true

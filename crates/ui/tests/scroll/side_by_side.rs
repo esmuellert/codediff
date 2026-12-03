@@ -6,19 +6,14 @@ use std::sync::Arc;
 
 use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx, use_ref};
-use syntax::Span;
 use ui::Theme;
 use ui::components::diff_viewer::{DiffViewerContainer, DiffViewerContainerProps, ScrollPosition};
 use ui::components::{Context, Ui};
 
-use crate::fake_services::highlighted;
+use crate::fake_services::wait_pool;
 
 #[component]
-fn TestSideBySide(
-    scope: &mut Scope,
-    content: Arc<diff::DiffContent>,
-    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
-) -> Node {
+fn TestSideBySide(scope: &mut Scope, content: Arc<diff::DiffContent>) -> Node {
     let scroll_positions = use_ref(scope, HashMap::<String, ScrollPosition>::new);
     let content_id = Arc::as_ptr(content) as usize;
     let key = content.file().path().as_str().to_owned();
@@ -41,7 +36,6 @@ fn TestSideBySide(
         DiffViewerContainer {
             key: content_id,
             content: Some(Arc::clone(content)),
-            colours: colours.clone(),
             viewer_mode: file_types::ViewerMode::SideBySide,
             scroll_position: active_scroll_position,
             wrap: true,
@@ -59,7 +53,6 @@ fn TestSideBySideUnwrapped(scope: &mut Scope, content: Arc<diff::DiffContent>) -
         DiffViewerContainer {
             key: content_id,
             content: Some(Arc::clone(content)),
-            colours: Rc::default(),
             viewer_mode: file_types::ViewerMode::SideBySide,
             scroll_position,
             wrap: false,
@@ -79,23 +72,25 @@ fn make_diff(original: &[&str], modified: &[&str]) -> diff::Diff {
     diff::Diff { file, alignment }
 }
 
-fn harness_with_colours(
+fn harness_with_syntax(
     original: &[&str],
     modified: &[&str],
     width: u16,
     height: u16,
-    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
+    syntax: Option<Rc<ui::services::SyntaxService>>,
 ) -> Harness {
     let content = Arc::new(diff::DiffContent::Diff(make_diff(original, modified)));
-    Harness::new::<TestSideBySide>(TestSideBySideProps { content, colours }, width, height)
-        .provide::<Ui>(Context {
+    Harness::new::<TestSideBySide>(TestSideBySideProps { content }, width, height).provide::<Ui>(
+        Context {
             theme: Rc::new(Theme::DARK),
+            syntax,
             ..Context::default()
-        })
+        },
+    )
 }
 
 fn harness(original: &[&str], modified: &[&str], width: u16, height: u16) -> Harness {
-    harness_with_colours(original, modified, width, height, Rc::default())
+    harness_with_syntax(original, modified, width, height, None)
 }
 
 fn render(original: &[&str], modified: &[&str], width: u16, height: u16) -> Vec<String> {
@@ -162,12 +157,11 @@ fn a_divider_separates_the_two_sides() {
 
 #[test]
 fn syntax_service_colours_both_sides() {
-    let colours = highlighted(diff::DiffContent::Diff(make_diff(
-        &["fn before() {}"],
-        &["fn after() {}"],
-    )));
-    let mut harness = harness_with_colours(&["fn before() {}"], &["fn after() {}"], 40, 2, colours);
-    harness.force_draw().force_draw();
+    let pool = ui::services::WorkPool::new();
+    let syntax = Rc::new(ui::services::SyntaxService::new(pool.clone()));
+    let mut harness =
+        harness_with_syntax(&["fn before() {}"], &["fn after() {}"], 40, 2, Some(syntax));
+    wait_pool(&pool, &mut harness);
 
     let divider = (0..40)
         .find(|&x| {

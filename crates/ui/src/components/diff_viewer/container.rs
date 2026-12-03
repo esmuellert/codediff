@@ -8,6 +8,7 @@ use loom::{
     Column, ColumnProps, Layout, Node, Ref, Scope, Scroll, ScrollOffset, ScrollProps, ScrollView,
     component, rsx, use_context, use_layout_effect, use_measure, use_memo, use_scroll,
 };
+
 use syntax::Span;
 
 use super::ScrollPosition;
@@ -122,7 +123,6 @@ pub(crate) fn diff_geometry(
 pub fn DiffViewerContainer(
     scope: &mut Scope,
     content: Option<Arc<DiffContent>>,
-    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
     viewer_mode: ViewerMode,
     scroll_position: Ref<ScrollPosition>,
     wrap: bool,
@@ -137,6 +137,7 @@ pub fn DiffViewerContainer(
     let scroll_position = *scroll_position;
     let ctx = use_context::<Ui>(scope);
     let theme = &ctx.theme;
+    let colours = super::use_syntax_colours(scope, ctx.syntax.as_ref(), content.as_ref());
     let (node_ref, size) = use_measure(scope);
     let content_id = content
         .as_ref()
@@ -202,7 +203,7 @@ pub fn DiffViewerContainer(
     let listeners = use_diff_viewer_navigation(scope, scroll_handle);
     let view_node = render_view(
         content,
-        Rc::clone(colours),
+        Rc::clone(&colours),
         viewer_mode,
         geometry.as_ref(),
         visible_range,

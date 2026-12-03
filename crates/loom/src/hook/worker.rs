@@ -4,7 +4,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::runtime::{Runtime, RuntimeSender};
+use crate::runtime::{Inbox, Runtime};
 use crate::scope::ScopeId;
 
 /// The address a reply is delivered to: which scope, which effect slot, and
@@ -55,7 +55,7 @@ impl<T: Send + 'static> Promise<T> {
 pub struct Resolver<T: Send + 'static> {
     address: Address,
     effect_active: Arc<AtomicBool>,
-    sender: RuntimeSender,
+    sender: Arc<Inbox>,
     receiver_id: u64,
     _marker: PhantomData<fn(T)>,
 }
@@ -112,7 +112,7 @@ pub struct Observer<T: Send + 'static> {
     address: Address,
     effect_active: Arc<AtomicBool>,
     open: Arc<AtomicBool>,
-    sender: RuntimeSender,
+    sender: Arc<Inbox>,
     receiver_id: u64,
     _marker: PhantomData<fn(T)>,
 }
@@ -219,7 +219,7 @@ pub fn observable<T: Send + 'static>() -> (Observer<T>, Observable<T>) {
 }
 
 /// Allocates a receiver slot bound to the currently running effect.
-fn open() -> (Address, Arc<AtomicBool>, RuntimeSender, u64) {
+fn open() -> (Address, Arc<AtomicBool>, Arc<Inbox>, u64) {
     crate::current::with_mut(|rt| {
         let Some((scope, slot, generation, ref effect_active)) = rt.running_effect else {
             panic!(
@@ -242,7 +242,7 @@ fn open() -> (Address, Arc<AtomicBool>, RuntimeSender, u64) {
                 generation,
             },
             effect_active,
-            rt.sender.clone(),
+            Arc::clone(&rt.inbox),
             receiver_id,
         )
     })

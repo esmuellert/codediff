@@ -31,7 +31,6 @@ fn SideBySide(scope: &mut Scope, content: Arc<diff::DiffContent>) -> Node {
     rsx! {
         DiffViewerContainer {
             content: Some(Arc::clone(content)),
-            colours: Rc::default(),
             viewer_mode: file_types::ViewerMode::SideBySide,
             scroll_position: state,
             wrap: false,

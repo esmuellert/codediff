@@ -19,86 +19,56 @@ pub(crate) type Delivery = Box<dyn FnOnce() + Send>;
 
 type WakeFn = Box<dyn Fn() + Send + Sync>;
 
-/// Coalesces cross-thread wakeups so rapid background deliveries between two
-/// frames wake the terminal loop at most once.
-pub(crate) struct Wake {
-    pending: AtomicBool,
-    callback: Mutex<Option<WakeFn>>,
+struct InboxInner {
+    queue: Vec<Delivery>,
+    waker: Option<WakeFn>,
 }
 
-impl Wake {
-    pub fn new() -> Self {
-        Self {
-            pending: AtomicBool::new(false),
-            callback: Mutex::new(None),
-        }
-    }
-
-    /// Signals that at least one delivery is waiting.
-    pub fn signal(&self) {
-        if !self.pending.swap(true, Ordering::AcqRel)
-            && let Some(wake) = self.callback.lock().expect("wake mutex").as_ref()
-        {
-            wake();
-        }
-    }
-
-    /// Resets the coalesced flag before draining queued deliveries.
-    pub fn clear(&self) {
-        self.pending.store(false, Ordering::Release);
-    }
-
-    pub fn set_callback(&self, callback: Option<WakeFn>) {
-        *self.callback.lock().expect("wake mutex") = callback;
-        if self.pending.load(Ordering::Acquire)
-            && let Some(wake) = self.callback.lock().expect("wake mutex").as_ref()
-        {
-            wake();
-        }
-    }
-}
-
-/// Cross-thread handle used by `Resolver` and `Observer` to push deliveries
-/// onto the owning `Runtime` and wake `loom::run`.
-#[derive(Clone)]
-pub(crate) struct RuntimeSender {
-    queue: Arc<Mutex<Vec<Delivery>>>,
-    wake: Arc<Wake>,
-}
-
-impl RuntimeSender {
-    pub fn send(&self, delivery: Delivery) -> bool {
-        self.queue.lock().expect("inbox mutex").push(delivery);
-        self.wake.signal();
-        true
-    }
-}
-
+/// Cross-thread delivery queue with coalesced wakeup notifications.
 pub(crate) struct Inbox {
-    queue: Arc<Mutex<Vec<Delivery>>>,
-    wake: Arc<Wake>,
+    pending: AtomicBool,
+    inner: Mutex<InboxInner>,
 }
 
 impl Inbox {
-    fn new() -> (RuntimeSender, Self) {
-        let queue = Arc::new(Mutex::new(Vec::new()));
-        let wake = Arc::new(Wake::new());
-        (
-            RuntimeSender {
-                queue: Arc::clone(&queue),
-                wake: Arc::clone(&wake),
-            },
-            Self { queue, wake },
-        )
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            pending: AtomicBool::new(false),
+            inner: Mutex::new(InboxInner {
+                queue: Vec::new(),
+                waker: None,
+            }),
+        })
+    }
+
+    pub fn send(&self, delivery: Delivery) -> bool {
+        let mut inner = self.inner.lock().expect("inbox mutex");
+        inner.queue.push(delivery);
+        if !self.pending.swap(true, Ordering::AcqRel)
+            && let Some(waker) = inner.waker.as_ref()
+        {
+            waker();
+        }
+        true
     }
 
     pub fn is_nonempty(&self) -> bool {
-        !self.queue.lock().expect("inbox mutex").is_empty()
+        !self.inner.lock().expect("inbox mutex").queue.is_empty()
     }
 
     pub fn take(&self) -> Vec<Delivery> {
-        self.wake.clear();
-        std::mem::take(&mut *self.queue.lock().expect("inbox mutex"))
+        self.pending.store(false, Ordering::Release);
+        std::mem::take(&mut self.inner.lock().expect("inbox mutex").queue)
+    }
+
+    pub fn set_waker(&self, waker: Option<WakeFn>) {
+        let mut inner = self.inner.lock().expect("inbox mutex");
+        inner.waker = waker;
+        if self.pending.load(Ordering::Acquire)
+            && let Some(waker) = inner.waker.as_ref()
+        {
+            waker();
+        }
     }
 }
 
@@ -125,9 +95,8 @@ pub(crate) struct Runtime {
     /// Which effect slot is open, so `promise` and `observable` know their
     /// address and liveness flag. `None` outside an effect body.
     pub running_effect: Option<(ScopeId, u16, u64, Arc<AtomicBool>)>,
-    /// Cross-thread sender and inbox for `Resolver` and `Observer` deliveries.
-    pub sender: RuntimeSender,
-    pub inbox: Inbox,
+    /// Cross-thread delivery queue for `Resolver` and `Observer`.
+    pub inbox: Arc<Inbox>,
     /// Registered worker reply callbacks owned by active effect runs.
     pub receivers: HashMap<u64, Box<dyn std::any::Any>>,
     pub next_receiver_id: u64,
@@ -152,7 +121,6 @@ pub(crate) struct Offer {
 
 impl Runtime {
     pub fn new() -> Self {
-        let (sender, inbox) = Inbox::new();
         Self {
             scopes: Scopes::new(),
             hooks: HashMap::new(),
@@ -166,8 +134,7 @@ impl Runtime {
             effects: Vec::new(),
             layout_effects: Vec::new(),
             running_effect: None,
-            sender,
-            inbox,
+            inbox: Inbox::new(),
             receivers: HashMap::new(),
             next_receiver_id: 0,
             renders: 0,
@@ -176,10 +143,6 @@ impl Runtime {
             context_version: 0,
             exit: false,
         }
-    }
-
-    pub fn wake(&self) -> Arc<Wake> {
-        Arc::clone(&self.inbox.wake)
     }
 
     pub fn mount(&mut self, part: Part, parent: Option<ScopeId>) -> ScopeId {
@@ -396,14 +359,15 @@ mod tests {
 
     #[test]
     fn rapid_background_deliveries_coalesce_wakeups_until_next_frame() {
-        let (sender, inbox) = Inbox::new();
+        let inbox = Inbox::new();
         let wakes = Arc::new(AtomicUsize::new(0));
         let wakes_for_cb = Arc::clone(&wakes);
-        inbox.wake.set_callback(Some(Box::new(move || {
+        inbox.set_waker(Some(Box::new(move || {
             wakes_for_cb.fetch_add(1, Ordering::SeqCst);
         })));
 
-        let worker = sender.clone();
+        let worker = Arc::clone(&inbox);
+        let sender = Arc::clone(&inbox);
         thread::spawn(move || {
             for _ in 0..50 {
                 assert!(worker.send(Box::new(|| {})));

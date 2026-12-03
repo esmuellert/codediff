@@ -71,9 +71,10 @@ fn parse_arguments() -> anyhow::Result<Command> {
 
 fn run(repository: &Path) -> anyhow::Result<()> {
     let (refresh_sender, refresh_receiver) = mpsc::channel();
-    let emitter = channel::Emitter::new(refresh_sender, std::convert::identity);
-    let _subscription = watcher::subscribe(repository, emitter)
-        .with_context(|| format!("failed to watch {}", repository.display()))?;
+    let _subscription = watcher::subscribe(repository, move |refresh| {
+        refresh_sender.send(refresh).is_ok()
+    })
+    .with_context(|| format!("failed to watch {}", repository.display()))?;
 
     let mut stdout = BufWriter::new(io::stdout().lock());
     write_message(

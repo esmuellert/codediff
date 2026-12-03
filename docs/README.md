@@ -48,7 +48,6 @@ The watcher sends refresh categories, not a list of changed paths. Explorer resc
 | `file-types` | files, paths, revisions, content classification, and comparison modes |
 | `diff-types` | owned data structures returned by the C diff engine |
 | `vscode-diff` / `vscode-diff-sys` | safe Rust wrapper and raw FFI for the bundled C engine |
-| `channel` | typed results sent to the main loop |
 | `fixtures` | deterministic Git repositories for tests and manual checks |
 
 The dependency direction is kept acyclic. Pure model crates do not invoke Git or the terminal; `xtask lint-arch` checks the repository-specific boundaries.

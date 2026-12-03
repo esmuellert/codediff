@@ -3,16 +3,13 @@
 // Each test binary uses part of this file.
 #![allow(dead_code)]
 
-use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use diff::DiffContent;
 use file_types::File;
 use loom::testing::Harness;
-use loom::{Node, Scope, component, observable, rsx, use_effect};
-use syntax::Span;
 use ui::services::{DiffService, SyntaxService, VcsService, WorkPool};
 
 pub struct FakeServices {
@@ -119,43 +116,4 @@ pub fn wait(services: &FakeServices, harness: &mut Harness) {
 
 pub fn wait_pool(pool: &WorkPool, harness: &mut Harness) {
     wait_while(|| pool.is_busy(), harness);
-}
-
-/// The spans `SyntaxService` produces for `content`.
-pub fn highlighted(content: DiffContent) -> Rc<[Rc<Vec<Vec<Span>>>; 2]> {
-    #[component]
-    fn HighlightProbe(
-        scope: &mut Scope,
-        syntax: Rc<SyntaxService>,
-        content: Arc<DiffContent>,
-        out: Rc<RefCell<[Vec<Vec<Span>>; 2]>>,
-    ) -> Node {
-        let syntax = Rc::clone(syntax);
-        let content = Arc::clone(content);
-        let out = Rc::clone(out);
-        use_effect(scope, (), move || {
-            let (observer, chunks) = observable();
-            chunks.subscribe(move |(side, lines)| {
-                out.borrow_mut()[side as usize].extend(lines);
-            });
-            syntax.highlight(content, observer);
-        });
-        rsx! { loom::Column {} }
-    }
-
-    let pool = WorkPool::new();
-    let syntax = Rc::new(SyntaxService::new(pool.clone()));
-    let out = Rc::new(RefCell::new([Vec::new(), Vec::new()]));
-    let mut harness = Harness::new::<HighlightProbe>(
-        HighlightProbeProps {
-            syntax,
-            content: Arc::new(content),
-            out: Rc::clone(&out),
-        },
-        1,
-        1,
-    );
-    wait_pool(&pool, &mut harness);
-    let [orig, modi] = out.take();
-    Rc::new([Rc::new(orig), Rc::new(modi)])
 }

@@ -45,12 +45,12 @@ use crate::services::SyntaxService;
 
 pub(crate) type SideSpans = Rc<[Rc<Vec<Vec<Span>>>; 2]>;
 
-pub fn empty_spans() -> SideSpans {
+pub(super) fn empty_spans() -> SideSpans {
     Rc::new([Rc::new(Vec::new()), Rc::new(Vec::new())])
 }
 
 /// Streams syntax chunks for `content` via [`SyntaxService::highlight`].
-pub fn use_syntax_colours(
+pub(super) fn use_syntax_colours(
     scope: &mut Scope,
     syntax: Option<&Rc<SyntaxService>>,
     content: Option<&Arc<DiffContent>>,
@@ -104,15 +104,6 @@ pub struct ScrollPosition {
 
 type PathAndRevs = (file_types::RepoPath, file_types::Revs);
 
-#[derive(Clone)]
-struct LoadedFile(u64, Option<(PathAndRevs, Result<Arc<DiffContent>, String>)>);
-
-impl PartialEq for LoadedFile {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-
 /// Loads the selected file and refreshes it in place when disk state changes.
 fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<Result<Arc<DiffContent>, String>> {
     let selected = if ctx.directory.is_some() {
@@ -127,7 +118,9 @@ fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<Result<Arc<Diff
     let path_and_revs: Option<PathAndRevs> = selected
         .as_deref()
         .map(|file| (file.path().clone(), file.revs()));
-    let (loaded, set_loaded) = use_state(scope, || LoadedFile(0, None));
+    let (loaded, set_loaded) = use_state(scope, || {
+        None::<(PathAndRevs, Result<Arc<DiffContent>, String>)>
+    });
     let (refreshes, set_refreshes) = use_state(scope, || 0u32);
 
     let watcher = ctx.watcher.clone();
@@ -145,7 +138,7 @@ fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<Result<Arc<Diff
         });
     });
 
-    let current_content = match (&loaded.1, &path_and_revs) {
+    let current_content = match (&loaded, &path_and_revs) {
         (Some((loaded_key, Ok(current))), Some(key)) if loaded_key == key => {
             Some(Arc::clone(current))
         }
@@ -156,24 +149,18 @@ fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<Result<Arc<Diff
     let key_for_effect = path_and_revs.clone();
     use_effect(scope, (key_for_effect.clone(), refreshes), move || {
         let (Some(key), Some(file), Some(diff)) = (key_for_effect, selected, diff) else {
-            set_loaded.update(|slot| {
-                if slot.1.is_some() {
-                    *slot = LoadedFile(slot.0 + 1, None);
-                }
-            });
+            set_loaded.set(None);
             return;
         };
         let (resolver, reply) = promise();
+        let prev_arc = current_content.clone();
         reply.then(move |result| {
-            set_loaded.update(|slot| {
-                if let (Some((cur_key, Ok(cur))), Ok(next)) = (&slot.1, &result)
-                    && *cur_key == key
-                    && Arc::ptr_eq(cur, next)
-                {
-                    return;
-                }
-                *slot = LoadedFile(slot.0 + 1, Some((key, result)));
-            });
+            if let (Some(prev), Ok(next)) = (&prev_arc, &result)
+                && Arc::ptr_eq(prev, next)
+            {
+                return;
+            }
+            set_loaded.set(Some((key, result)));
         });
         match current_content {
             Some(current) => diff.refresh((*file).clone(), current, resolver),
@@ -182,7 +169,7 @@ fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<Result<Arc<Diff
     });
 
     let key = path_and_revs?;
-    match &loaded.1 {
+    match &loaded {
         Some((loaded_key, result)) if *loaded_key == key => Some(result.clone()),
         _ => None,
     }
@@ -248,7 +235,6 @@ pub fn DiffViewer(scope: &mut Scope) -> Node {
         .as_ref()
         .and_then(|result| result.as_ref().ok())
         .map(Arc::clone);
-    let colours = use_syntax_colours(scope, ctx.syntax.as_ref(), content.as_ref());
     let (viewer_mode, set_viewer_mode) = use_state(scope, || match ctx.config.ui.viewer_mode {
         config::ViewerMode::SideBySide => ViewerMode::SideBySide,
         config::ViewerMode::Inline => ViewerMode::Inline,
@@ -311,7 +297,6 @@ pub fn DiffViewer(scope: &mut Scope) -> Node {
         rsx! {
             DiffViewerContainer {
                 content,
-                colours,
                 viewer_mode,
                 scroll_position: active_scroll_position,
                 wrap,

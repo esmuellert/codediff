@@ -12,7 +12,7 @@ use loom::{
 use ui::components::border::{Border, BorderProps};
 use ui::components::diff_viewer::{
     DiffCard, DiffCardProps, DiffCards, DiffCardsProps, DiffViewer, DiffViewerContainer,
-    DiffViewerContainerProps, ScrollPosition, use_syntax_colours,
+    DiffViewerContainerProps, ScrollPosition,
 };
 use ui::components::explorer::Explorer;
 use ui::components::revision_header::RevisionHeader;
@@ -82,7 +82,6 @@ pub(super) fn StoryPreview(
     });
     let theme = *context.theme;
     let content = content.as_ref().cloned();
-    let colours = use_syntax_colours(scope, context.syntax.as_ref(), content.as_ref());
     let scroll_position = use_ref(scope, ScrollPosition::default);
     let shortcuts = if navigate.is_some() {
         vec![
@@ -136,7 +135,6 @@ pub(super) fn StoryPreview(
             DiffViewerContainer {
                 key: content.as_ref().map_or(0, |content| Arc::as_ptr(content) as usize),
                 content: content.clone(),
-                colours: Rc::clone(&colours),
                 viewer_mode: file_types::ViewerMode::SideBySide,
                 scroll_position,
                 wrap: true,
@@ -148,7 +146,6 @@ pub(super) fn StoryPreview(
             DiffViewerContainer {
                 key: content.as_ref().map_or(0, |content| Arc::as_ptr(content) as usize),
                 content: content.clone(),
-                colours: Rc::clone(&colours),
                 viewer_mode: file_types::ViewerMode::Inline,
                 scroll_position,
                 wrap: true,
@@ -159,7 +156,6 @@ pub(super) fn StoryPreview(
         StoryComponent::SingleFile => rsx! {
             DiffViewerContainer {
                 content: content.clone(),
-                colours: Rc::clone(&colours),
                 viewer_mode: file_types::ViewerMode::Single,
                 scroll_position,
                 wrap: true,
@@ -171,8 +167,7 @@ pub(super) fn StoryPreview(
             Some(content) => rsx! {
                 DiffCard {
                     content,
-                    colours: Rc::clone(&colours),
-                    viewer_mode: file_types::ViewerMode::SideBySide,
+                        viewer_mode: file_types::ViewerMode::SideBySide,
                     wrap: false,
                     height: None,
                     auto_focus: true,
