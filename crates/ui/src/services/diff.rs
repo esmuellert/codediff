@@ -1,4 +1,4 @@
-//! Loads and diffs files on the shared [`WorkPool`].
+//! Computes file diffs on the shared [`WorkPool`].
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -12,12 +12,12 @@ use super::{Resource, WorkPool};
 
 const MAX_IDLE_REPOS: usize = 4;
 
-type LoadFn = Arc<dyn Fn(&File) -> Result<DiffContent, String> + Send + Sync>;
+type ComputeFn = Arc<dyn Fn(&File) -> Result<DiffContent, String> + Send + Sync>;
 
 /// Reads file contents and computes diffs on a [`WorkPool`].
 pub struct DiffService {
     pool: WorkPool,
-    load: LoadFn,
+    compute: ComputeFn,
 }
 
 impl DiffService {
@@ -26,36 +26,36 @@ impl DiffService {
         let repos: Mutex<Vec<(PathBuf, Repository)>> = Mutex::new(Vec::new());
         Self {
             pool,
-            load: Arc::new(move |file| load_file(&repos, file, settings)),
+            compute: Arc::new(move |file| compute_file_diff(&repos, file, settings)),
         }
     }
 
-    /// Creates a [`DiffService`] sharing `pool` with a custom file loader.
+    /// Creates a [`DiffService`] sharing `pool` with a custom diff computation.
     pub fn fake(
         pool: WorkPool,
-        load: impl FnMut(&File) -> Result<DiffContent, String> + Send + 'static,
+        compute: impl FnMut(&File) -> Result<DiffContent, String> + Send + 'static,
     ) -> Self {
-        let load = Mutex::new(load);
+        let compute = Mutex::new(compute);
         Self {
             pool,
-            load: Arc::new(move |file| (load.lock().unwrap())(file)),
+            compute: Arc::new(move |file| (compute.lock().unwrap())(file)),
         }
     }
 
-    /// Starts loading and diffing `file`.
-    pub fn load(&self, file: File) -> Resource<Arc<DiffContent>> {
-        let load = Arc::clone(&self.load);
-        Resource::spawn(&self.pool, move || load(&file).map(Arc::new))
+    /// Starts reading and diffing `file`.
+    pub fn compute(&self, file: File) -> Resource<Arc<DiffContent>> {
+        let compute = Arc::clone(&self.compute);
+        Resource::spawn(&self.pool, move || compute(&file).map(Arc::new))
     }
 
-    /// Loads and diffs `file` again into an existing `resource`.
+    /// Computes `file`'s diff again into an existing `resource`.
     ///
     /// Keeps the current `Arc<DiffContent>` untouched when the text on both
     /// sides is unchanged so downstream syntax spans stay valid.
     pub fn refresh(&self, file: File, resource: &Resource<Arc<DiffContent>>) {
         let (rev, weak) = resource.next_revision();
         let pool = self.pool.clone();
-        let load = Arc::clone(&self.load);
+        let compute = Arc::clone(&self.compute);
         self.pool.spawn(move || {
             let Some(slot) = weak.upgrade() else {
                 return;
@@ -64,7 +64,7 @@ impl DiffService {
                 return;
             }
             drop(slot);
-            let value = load(&file).map(Arc::new);
+            let value = compute(&file).map(Arc::new);
             if let Some(slot) = weak.upgrade() {
                 let mut guard = slot.lock().unwrap();
                 if rev < guard.published_rev || rev < guard.latest_rev {
@@ -98,7 +98,7 @@ fn same_text(old: &DiffContent, new: &DiffContent) -> bool {
         }
 }
 
-fn load_file(
+fn compute_file_diff(
     repos: &Mutex<Vec<(PathBuf, Repository)>>,
     file: &File,
     settings: Settings,

@@ -142,7 +142,7 @@ pub fn loaded(contents: Vec<DiffContent>) -> Vec<Resource<Arc<DiffContent>>> {
         .map(|content| content.file().clone())
         .collect();
     let (diff, pool, redraws) = fake_diff(contents);
-    let loaded = files.into_iter().map(|file| diff.load(file)).collect();
+    let loaded = files.into_iter().map(|file| diff.compute(file)).collect();
     while pool.is_busy() {
         let _ = redraws.recv_timeout(Duration::from_millis(20));
     }

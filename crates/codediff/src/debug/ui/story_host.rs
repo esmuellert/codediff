@@ -145,7 +145,7 @@ pub(super) fn story_props(
             .ok_or_else(|| format!("the story has no diff for {}", file.path()))
     }));
     let syntax = Rc::new(SyntaxService::new(pool.clone()));
-    let files = opened.into_iter().map(|file| diff.load(file)).collect();
+    let files = opened.into_iter().map(|file| diff.compute(file)).collect();
     let props = StoryPreviewProps {
         definition,
         base_context: UiContext {

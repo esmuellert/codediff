@@ -68,8 +68,8 @@ fn every_open_file_gets_its_own_diff_and_colours() {
         content("a.rs", "fn main() { let value = 2; }"),
         content("b.rs", "fn main() { let other = 3; }"),
     ]);
-    let a = diff.load(file("a.rs"));
-    let b = diff.load(file("b.rs"));
+    let a = diff.compute(file("a.rs"));
+    let b = diff.compute(file("b.rs"));
     wait_until_idle(&pool, &redraws);
 
     let a_content = a.get().unwrap().unwrap();
@@ -98,8 +98,8 @@ fn every_open_file_gets_its_own_diff_and_colours() {
 fn a_file_that_cannot_be_read_reports_why_and_the_next_one_still_loads() {
     let (pool, diff, _syntax, redraws) =
         diff_and_syntax_services(vec![content("good.rs", "fn good() {}")]);
-    let bad = diff.load(file("bad.rs"));
-    let good = diff.load(file("good.rs"));
+    let bad = diff.compute(file("bad.rs"));
+    let good = diff.compute(file("good.rs"));
     wait_until_idle(&pool, &redraws);
 
     assert_eq!(
@@ -149,9 +149,9 @@ fn a_file_nobody_holds_any_more_is_not_read() {
     });
 
     // All 4 workers are occupied; `b.txt` is queued and dropped before any worker pops it.
-    let b = diff.load(file("b.txt"));
+    let b = diff.compute(file("b.txt"));
     drop(b);
-    let a = diff.load(file("a.txt"));
+    let a = diff.compute(file("a.txt"));
     released.wait();
     wait_until_idle(&pool, &redraws);
     drop(blockers);
@@ -184,7 +184,7 @@ fn refreshing_a_file_whose_text_is_the_same_keeps_its_arc_identity() {
     let text = content("a.rs", "fn main() { let value = 2; }");
     let (pool, redraws) = test_pool();
     let diff = DiffService::fake(pool.clone(), move |_| Ok(text.clone()));
-    let resource = diff.load(file("a.rs"));
+    let resource = diff.compute(file("a.rs"));
     wait_until_idle(&pool, &redraws);
     let diff_before = resource.get().unwrap().unwrap();
 
@@ -215,7 +215,7 @@ fn refreshing_a_file_whose_text_changed_replaces_its_diff_and_stops_dropped_synt
     let diff = DiffService::fake(pool.clone(), move |_| Ok(reads.pop().unwrap()));
     let syntax = SyntaxService::new(pool.clone());
 
-    let resource = diff.load(file("a.rs"));
+    let resource = diff.compute(file("a.rs"));
     wait_until_idle(&pool, &redraws);
     let old_content = resource.get().unwrap().unwrap();
     let old_spans = syntax.highlight(old_content);
@@ -285,7 +285,7 @@ fn untracked_and_deleted_files_carry_one_sided_counts() {
         .find(|file| file.path().as_str() == "picture.png")
         .expect("binary file is listed");
     let diff = DiffService::new(pool.clone(), Settings::default());
-    let binary_task = diff.load(binary);
+    let binary_task = diff.compute(binary);
     wait_until_idle(&pool, &redraws);
     assert_eq!(
         binary_task.get().unwrap().err().as_deref(),
@@ -433,7 +433,7 @@ fn commit_to_commit_listing_open_and_colour_produce_aligned_diffs_and_spans() {
         .into_iter()
         .find(|file| file.path().as_str() == "src/engine.rs")
         .expect("engine.rs listed");
-    let diff_task = diff.load(engine);
+    let diff_task = diff.compute(engine);
     wait_until_idle(&pool, &redraw_rx);
 
     let content = diff_task
@@ -837,7 +837,7 @@ fn stale_in_flight_load_finishing_after_newer_refresh_never_overwrites_newer_dif
         Ok(content("a.rs", "fn main() { let fresh = 2; }"))
     });
 
-    let resource = slow_initial.load(file("a.rs"));
+    let resource = slow_initial.compute(file("a.rs"));
     load_started_rx
         .recv_timeout(Duration::from_secs(5))
         .unwrap();
