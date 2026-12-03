@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn fake_repository_applies_pagination_ref_filtering_search_and_resolution() {
-        let history = vec![
+        let history = [
             commit("aaaa1111", "feat: add pool", &["main"], &[]),
             commit("bbbb2222", "chore: internal", &[], &[]),
             commit("cccc3333", "release v1", &[], &["v1.0.0"]),
