@@ -702,8 +702,10 @@ fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before
 #[test]
 fn invalidate_commits_discards_stale_in_flight_prefetch_commits() {
     let (started_tx, started_rx) = mpsc::channel::<()>();
-    let (release_tx, release_rx) = mpsc::channel::<()>();
-    let release_rx = Mutex::new(Some(release_rx));
+    let (release_prefetch_tx, release_prefetch_rx) = mpsc::channel::<()>();
+    let (release_fresh_tx, release_fresh_rx) = mpsc::channel::<()>();
+    let release_prefetch_rx = Mutex::new(Some(release_prefetch_rx));
+    let release_fresh_rx = Mutex::new(Some(release_fresh_rx));
     let version = Arc::new(AtomicUsize::new(1));
     let version_for_vcs = Arc::clone(&version);
     let (pool, redraws) = test_pool();
@@ -712,8 +714,12 @@ fn invalidate_commits_discards_stale_in_flight_prefetch_commits() {
         |_| Ok(Vec::new()),
         move |_, _| {
             let v = version_for_vcs.load(Ordering::SeqCst);
-            if let Some(rx) = release_rx.lock().unwrap().take() {
-                let _ = started_tx.send(());
+            if v == 1 {
+                if let Some(rx) = release_prefetch_rx.lock().unwrap().take() {
+                    let _ = started_tx.send(());
+                    let _ = rx.recv();
+                }
+            } else if let Some(rx) = release_fresh_rx.lock().unwrap().take() {
                 let _ = rx.recv();
             }
             Ok(vec![vcs::Commit {
@@ -733,16 +739,17 @@ fn invalidate_commits_discards_stale_in_flight_prefetch_commits() {
     vcs.prefetch_commits();
     started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
 
-    version.store(2, Ordering::SeqCst);
     vcs.invalidate_commits();
-    let _ = release_tx.send(());
+    let _ = release_prefetch_tx.send(());
     wait_until_idle(&pool, &redraws);
 
+    version.store(2, Ordering::SeqCst);
     let fresh = vcs.list_commits(vcs::CommitScope::Smart, 0, 10);
     assert!(
         !fresh.is_ready(),
         "stale prefetch_commits from an older epoch must not populate cache"
     );
+    let _ = release_fresh_tx.send(());
     wait_until_idle(&pool, &redraws);
     let listed = fresh.get().unwrap().unwrap();
     assert_eq!(listed[0].subject, "v2");
