@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::rc::Rc;
 
 use file_types::CommitHash;
@@ -77,7 +76,7 @@ fn HeaderHost(
     let (picking, set_picking) = use_state(scope, move || init_picking);
     let context = Context {
         theme: Rc::new(Theme::DARK),
-        repo: Rc::from(Path::new("/repos/codediff")),
+        repo_name: Some(Rc::from("codediff")),
         revision_range: revision_range.clone(),
         set_revision_range: Some(set_revision_range),
         picking,
@@ -100,28 +99,26 @@ fn mount_with_commits(
     width: u16,
 ) -> (
     Harness,
-    Rc<ui::services::VcsService>,
+    ui::services::WorkPool,
     std::sync::mpsc::Receiver<()>,
 ) {
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let (pool, redraws) = support::fake_services::test_pool();
     let vcs = Rc::new(ui::services::VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
-        |_, _| Ok(Vec::new()),
-        move |_, _, limit| Ok(commits.iter().take(limit).cloned().collect()),
+        pool.clone(),
+        |_| Ok(Vec::new()),
+        move |_, limit| Ok(commits.iter().take(limit).cloned().collect()),
     ));
     let mut harness = Harness::new::<HeaderHost>(
         HeaderHostProps {
             initial_range,
             initial_picking,
-            vcs: Rc::clone(&vcs),
+            vcs,
         },
         width,
         1,
     );
-    support::fake_services::wait_vcs(&vcs, &redraws, &mut harness);
-    (harness, vcs, redraws)
+    support::fake_services::wait_pool(&pool, &redraws, &mut harness);
+    (harness, pool, redraws)
 }
 
 fn mount(
@@ -129,7 +126,7 @@ fn mount(
     initial_picking: Option<RevisionSide>,
     width: u16,
 ) -> Harness {
-    let (harness, _vcs, _redraws) = mount_with_commits(
+    let (harness, _pool, _redraws) = mount_with_commits(
         initial_range,
         initial_picking,
         (*sample_commits()).clone(),
@@ -169,7 +166,7 @@ fn worktree_renders_from_to_semantic_icons_repo_branch_and_hides_swap() {
 
 #[test]
 fn between_and_merge_base_render_tag_and_commit_icons_and_swap() {
-    let (mut harness, vcs, redraws) = mount_with_commits(
+    let (mut harness, pool, redraws) = mount_with_commits(
         RevisionRange::Between("fb0d76c".to_owned(), "deadbee".to_owned()),
         None,
         (*sample_commits()).clone(),
@@ -181,7 +178,7 @@ fn between_and_merge_base_render_tag_and_commit_icons_and_swap() {
     assert!(before.contains(" \u{f417} deadbee ▾ "), "{before:?}");
     assert!(before.contains(" ⇄ "), "{before:?}");
     harness.click(col_of(&before, "⇄"), 0);
-    support::fake_services::wait_vcs(&vcs, &redraws, &mut harness);
+    support::fake_services::wait_pool(&pool, &redraws, &mut harness);
     let after = harness.screen_line(0);
     assert!(
         col_of(&after, "\u{f417} deadbee") < col_of(&after, "\u{f412} v0.29.0"),
@@ -290,7 +287,7 @@ fn resolves_old_tag_and_branch_beyond_first_five_hundred_commits() {
     assert_eq!(commits[620].tags, vec!["v0.1.0"]);
     commits.shrink_to_fit();
 
-    let (mut harness, _vcs, _redraws) = mount_with_commits(
+    let (mut harness, _pool, _redraws) = mount_with_commits(
         RevisionRange::Between("v0.1.0".to_owned(), "release/legacy".to_owned()),
         None,
         commits,

@@ -1,7 +1,6 @@
 //! Lazily loads the worktree changed-file summary when `RevisionPicker` needs it.
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::rc::Rc;
 
 use loom::{Scope, use_memo};
@@ -21,19 +20,12 @@ fn format_worktree_summary(count: usize) -> String {
 pub(super) fn use_worktree_summary(
     scope: &mut Scope,
     enabled: bool,
-    repo: &Rc<Path>,
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
 ) -> Option<Rc<str>> {
-    let (files, _) = use_vcs_resource(
-        scope,
-        repo,
-        enabled,
-        vcs,
-        watcher,
-        true,
-        |vcs, repo, &on| on.then(|| vcs.list_files(repo, RevisionRange::Worktree)),
-    );
+    let (files, _) = use_vcs_resource(scope, enabled, vcs, watcher, true, |vcs, &on| {
+        on.then(|| vcs.list_files(RevisionRange::Worktree))
+    });
     let summary = use_memo(scope, files.clone(), move || {
         let listed = files.as_ref()?;
         let unique: HashSet<&str> = listed.iter().map(|file| file.path().as_str()).collect();

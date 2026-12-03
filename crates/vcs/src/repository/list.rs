@@ -40,10 +40,13 @@ impl Repository {
     ///
     /// A path can occur twice when it is staged and edited again.
     pub fn get_changed_files(
-        &mut self,
+        &self,
         revision_range: &super::RevisionRange,
         pathspec: &[String],
     ) -> crate::Result<Vec<File>> {
+        if let super::Source::Fake(fake) = &self.source {
+            return fake.list_files(revision_range);
+        }
         let command = git::resolve_command(&self.repo, revision_range)?;
         let git_line_stats = read_git_line_stats(&self.repo, &command, pathspec)?;
         let files = match &command {

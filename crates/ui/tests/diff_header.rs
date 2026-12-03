@@ -88,7 +88,7 @@ fn welcome_hides_the_header_and_selected_file_opens_floating_menu_without_shifti
         File::unchanged_path(path("src/modified.rs"), revs()).set_stats(Stats::new(4, 2));
     let renamed = File::renamed(path("src/old_name.rs"), path("src/new_name.rs"), revs())
         .set_stats(Stats::new(7, 3));
-    let (diff, redraws) = fake_services::fake_diff(vec![
+    let (diff, pool, redraws) = fake_services::fake_diff(vec![
         make_diff(
             modified.clone(),
             &["left_row_1", "left_row_2"],
@@ -109,7 +109,7 @@ fn welcome_hides_the_header_and_selected_file_opens_floating_menu_without_shifti
         80,
         10,
     );
-    fake_services::wait_diff(&diff, &redraws, &mut harness);
+    fake_services::wait_pool(&pool, &redraws, &mut harness);
 
     let header = harness.screen_line(0);
     assert!(header.starts_with(" M  src/modified.rs"), "{header:?}");
@@ -146,7 +146,7 @@ fn welcome_hides_the_header_and_selected_file_opens_floating_menu_without_shifti
             ..Context::default()
         },
     });
-    fake_services::wait_diff(&diff, &redraws, &mut harness);
+    fake_services::wait_pool(&pool, &redraws, &mut harness);
     let renamed_header = harness.screen_line(0);
     assert!(
         renamed_header.starts_with(" R  src/new_name.rs ← src/old_name.rs"),
@@ -160,7 +160,7 @@ fn dropdown_items_toggle_layout_and_wrap_and_esc_or_backdrop_closes_menu() {
     let selected = File::unchanged_path(path("src/layout.rs"), revs()).set_stats(Stats::new(1, 1));
     let long_old = "OLD_START_0123456789_0123456789_0123456789_OLD_TAIL";
     let long_new = "NEW_START_0123456789_0123456789_0123456789_NEW_TAIL";
-    let (diff, redraws) =
+    let (diff, pool, redraws) =
         fake_services::fake_diff(vec![make_diff(selected.clone(), &[long_old], &[long_new])]);
     let mut harness = Harness::new::<ViewerHost>(
         ViewerHostProps {
@@ -174,7 +174,7 @@ fn dropdown_items_toggle_layout_and_wrap_and_esc_or_backdrop_closes_menu() {
         64,
         12,
     );
-    fake_services::wait_diff(&diff, &redraws, &mut harness);
+    fake_services::wait_pool(&pool, &redraws, &mut harness);
 
     let trigger_col = col_of(&harness.screen_line(0), "View ▾");
 
@@ -231,7 +231,7 @@ fn one_sided_file_dropdown_shows_all_view_options_and_pre_switches_layout() {
     let two_sided =
         File::unchanged_path(path("src/modified.rs"), revs()).set_stats(Stats::new(1, 1));
     let body = "one_sided_0123456789_0123456789_0123456789_0123456789_0123456789_TAIL";
-    let (diff, redraws) = fake_services::fake_diff(vec![
+    let (diff, pool, redraws) = fake_services::fake_diff(vec![
         single(added.clone(), &[body]),
         make_diff(two_sided.clone(), &["old_line"], &["new_line"]),
     ]);
@@ -247,7 +247,7 @@ fn one_sided_file_dropdown_shows_all_view_options_and_pre_switches_layout() {
         60,
         10,
     );
-    fake_services::wait_diff(&diff, &redraws, &mut harness);
+    fake_services::wait_pool(&pool, &redraws, &mut harness);
 
     let header = harness.screen_line(0);
     assert!(header.starts_with(" A  src/added.rs"), "{header:?}");
@@ -279,7 +279,7 @@ fn one_sided_file_dropdown_shows_all_view_options_and_pre_switches_layout() {
             ..Context::default()
         },
     });
-    fake_services::wait_diff(&diff, &redraws, &mut harness);
+    fake_services::wait_pool(&pool, &redraws, &mut harness);
     assert!(
         !harness.screen()[1..].iter().any(|line| line.contains('│')),
         "pre-selected Inline layout did not carry over to two-sided diff: {:?}",
@@ -294,7 +294,7 @@ fn directory_selection_shows_folder_path_on_left_and_dropdown_switches_cards() {
     let second =
         File::unchanged_path(path("src/components/b.rs"), revs()).set_stats(Stats::new(2, 0));
     let added = File::added(path("src/components/new.rs"), revs());
-    let (diff, redraws) = fake_services::fake_diff(vec![
+    let (diff, pool, redraws) = fake_services::fake_diff(vec![
         make_diff(first.clone(), &["old_a"], &["new_a"]),
         make_diff(second.clone(), &["old_b"], &["new_b"]),
     ]);
@@ -315,7 +315,7 @@ fn directory_selection_shows_folder_path_on_left_and_dropdown_switches_cards() {
         80,
         18,
     );
-    fake_services::wait_diff(&diff, &redraws, &mut harness);
+    fake_services::wait_pool(&pool, &redraws, &mut harness);
 
     let header = harness.screen_line(0);
     let card_header = harness.screen_line(2);
@@ -394,7 +394,7 @@ fn directory_selection_shows_folder_path_on_left_and_dropdown_switches_cards() {
 fn every_theme_highlights_open_trigger_and_menu_items_cleanly() {
     let selected = File::unchanged_path(path("src/theme.rs"), revs());
     for theme in Theme::ALL {
-        let (diff, redraws) =
+        let (diff, pool, redraws) =
             fake_services::fake_diff(vec![make_diff(selected.clone(), &["old"], &["new"])]);
         let mut harness = Harness::new::<ViewerHost>(
             ViewerHostProps {
@@ -408,7 +408,7 @@ fn every_theme_highlights_open_trigger_and_menu_items_cleanly() {
             70,
             10,
         );
-        fake_services::wait_diff(&diff, &redraws, &mut harness);
+        fake_services::wait_pool(&pool, &redraws, &mut harness);
 
         let header = harness.screen_line(0);
         let trigger_col = col_of(&header, "View ▾");

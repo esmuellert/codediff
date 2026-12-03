@@ -1,7 +1,6 @@
 //! Lazily loads commit history in 500-commit batches when `RevisionPicker` is mounted.
 
 use std::cell::Cell;
-use std::path::Path;
 use std::rc::Rc;
 
 use loom::{Scope, use_effect, use_memo, use_state};
@@ -30,11 +29,10 @@ impl PartialEq for BatchRequest {
 #[allow(clippy::type_complexity)]
 pub(super) fn use_commits(
     scope: &mut Scope,
-    repo: &Rc<Path>,
     commit_scope: CommitScope,
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
-) -> (Rc<Vec<Commit>>, Option<Rc<dyn Fn()>>) {
+) -> (Rc<Vec<Commit>>, Option<Rc<dyn Fn()>>, bool) {
     let (commits, set_commits) = use_state(scope, || Rc::new(Vec::<Commit>::new()));
     let (has_more, set_has_more) = use_state(scope, || false);
     let (refreshes, set_refreshes) = use_state(scope, || 0u32);
@@ -42,7 +40,7 @@ pub(super) fn use_commits(
 
     let watcher_for_effect = watcher.map(Rc::clone);
     let vcs_for_watcher = vcs.map(Rc::clone);
-    use_effect(scope, Rc::clone(repo), move || {
+    use_effect(scope, (), move || {
         let Some(watcher) = watcher_for_effect else {
             return;
         };
@@ -56,22 +54,17 @@ pub(super) fn use_commits(
         });
     });
 
-    let repo_for_first = Rc::clone(repo);
     let vcs_for_first = vcs.map(Rc::clone);
-    let first_batch = use_memo(
-        scope,
-        (Rc::clone(repo), commit_scope, refreshes),
-        move || {
-            vcs_for_first.map(|vcs| {
-                (
-                    vcs.list_commits(&repo_for_first, commit_scope, 0, BATCH_SIZE + 1),
-                    Cell::new(false),
-                )
-            })
-        },
-    );
+    let first_batch = use_memo(scope, (commit_scope, refreshes), move || {
+        vcs_for_first.map(|vcs| {
+            (
+                vcs.list_commits(commit_scope, 0, BATCH_SIZE + 1),
+                Cell::new(false),
+            )
+        })
+    });
 
-    // Synchronous Frame-0 read when `VcsService` already holds a prewarmed first page.
+    // Synchronous Frame-0 read when `VcsService` already holds a prefetched first page.
     let mut effective_commits = Rc::clone(&commits);
     let mut effective_has_more = has_more;
     if let Some(result) = first_batch.as_ref().as_ref().and_then(|(res, consumed)| {
@@ -111,49 +104,42 @@ pub(super) fn use_commits(
         .as_ref()
         .is_some_and(|(res, _)| res.is_ready());
 
-    // Clear any stale in-flight pagination batch when repo, scope, or refreshes advances.
-    use_effect(
-        scope,
-        (Rc::clone(repo), commit_scope, refreshes),
-        move || {
-            set_extra_batch.update(|pending| {
-                if pending.as_ref().is_some_and(|req| {
-                    req.generation != refreshes || req.commit_scope != commit_scope
-                }) {
-                    *pending = None;
-                }
-            });
-        },
-    );
+    // Clear any stale in-flight pagination batch when scope or refreshes advances.
+    use_effect(scope, (commit_scope, refreshes), move || {
+        set_extra_batch.update(|pending| {
+            if pending
+                .as_ref()
+                .is_some_and(|req| req.generation != refreshes || req.commit_scope != commit_scope)
+            {
+                *pending = None;
+            }
+        });
+    });
 
     let first_for_effect = Rc::clone(&first_batch);
-    use_effect(
-        scope,
-        (Rc::clone(repo), commit_scope, refreshes, first_ready),
-        move || {
-            let Some((res, consumed)) = first_for_effect.as_ref().as_ref() else {
-                return;
-            };
-            let Some(result) = res.take() else {
-                return;
-            };
-            consumed.set(true);
-            let Ok(mut listed) = result else {
-                set_has_more.set(false);
-                return;
-            };
-            let more = listed.len() > BATCH_SIZE;
-            if more {
-                listed.truncate(BATCH_SIZE);
+    use_effect(scope, (commit_scope, refreshes, first_ready), move || {
+        let Some((res, consumed)) = first_for_effect.as_ref().as_ref() else {
+            return;
+        };
+        let Some(result) = res.take() else {
+            return;
+        };
+        consumed.set(true);
+        let Ok(mut listed) = result else {
+            set_has_more.set(false);
+            return;
+        };
+        let more = listed.len() > BATCH_SIZE;
+        if more {
+            listed.truncate(BATCH_SIZE);
+        }
+        set_has_more.set(more);
+        set_commits.update(|current| {
+            if **current != listed {
+                *current = Rc::new(listed);
             }
-            set_has_more.set(more);
-            set_commits.update(|current| {
-                if **current != listed {
-                    *current = Rc::new(listed);
-                }
-            });
-        },
-    );
+        });
+    });
 
     let active_extra = extra_batch
         .as_ref()
@@ -199,11 +185,11 @@ pub(super) fn use_commits(
         .as_ref()
         .as_ref()
         .is_some_and(|(_, consumed)| !consumed.get());
+    let initial_loading = effective_commits.is_empty() && first_pending;
     let loading = first_pending || active_extra.is_some();
 
     let load_more = if effective_has_more && !loading {
         vcs.map(|vcs| {
-            let repo_for_more = Rc::clone(repo);
             let vcs_for_more = Rc::clone(vcs);
             let current_len = effective_commits.len();
             Rc::new(move || {
@@ -213,12 +199,8 @@ pub(super) fn use_commits(
                     }) {
                         return;
                     }
-                    let resource = vcs_for_more.list_commits(
-                        &repo_for_more,
-                        commit_scope,
-                        current_len,
-                        BATCH_SIZE + 1,
-                    );
+                    let resource =
+                        vcs_for_more.list_commits(commit_scope, current_len, BATCH_SIZE + 1);
                     *pending = Some(Rc::new(BatchRequest {
                         generation: refreshes,
                         commit_scope,
@@ -232,5 +214,5 @@ pub(super) fn use_commits(
         None
     };
 
-    (effective_commits, load_more)
+    (effective_commits, load_more, initial_loading)
 }

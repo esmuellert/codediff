@@ -1,69 +1,48 @@
-//! Highlights diffed files in chunks on one background thread.
+//! Highlights diffed files in chunks on the shared [`WorkPool`].
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, Weak};
-use std::thread;
+use std::sync::{Arc, Mutex};
 
 use diff::DiffContent;
 use file_types::DiffVersion;
 use syntax::{Clues, Engine, Highlighted, Palette, Span};
+
+use super::WorkPool;
 
 /// Lines highlighted before the interface is told.
 const CHUNK_LINES: u32 = 2_000;
 
 type SideSpans = [Vec<Vec<Span>>; 2];
 
-/// Highlights [`DiffContent`] lines on one `"syntax"` thread.
+/// Highlights [`DiffContent`] lines on a [`WorkPool`].
 pub struct SyntaxService {
-    requests: Sender<(Arc<DiffContent>, Weak<Mutex<SideSpans>>)>,
-    pending_jobs: Arc<AtomicUsize>,
+    pool: WorkPool,
+    engine: Arc<Engine>,
+    palette: Arc<Palette>,
 }
 
 impl SyntaxService {
-    /// Starts the `"syntax"` worker thread.
-    pub fn start(redraw: impl Fn() + Send + Sync + 'static) -> Self {
-        let redraw: Arc<dyn Fn() + Send + Sync> = Arc::new(redraw);
-        let pending_jobs = Arc::new(AtomicUsize::new(0));
-        let (requests, receiver) = channel();
-        let worker_pending = Arc::clone(&pending_jobs);
-        thread::Builder::new()
-            .name("syntax".to_owned())
-            .spawn(move || worker(receiver, &redraw, &worker_pending))
-            .expect("the syntax thread starts");
+    /// Creates a [`SyntaxService`] sharing `pool`.
+    pub fn new(pool: WorkPool) -> Self {
         Self {
-            requests,
-            pending_jobs,
+            pool,
+            engine: Arc::new(Engine::new()),
+            palette: Arc::new(Palette::new()),
         }
     }
 
     /// Starts highlighting `content`, returning the shared spans filled in chunks.
     pub fn highlight(&self, content: Arc<DiffContent>) -> Arc<Mutex<SideSpans>> {
         let spans = Arc::new(Mutex::new([Vec::new(), Vec::new()]));
-        self.pending_jobs.fetch_add(1, Ordering::SeqCst);
-        self.requests
-            .send((content, Arc::downgrade(&spans)))
-            .expect("the syntax thread is running");
-        spans
-    }
-
-    /// Whether the `"syntax"` thread still has work queued or running.
-    pub fn is_busy(&self) -> bool {
-        self.pending_jobs.load(Ordering::SeqCst) > 0
-    }
-}
-
-fn worker(
-    requests: Receiver<(Arc<DiffContent>, Weak<Mutex<SideSpans>>)>,
-    redraw: &Arc<dyn Fn() + Send + Sync>,
-    pending_jobs: &AtomicUsize,
-) {
-    let engine = Engine::new();
-    let palette = Palette::new();
-    for (content, spans) in requests {
-        if spans.strong_count() > 0 {
+        let weak = Arc::downgrade(&spans);
+        let pool = self.pool.clone();
+        let engine = Arc::clone(&self.engine);
+        let palette = Arc::clone(&self.palette);
+        self.pool.spawn(move || {
+            if weak.strong_count() == 0 {
+                return;
+            }
             for side in [DiffVersion::Original, DiffVersion::Modified] {
-                if spans.strong_count() == 0 {
+                if weak.strong_count() == 0 {
                     break;
                 }
                 let text = match content.as_ref() {
@@ -77,17 +56,19 @@ fn worker(
                     continue;
                 };
                 highlight_side(&engine, &palette, path.as_str(), &text, |lines| {
-                    let Some(spans) = spans.upgrade() else {
+                    let Some(target) = weak.upgrade() else {
                         return false;
                     };
-                    spans.lock().unwrap()[side as usize].extend(lines);
-                    redraw();
+                    target.lock().unwrap()[side as usize].extend(lines);
+                    pool.notify();
                     true
                 });
             }
-        }
-        redraw();
-        pending_jobs.fetch_sub(1, Ordering::SeqCst);
+            if weak.strong_count() > 0 {
+                pool.notify();
+            }
+        });
+        spans
     }
 }
 

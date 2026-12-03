@@ -1,6 +1,5 @@
 //! Application root component.
 
-use std::path::Path;
 use std::rc::Rc;
 
 use file_types::File;
@@ -32,7 +31,7 @@ fn configured_theme(name: &str) -> Theme {
 #[component]
 pub fn App(
     scope: &mut Scope,
-    cwd: Rc<Path>,
+    repo_name: Option<Rc<str>>,
     revision_range: RevisionRange,
     config: Rc<config::Config>,
     keybindings: Rc<KeyMap>,
@@ -100,7 +99,7 @@ pub fn App(
                 keybindings: Rc::clone(keybindings),
                 theme,
                 branch_drawing,
-                repo: Rc::clone(cwd),
+                repo_name: repo_name.clone(),
                 revision_range,
                 set_revision_range: Some(set_revision_range),
                 picking,

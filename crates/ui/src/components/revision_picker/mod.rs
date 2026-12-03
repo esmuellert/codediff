@@ -217,30 +217,15 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
         set_initial_scrolled.set(false);
     }
 
-    let (commits, load_more) = use_commits(
-        scope,
-        &ctx.repo,
-        picker.scope,
-        ctx.vcs.as_ref(),
-        ctx.watcher.as_ref(),
-    );
+    let (commits, load_more, commits_loading) =
+        use_commits(scope, picker.scope, ctx.vcs.as_ref(), ctx.watcher.as_ref());
     let commits = &commits;
-    let refs = use_refs(scope, &ctx.repo, ctx.vcs.as_ref(), ctx.watcher.as_ref());
-    let (searched_commits, searched_exact) = use_search_commits(
-        scope,
-        &ctx.repo,
-        &picker.query,
-        ctx.vcs.as_ref(),
-        ctx.watcher.as_ref(),
-    );
+    let refs = use_refs(scope, ctx.vcs.as_ref(), ctx.watcher.as_ref());
+    let (searched_commits, searched_exact) =
+        use_search_commits(scope, &picker.query, ctx.vcs.as_ref(), ctx.watcher.as_ref());
     let show_worktree = ctx.picking != Some(RevisionSide::Left);
-    let loaded_summary = use_worktree_summary(
-        scope,
-        show_worktree,
-        &ctx.repo,
-        ctx.vcs.as_ref(),
-        ctx.watcher.as_ref(),
-    );
+    let loaded_summary =
+        use_worktree_summary(scope, show_worktree, ctx.vcs.as_ref(), ctx.watcher.as_ref());
     let worktree_summary: Option<Rc<str>> =
         show_worktree.then(|| loaded_summary.unwrap_or_else(|| Rc::from("")));
 
@@ -285,7 +270,9 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     };
 
     let has_continuation = !filtering && graph.has_continuation();
-    let item_count = (list.items.len() + usize::from(has_continuation)) as u32;
+    let show_loading_row = !filtering && commits_loading && !list.items.is_empty();
+    let item_count =
+        (list.items.len() + usize::from(has_continuation) + usize::from(show_loading_row)) as u32;
     use_layout_effect(scope, (), move || {
         if let Some(handle) = *node_ref.current() {
             handle.focus();
@@ -428,6 +415,21 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
             ContinuationEntry {
                 key: list.items.len(),
                 cells: graph.continuation_cells(symbol_set),
+            }
+        });
+    }
+    let loading_line = list.items.len() + usize::from(has_continuation);
+    if show_loading_row
+        && (loading_line as u32) >= visible_start
+        && (loading_line as u32) < visible_start.saturating_add(visible_count)
+    {
+        entries.push(rsx! {
+            Text {
+                key: loading_line,
+                text: Rc::from(" Loading commits…"),
+                style: base.fg(theme.tree.count),
+                layout: Layout { basis: Basis::Length(1), shrink: 0, ..Default::default() },
+                ..
             }
         });
     }
@@ -671,6 +673,8 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     let body = if list.candidates.is_empty() {
         let empty_text = if filtering {
             " No revisions match."
+        } else if commits_loading {
+            " Loading commits…"
         } else {
             " No commits"
         };

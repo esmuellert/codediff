@@ -12,9 +12,10 @@ use diff::DiffContent;
 use file_types::File;
 use loom::testing::Harness;
 use syntax::Span;
-use ui::services::{DiffService, Resource, SyntaxService, VcsService};
+use ui::services::{DiffService, Resource, SyntaxService, VcsService, WorkPool};
 
 pub struct FakeServices {
+    pub pool: WorkPool,
     pub vcs: Rc<VcsService>,
     pub diff: Rc<DiffService>,
     pub syntax: Rc<SyntaxService>,
@@ -22,8 +23,16 @@ pub struct FakeServices {
 
 impl FakeServices {
     pub fn is_busy(&self) -> bool {
-        self.vcs.is_busy() || self.diff.is_busy() || self.syntax.is_busy()
+        self.pool.is_busy()
     }
+}
+
+pub fn test_pool() -> (WorkPool, Receiver<()>) {
+    let (redraw_tx, redraws) = mpsc::channel();
+    let pool = WorkPool::new(move || {
+        let _ = redraw_tx.send(());
+    });
+    (pool, redraws)
 }
 
 /// Each listing yields the next list, then no files.
@@ -34,75 +43,65 @@ pub fn fake_services(
     lists: Vec<Vec<File>>,
     diffs: Vec<DiffContent>,
 ) -> (FakeServices, Receiver<()>) {
-    let (redraw_tx, redraws) = mpsc::channel();
+    let (pool, redraws) = test_pool();
     let mut lists = lists.into_iter();
     let mut diffs = diffs;
 
-    let vcs_redraw = redraw_tx.clone();
     let vcs = Rc::new(VcsService::fake(
-        move || {
-            let _ = vcs_redraw.send(());
-        },
-        move |_, _| Ok(lists.next().unwrap_or_default()),
-        |_, _, _| Ok(Vec::new()),
+        pool.clone(),
+        move |_| Ok(lists.next().unwrap_or_default()),
+        |_, _| Ok(Vec::new()),
     ));
 
-    let diff_redraw = redraw_tx.clone();
-    let diff = Rc::new(DiffService::fake(
-        move || {
-            let _ = diff_redraw.send(());
-        },
-        move |file| {
-            let matching: Vec<usize> = (0..diffs.len())
-                .filter(|&index| diffs[index].file() == file)
-                .collect();
-            match matching.as_slice() {
-                [] => Err(format!("cannot read {}", file.path())),
-                [only] => Ok(diffs[*only].clone()),
-                [first, ..] => Ok(diffs.remove(*first)),
-            }
-        },
-    ));
-
-    let syntax = Rc::new(SyntaxService::start(move || {
-        let _ = redraw_tx.send(());
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
+        let matching: Vec<usize> = (0..diffs.len())
+            .filter(|&index| diffs[index].file() == file)
+            .collect();
+        match matching.as_slice() {
+            [] => Err(format!("cannot read {}", file.path())),
+            [only] => Ok(diffs[*only].clone()),
+            [first, ..] => Ok(diffs.remove(*first)),
+        }
     }));
 
-    (FakeServices { vcs, diff, syntax }, redraws)
+    let syntax = Rc::new(SyntaxService::new(pool.clone()));
+
+    (
+        FakeServices {
+            pool,
+            vcs,
+            diff,
+            syntax,
+        },
+        redraws,
+    )
 }
 
-pub fn fake_vcs(lists: Vec<Vec<File>>) -> (Rc<VcsService>, Receiver<()>) {
-    let (redraw_tx, redraws) = mpsc::channel();
+pub fn fake_vcs(lists: Vec<Vec<File>>) -> (Rc<VcsService>, WorkPool, Receiver<()>) {
+    let (pool, redraws) = test_pool();
     let mut lists = lists.into_iter();
     let vcs = Rc::new(VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
-        move |_, _| Ok(lists.next().unwrap_or_default()),
-        |_, _, _| Ok(Vec::new()),
+        pool.clone(),
+        move |_| Ok(lists.next().unwrap_or_default()),
+        |_, _| Ok(Vec::new()),
     ));
-    (vcs, redraws)
+    (vcs, pool, redraws)
 }
 
-pub fn fake_diff(diffs: Vec<DiffContent>) -> (Rc<DiffService>, Receiver<()>) {
-    let (redraw_tx, redraws) = mpsc::channel();
+pub fn fake_diff(diffs: Vec<DiffContent>) -> (Rc<DiffService>, WorkPool, Receiver<()>) {
+    let (pool, redraws) = test_pool();
     let mut diffs = diffs;
-    let diff = Rc::new(DiffService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
-        move |file| {
-            let matching: Vec<usize> = (0..diffs.len())
-                .filter(|&index| diffs[index].file() == file)
-                .collect();
-            match matching.as_slice() {
-                [] => Err(format!("cannot read {}", file.path())),
-                [only] => Ok(diffs[*only].clone()),
-                [first, ..] => Ok(diffs.remove(*first)),
-            }
-        },
-    ));
-    (diff, redraws)
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
+        let matching: Vec<usize> = (0..diffs.len())
+            .filter(|&index| diffs[index].file() == file)
+            .collect();
+        match matching.as_slice() {
+            [] => Err(format!("cannot read {}", file.path())),
+            [only] => Ok(diffs[*only].clone()),
+            [first, ..] => Ok(diffs.remove(*first)),
+        }
+    }));
+    (diff, pool, redraws)
 }
 
 /// Draws until `is_busy()` is false and the last drawing saw every update.
@@ -129,26 +128,22 @@ pub fn wait_while(
 }
 
 pub fn wait(services: &FakeServices, redraws: &Receiver<()>, harness: &mut Harness) {
-    wait_while(|| services.is_busy(), redraws, harness);
+    wait_pool(&services.pool, redraws, harness);
 }
 
-pub fn wait_vcs(vcs: &VcsService, redraws: &Receiver<()>, harness: &mut Harness) {
-    wait_while(|| vcs.is_busy(), redraws, harness);
+pub fn wait_pool(pool: &WorkPool, redraws: &Receiver<()>, harness: &mut Harness) {
+    wait_while(|| pool.is_busy(), redraws, harness);
 }
 
-pub fn wait_diff(diff: &DiffService, redraws: &Receiver<()>, harness: &mut Harness) {
-    wait_while(|| diff.is_busy(), redraws, harness);
-}
-
-/// Each content loaded and diffed into its own resource.
+/// Each content loaded and diffed into its own task.
 pub fn loaded(contents: Vec<DiffContent>) -> Vec<Resource<Arc<DiffContent>>> {
     let files: Vec<File> = contents
         .iter()
         .map(|content| content.file().clone())
         .collect();
-    let (diff, redraws) = fake_diff(contents);
-    let loaded = files.into_iter().map(|file| diff.load(file)).collect();
-    while diff.is_busy() {
+    let (diff, pool, redraws) = fake_diff(contents);
+    let loaded = files.into_iter().map(|file| diff.compute(file)).collect();
+    while pool.is_busy() {
         let _ = redraws.recv_timeout(Duration::from_millis(20));
     }
     loaded
@@ -156,12 +151,10 @@ pub fn loaded(contents: Vec<DiffContent>) -> Vec<Resource<Arc<DiffContent>>> {
 
 /// The spans `SyntaxService` produces for `content`.
 pub fn highlighted(content: DiffContent) -> Arc<Mutex<[Vec<Vec<Span>>; 2]>> {
-    let (redraw_tx, redraws) = mpsc::channel();
-    let syntax = SyntaxService::start(move || {
-        let _ = redraw_tx.send(());
-    });
+    let (pool, redraws) = test_pool();
+    let syntax = SyntaxService::new(pool.clone());
     let spans = syntax.highlight(Arc::new(content));
-    while syntax.is_busy() {
+    while pool.is_busy() {
         let _ = redraws.recv_timeout(Duration::from_millis(20));
     }
     spans

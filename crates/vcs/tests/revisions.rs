@@ -642,3 +642,75 @@ fn search_commits_matches_subject_author_and_hash_prefix_across_all_branches_and
     let by_long_prefix = git.search_commits(prefix_16, 200).unwrap();
     assert_eq!(by_long_prefix[0].hash, root_short);
 }
+
+#[test]
+fn resolve_single_head_fast_path_handles_branch_detached_tag_and_linked_worktree() {
+    let repo = Repo::new("resolve-single-head");
+    assert!(
+        repo.open()
+            .resolve_commits(&["HEAD".to_owned()])
+            .expect("unborn single HEAD resolves empty")
+            .is_empty()
+    );
+
+    repo.write(
+        "a.txt", "1
+",
+    );
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "initial tagged"]);
+    let first_hash = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+    repo.git(&["tag", "v1.2.3"]);
+
+    // Checked-out branch fast path resolves current branch without full ref walk.
+    let on_main = repo
+        .open()
+        .resolve_commits(&["HEAD".to_owned()])
+        .expect("resolve HEAD on branch");
+    assert_eq!(on_main.len(), 1);
+    assert_eq!(on_main[0].hash, first_hash);
+    assert!(on_main[0].current);
+    assert_eq!(on_main[0].branches, vec!["main"]);
+
+    // Detached HEAD on a distinct tagged commit falls back to full decoration so tag label survives.
+    repo.git(&["checkout", "-q", "--detach"]);
+    repo.write(
+        "a.txt", "2
+",
+    );
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "detached tagged commit"]);
+    let detached_hash = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+    repo.git(&["tag", "v2.0.0-detached"]);
+    let detached = repo
+        .open()
+        .resolve_commits(&["HEAD".to_owned()])
+        .expect("resolve detached HEAD");
+    assert_eq!(detached.len(), 1);
+    assert_eq!(detached[0].hash, detached_hash);
+    assert!(detached[0].current);
+    assert!(detached[0].branches.is_empty());
+    assert_eq!(detached[0].tags, vec!["v2.0.0-detached"]);
+
+    // Linked git worktree has its own `control_dir/HEAD` on a distinct branch.
+    let wt_dir =
+        std::env::temp_dir().join(format!("codediff-revs-linked-wt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&wt_dir);
+    repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feat/worktree-branch",
+        wt_dir.to_str().unwrap(),
+        "HEAD",
+    ]);
+    let wt_resolved = Repository::open(&wt_dir)
+        .expect("open linked worktree")
+        .resolve_commits(&["HEAD".to_owned()])
+        .expect("resolve HEAD in linked worktree");
+    let _ = std::fs::remove_dir_all(&wt_dir);
+    assert_eq!(wt_resolved.len(), 1);
+    assert!(wt_resolved[0].current);
+    assert_eq!(wt_resolved[0].branches, vec!["feat/worktree-branch"]);
+}
