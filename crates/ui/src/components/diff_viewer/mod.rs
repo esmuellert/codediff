@@ -73,7 +73,7 @@ fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Rc<Option<Resource<Arc
     let resource = use_memo(scope, path_and_revs.clone(), {
         let diff = ctx.diff.clone();
         move || match (diff, selected) {
-            (Some(diff), Some(file)) => Some(diff.load((*file).clone())),
+            (Some(diff), Some(file)) => Some(diff.compute((*file).clone())),
             _ => None,
         }
     });
@@ -120,7 +120,7 @@ impl DirectoryFiles {
             return;
         }
         if let Some(file) = self.files.get(opened.len()) {
-            opened.push(diff.load(file.clone()));
+            opened.push(diff.compute(file.clone()));
         }
     }
 }
