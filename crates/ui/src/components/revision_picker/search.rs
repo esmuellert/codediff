@@ -5,7 +5,7 @@ use std::rc::Rc;
 use loom::{Scope, use_memo};
 
 use crate::Commit;
-use crate::components::vcs_resource::use_vcs_commits;
+use crate::components::vcs_query::use_vcs_commits;
 use crate::services::{VcsService, WatcherService};
 
 const SEARCH_COMMIT_LIMIT: usize = 200;

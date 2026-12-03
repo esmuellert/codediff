@@ -39,8 +39,7 @@ const ROUNDS: usize = 4;
 /// Drains cross-thread deliveries queued onto `held` inside the current runtime.
 pub(crate) fn flush_inbox(held: &RuntimeRef) {
     loop {
-        let mut deliveries = Vec::new();
-        held.borrow().inbox.drain_into(&mut deliveries);
+        let deliveries = held.borrow().inbox.take();
         if deliveries.is_empty() {
             break;
         }

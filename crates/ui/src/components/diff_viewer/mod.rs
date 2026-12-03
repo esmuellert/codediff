@@ -102,28 +102,19 @@ pub struct ScrollPosition {
     pub first_cell: u32,
 }
 
-#[derive(Clone)]
-enum SelectedLoad {
-    Loading,
-    Ready(Arc<DiffContent>),
-    Error(String),
-}
+type PathAndRevs = (file_types::RepoPath, file_types::Revs);
 
-impl PartialEq for SelectedLoad {
+#[derive(Clone)]
+struct LoadedFile(u64, Option<(PathAndRevs, Result<Arc<DiffContent>, String>)>);
+
+impl PartialEq for LoadedFile {
     fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Loading, Self::Loading) => true,
-            (Self::Ready(a), Self::Ready(b)) => Arc::ptr_eq(a, b),
-            (Self::Error(a), Self::Error(b)) => a == b,
-            _ => false,
-        }
+        self.0 == other.0
     }
 }
 
-type PathAndRevs = (file_types::RepoPath, file_types::Revs);
-
 /// Loads the selected file and refreshes it in place when disk state changes.
-fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<SelectedLoad> {
+fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<Result<Arc<DiffContent>, String>> {
     let selected = if ctx.directory.is_some() {
         None
     } else {
@@ -136,7 +127,7 @@ fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<SelectedLoad> {
     let path_and_revs: Option<PathAndRevs> = selected
         .as_deref()
         .map(|file| (file.path().clone(), file.revs()));
-    let (loaded, set_loaded) = use_state(scope, || None::<(PathAndRevs, SelectedLoad)>);
+    let (loaded, set_loaded) = use_state(scope, || LoadedFile(0, None));
     let (refreshes, set_refreshes) = use_state(scope, || 0u32);
 
     let watcher = ctx.watcher.clone();
@@ -154,8 +145,8 @@ fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<SelectedLoad> {
         });
     });
 
-    let current_content = match (&loaded, &path_and_revs) {
-        (Some((loaded_key, SelectedLoad::Ready(current))), Some(key)) if loaded_key == key => {
+    let current_content = match (&loaded.1, &path_and_revs) {
+        (Some((loaded_key, Ok(current))), Some(key)) if loaded_key == key => {
             Some(Arc::clone(current))
         }
         _ => None,
@@ -165,16 +156,24 @@ fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<SelectedLoad> {
     let key_for_effect = path_and_revs.clone();
     use_effect(scope, (key_for_effect.clone(), refreshes), move || {
         let (Some(key), Some(file), Some(diff)) = (key_for_effect, selected, diff) else {
-            set_loaded.set(None);
+            set_loaded.update(|slot| {
+                if slot.1.is_some() {
+                    *slot = LoadedFile(slot.0 + 1, None);
+                }
+            });
             return;
         };
         let (resolver, reply) = promise();
         reply.then(move |result| {
-            let next_state = match result {
-                Ok(content) => SelectedLoad::Ready(content),
-                Err(err) => SelectedLoad::Error(err),
-            };
-            set_loaded.set(Some((key, next_state)));
+            set_loaded.update(|slot| {
+                if let (Some((cur_key, Ok(cur))), Ok(next)) = (&slot.1, &result)
+                    && *cur_key == key
+                    && Arc::ptr_eq(cur, next)
+                {
+                    return;
+                }
+                *slot = LoadedFile(slot.0 + 1, Some((key, result)));
+            });
         });
         match current_content {
             Some(current) => diff.refresh((*file).clone(), current, resolver),
@@ -183,33 +182,24 @@ fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<SelectedLoad> {
     });
 
     let key = path_and_revs?;
-    match &loaded {
-        Some((loaded_key, state)) if *loaded_key == key => Some(state.clone()),
-        _ => Some(SelectedLoad::Loading),
+    match &loaded.1 {
+        Some((loaded_key, result)) if *loaded_key == key => Some(result.clone()),
+        _ => None,
     }
 }
 
 #[derive(Clone)]
-enum CardEntry {
-    Ready(Arc<DiffContent>),
-    Error(String),
-}
-
-impl PartialEq for CardEntry {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Ready(a), Self::Ready(b)) => Arc::ptr_eq(a, b),
-            (Self::Error(a), Self::Error(b)) => a == b,
-            _ => false,
-        }
-    }
-}
-
-#[derive(Clone, PartialEq)]
 struct DirectoryLoad {
     key: String,
-    entries: Vec<CardEntry>,
+    version: u64,
+    entries: Rc<Vec<Result<Arc<DiffContent>, String>>>,
     in_flight: Option<usize>,
+}
+
+impl PartialEq for DirectoryLoad {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.version == other.version && self.in_flight == other.in_flight
+    }
 }
 
 type DirectoryCardsModel = (
@@ -226,7 +216,6 @@ fn use_directory_cards(scope: &mut Scope, ctx: &Context) -> Option<DirectoryCard
         .map(|d| (directory_key(&d.path, &d.revs), Rc::clone(&d.files)));
     let (state, set_state) = use_state(scope, || None::<DirectoryLoad>);
 
-    // Reset state when leaving directory mode or switching to a different directory key.
     let current_key = dir_id.as_ref().map(|(k, _)| k.clone());
     let active_in_flight = match (&state, &current_key) {
         (Some(s), Some(k)) if &s.key == k => s.in_flight,
@@ -255,10 +244,8 @@ fn use_directory_cards(scope: &mut Scope, ctx: &Context) -> Option<DirectoryCard
                 }
                 load.in_flight = None;
                 if load.entries.len() == index {
-                    load.entries.push(match result {
-                        Ok(content) => CardEntry::Ready(content),
-                        Err(err) => CardEntry::Error(err),
-                    });
+                    Rc::make_mut(&mut load.entries).push(result);
+                    load.version += 1;
                 }
             });
         });
@@ -267,20 +254,11 @@ fn use_directory_cards(scope: &mut Scope, ctx: &Context) -> Option<DirectoryCard
 
     let (key, files) = dir_id?;
     let (entries, in_flight) = match &state {
-        Some(s) if s.key == key => (s.entries.clone(), s.in_flight),
-        _ => (Vec::new(), None),
+        Some(s) if s.key == key => (Rc::clone(&s.entries), s.in_flight),
+        _ => (Rc::new(Vec::new()), None),
     };
     let total = files.len();
     let more_files = in_flight.is_some() || entries.len() < total;
-    let rendered: Rc<Vec<Result<Arc<DiffContent>, String>>> = Rc::new(
-        entries
-            .into_iter()
-            .map(|entry| match entry {
-                CardEntry::Ready(c) => Ok(c),
-                CardEntry::Error(e) => Err(e),
-            })
-            .collect(),
-    );
     let key_for_open = key.clone();
     let open_next = Rc::new(move || {
         set_state.update(|slot| {
@@ -289,7 +267,8 @@ fn use_directory_cards(scope: &mut Scope, ctx: &Context) -> Option<DirectoryCard
                 _ => {
                     *slot = Some(DirectoryLoad {
                         key: key_for_open.clone(),
-                        entries: Vec::new(),
+                        version: 0,
+                        entries: Rc::new(Vec::new()),
                         in_flight: None,
                     });
                     slot.as_mut().unwrap()
@@ -301,7 +280,7 @@ fn use_directory_cards(scope: &mut Scope, ctx: &Context) -> Option<DirectoryCard
         });
     }) as Rc<dyn Fn()>;
 
-    Some((key, rendered, more_files, open_next))
+    Some((key, entries, more_files, open_next))
 }
 
 fn sync_active_scroll_position(
@@ -360,10 +339,10 @@ fn viewer_mode_listener(
 pub fn DiffViewer(scope: &mut Scope) -> Node {
     let ctx = use_context::<Ui>(scope);
     let loaded = use_selected_file(scope, &ctx);
-    let content = match &loaded {
-        Some(SelectedLoad::Ready(content)) => Some(Arc::clone(content)),
-        _ => None,
-    };
+    let content = loaded
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .map(Arc::clone);
     let colours = use_syntax_colours(scope, ctx.syntax.as_ref(), content.as_ref());
     let directory_cards = use_directory_cards(scope, &ctx);
     let (viewer_mode, set_viewer_mode) = use_state(scope, || match ctx.config.ui.viewer_mode {
@@ -423,12 +402,10 @@ pub fn DiffViewer(scope: &mut Scope) -> Node {
                 wrap,
             }
         }
-    } else if content.is_none()
-        && let Some(loaded) = loaded
-    {
+    } else if content.is_none() && ctx.file.is_some() {
         match loaded {
-            SelectedLoad::Error(error) => message(error),
-            SelectedLoad::Loading | SelectedLoad::Ready(_) => message("Loading file…".to_owned()),
+            Some(Err(error)) => message(error),
+            _ => message("Loading file…".to_owned()),
         }
     } else {
         rsx! {

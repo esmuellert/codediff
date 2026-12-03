@@ -6,7 +6,7 @@ use std::rc::Rc;
 use loom::{Scope, use_memo};
 
 use crate::RevisionRange;
-use crate::components::vcs_resource::use_vcs_resource;
+use crate::components::vcs_query::use_vcs_query;
 use crate::services::{VcsService, WatcherService};
 
 fn format_worktree_summary(count: usize) -> String {
@@ -23,7 +23,7 @@ pub(super) fn use_worktree_summary(
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
 ) -> Option<Rc<str>> {
-    let (files, _) = use_vcs_resource(
+    let (files, _) = use_vcs_query(
         scope,
         enabled,
         vcs,

@@ -14,9 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use diff::{Diff, DiffContent, Settings, SingleFile};
 use file_types::{ChangeType, CommitHash, DiffVersion, File, RepoPath, Rev, Revs, Stats};
 use loom::testing::Harness;
-use loom::{
-    Column, Node, Observer, Resolver, Scope, component, observable, promise, rsx, use_effect,
-};
+use loom::{Column, Node, Resolver, Scope, component, observable, promise, rsx, use_effect};
 use syntax::Span;
 use ui::Theme;
 use ui::components::diff_viewer::DiffViewer;
@@ -41,7 +39,9 @@ fn content(path: &str, after: &str) -> DiffContent {
     })
 }
 
-fn diff_and_syntax_services(contents: Vec<DiffContent>) -> (WorkPool, DiffService, SyntaxService) {
+fn diff_and_syntax_services(
+    contents: Vec<DiffContent>,
+) -> (WorkPool, DiffService, Rc<SyntaxService>) {
     let pool = WorkPool::new();
     let diff = DiffService::fake(pool.clone(), move |file| {
         contents
@@ -50,7 +50,7 @@ fn diff_and_syntax_services(contents: Vec<DiffContent>) -> (WorkPool, DiffServic
             .cloned()
             .ok_or_else(|| format!("cannot read {}", file.path()))
     });
-    let syntax = SyntaxService::new(pool.clone());
+    let syntax = Rc::new(SyntaxService::new(pool.clone()));
     (pool, diff, syntax)
 }
 
@@ -81,79 +81,69 @@ fn wait_harness(pool: &WorkPool, harness: &mut Harness) {
     }
 }
 
+#[component]
+fn Runner(scope: &mut Scope, setup: Rc<RefCell<Option<Box<dyn FnOnce()>>>>) -> Node {
+    let setup = Rc::clone(setup);
+    use_effect(scope, (), move || {
+        if let Some(run) = setup.borrow_mut().take() {
+            run();
+        }
+    });
+    rsx! { Column {} }
+}
+
+fn mount_effect(setup: impl FnOnce() + 'static) -> Harness {
+    let setup = Rc::new(RefCell::new(Some(Box::new(setup) as Box<dyn FnOnce()>)));
+    let mut h = Harness::new::<Runner>(RunnerProps { setup }, 1, 1);
+    h.force_draw();
+    h
+}
+
 /// Runs a one-shot promise job inside a `Harness` and waits until `pool` settles.
 fn eval_promise<T: Send + 'static>(
     pool: &WorkPool,
     start: impl FnOnce(Resolver<T>) + 'static,
 ) -> Option<T> {
-    #[component]
-    fn Runner(scope: &mut Scope, setup: Rc<RefCell<Option<Box<dyn FnOnce()>>>>) -> Node {
-        let setup = Rc::clone(setup);
-        use_effect(scope, (), move || {
-            if let Some(run) = setup.borrow_mut().take() {
-                run();
-            }
-        });
-        rsx! { Column {} }
-    }
-
     let out = Rc::new(RefCell::new(None));
     let out_for_effect = Rc::clone(&out);
-    let setup = Rc::new(RefCell::new(Some(Box::new(move || {
+    let mut h = mount_effect(move || {
         let (resolver, reply) = promise();
         reply.then(move |val| {
             *out_for_effect.borrow_mut() = Some(val);
         });
         start(resolver);
-    }) as Box<dyn FnOnce()>)));
-    let mut h = Harness::new::<Runner>(RunnerProps { setup }, 1, 1);
+    });
     wait_harness(pool, &mut h);
     out.borrow_mut().take()
 }
 
 fn collect_highlight(
     pool: &WorkPool,
-    syntax: &SyntaxService,
+    syntax: &Rc<SyntaxService>,
     content: Arc<DiffContent>,
 ) -> [Vec<Vec<Span>>; 2] {
-    #[component]
-    fn HighlightRunner(
-        scope: &mut Scope,
-        start: Rc<RefCell<Option<Box<dyn FnOnce(Observer<(DiffVersion, Vec<Vec<Span>>)>)>>>>,
-        out: Rc<RefCell<[Vec<Vec<Span>>; 2]>>,
-    ) -> Node {
-        let start = Rc::clone(start);
-        let out = Rc::clone(out);
-        use_effect(scope, (), move || {
-            let Some(run) = start.borrow_mut().take() else {
-                return;
-            };
-            let (observer, chunks) = observable();
-            chunks.subscribe(move |(side, lines)| {
-                out.borrow_mut()[side as usize].extend(lines);
-            });
-            run(observer);
-        });
-        rsx! { Column {} }
-    }
-
-    let syntax_engine = SyntaxService::new(pool.clone());
-    let _ = syntax;
-    let start_cell = Rc::new(RefCell::new(Some(Box::new(move |observer| {
-        syntax_engine.highlight(content, observer);
-    })
-        as Box<dyn FnOnce(Observer<(DiffVersion, Vec<Vec<Span>>)>)>)));
+    let syntax = Rc::clone(syntax);
     let out = Rc::new(RefCell::new([Vec::new(), Vec::new()]));
-    let mut h = Harness::new::<HighlightRunner>(
-        HighlightRunnerProps {
-            start: start_cell,
-            out: Rc::clone(&out),
-        },
-        1,
-        1,
-    );
+    let out_for_effect = Rc::clone(&out);
+    let mut h = mount_effect(move || {
+        let (observer, chunks) = observable();
+        chunks.subscribe(move |(side, lines)| {
+            out_for_effect.borrow_mut()[side as usize].extend(lines);
+        });
+        syntax.highlight(content, observer);
+    });
     wait_harness(pool, &mut h);
     out.take()
+}
+
+fn occupy_workers(blockers: Vec<Rc<VcsService>>) -> Harness {
+    mount_effect(move || {
+        for vcs in blockers {
+            let (resolver, reply) = promise();
+            reply.then(|_| {});
+            vcs.list_files(RevisionRange::Worktree, resolver);
+        }
+    })
 }
 
 #[test]
@@ -210,19 +200,6 @@ fn a_file_nobody_holds_any_more_is_not_read() {
     let read_paths = Arc::clone(&reads);
     let pool = WorkPool::new();
 
-    #[component]
-    fn BlockerHost(scope: &mut Scope, blockers: Vec<Rc<VcsService>>) -> Node {
-        let blockers = blockers.clone();
-        use_effect(scope, (), move || {
-            for vcs in blockers {
-                let (resolver, reply) = promise();
-                reply.then(|_| {});
-                vcs.list_files(RevisionRange::Worktree, resolver);
-            }
-        });
-        rsx! { Column {} }
-    }
-
     let mut blockers = Vec::new();
     for _ in 0..4 {
         let e = Arc::clone(&entered);
@@ -237,8 +214,7 @@ fn a_file_nobody_holds_any_more_is_not_read() {
             |_, _| Ok(Vec::new()),
         )));
     }
-    let mut blocker_h = Harness::new::<BlockerHost>(BlockerHostProps { blockers }, 1, 1);
-    blocker_h.force_draw();
+    let mut blocker_h = occupy_workers(blockers);
     entered.wait();
 
     let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
@@ -634,7 +610,7 @@ fn commit_to_commit_listing_open_and_colour_produce_aligned_diffs_and_spans() {
         Some("    let step = 2;")
     );
 
-    let spans = collect_highlight(&pool, &syntax, content);
+    let spans = collect_highlight(&pool, &Rc::new(syntax), content);
     assert!(!spans[DiffVersion::Original as usize].is_empty());
     assert!(!spans[DiffVersion::Modified as usize].is_empty());
     assert!(
@@ -879,21 +855,7 @@ fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before
         )));
     }
 
-    #[component]
-    fn OccupyHost(scope: &mut Scope, blockers: Vec<Rc<VcsService>>) -> Node {
-        let blockers = blockers.clone();
-        use_effect(scope, (), move || {
-            for b in blockers {
-                let (resolver, reply) = promise();
-                reply.then(|_| {});
-                b.list_files(RevisionRange::Worktree, resolver);
-            }
-        });
-        rsx! { Column {} }
-    }
-
-    let mut occupy_h = Harness::new::<OccupyHost>(OccupyHostProps { blockers }, 1, 1);
-    occupy_h.force_draw();
+    let mut occupy_h = occupy_workers(blockers);
     entered.wait();
 
     let order = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -920,21 +882,13 @@ fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before
 
     vcs.prefetch_commits();
 
-    #[component]
-    fn QueueNormalHost(scope: &mut Scope, vcs: Rc<VcsService>) -> Node {
-        let vcs = Rc::clone(vcs);
-        use_effect(scope, (), move || {
-            for name in ["normal-1", "normal-2"] {
-                let (resolver, reply) = promise();
-                reply.then(|_| {});
-                vcs.list_files(RevisionRange::Against(name.to_owned()), resolver);
-            }
-        });
-        rsx! { Column {} }
-    }
-
-    let mut normal_h = Harness::new::<QueueNormalHost>(QueueNormalHostProps { vcs }, 1, 1);
-    normal_h.force_draw();
+    let mut normal_h = mount_effect(move || {
+        for name in ["normal-1", "normal-2"] {
+            let (resolver, reply) = promise();
+            reply.then(|_| {});
+            vcs.list_files(RevisionRange::Against(name.to_owned()), resolver);
+        }
+    });
 
     release_one_tx.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);

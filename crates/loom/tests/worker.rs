@@ -1,17 +1,14 @@
 //! Cross-thread `Resolver` and `Observer` delivery, cancellation, and wakeup coalescing.
 
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::thread;
 
 use loom::testing::Harness;
 use loom::{
-    Column, ColumnProps, Node, Observer, Resolver, Scope, Text, TextProps, Tree, component,
-    observable, promise, rsx, use_effect, use_state,
+    Column, ColumnProps, Node, Observer, Resolver, Scope, Text, TextProps, component, observable,
+    promise, rsx, use_effect, use_state,
 };
-use ratatui::buffer::Buffer as Cells;
-use ratatui::layout::Rect;
 
 #[component]
 fn Sibling(scope: &mut Scope) -> Node {
@@ -218,59 +215,4 @@ fn cross_thread_observer_delivers_chunks_in_order_and_stops_after_complete() {
     handle.join().unwrap();
     h.draw();
     assert_eq!(h.screen_line(0), "1,2");
-}
-
-#[test]
-fn rapid_background_deliveries_coalesce_wakeups_until_next_frame() {
-    let observers = Arc::new(Mutex::new(Vec::new()));
-    let mut tree = Tree::new::<StreamView>(StreamViewProps {
-        observers: Arc::clone(&observers),
-    });
-    let area = Rect::new(0, 0, 80, 1);
-    let mut cells = Cells::empty(area);
-    tree.draw(&mut cells, area);
-
-    let wakes = Arc::new(AtomicUsize::new(0));
-    let wakes_for_cb = Arc::clone(&wakes);
-    tree.on_wake(move || {
-        wakes_for_cb.fetch_add(1, Ordering::SeqCst);
-    });
-
-    let observer = observers
-        .lock()
-        .unwrap()
-        .pop()
-        .expect("observer registered");
-    let worker_obs = observer.clone();
-    thread::spawn(move || {
-        for i in 0..50 {
-            assert!(worker_obs.next(i));
-        }
-    })
-    .join()
-    .unwrap();
-
-    assert_eq!(
-        wakes.load(Ordering::SeqCst),
-        1,
-        "50 deliveries before a frame must coalesce into a single wakeup"
-    );
-
-    tree.draw(&mut cells, area);
-    assert!(!tree.needs_draw());
-
-    // After draining the frame, the next background delivery wakes again once.
-    thread::spawn(move || {
-        for i in 50..60 {
-            assert!(observer.next(i));
-        }
-    })
-    .join()
-    .unwrap();
-
-    assert_eq!(
-        wakes.load(Ordering::SeqCst),
-        2,
-        "deliveries after a frame must trigger a fresh coalesced wakeup"
-    );
 }

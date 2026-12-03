@@ -8,7 +8,7 @@ use crate::services::{VcsService, WatcherService};
 
 /// Subscribes to watcher refreshes, reads synchronous `VcsService` caches on Frame 0,
 /// and dispatches cache misses through `loom::promise`.
-pub(super) fn use_vcs_resource<
+pub(super) fn use_vcs_query<
     T: Clone + PartialEq + Send + 'static,
     K: Clone + PartialEq + 'static,
 >(
@@ -92,7 +92,6 @@ pub(super) fn use_vcs_commits<K: Clone + PartialEq + 'static>(
     fetch: impl FnOnce(&VcsService, &K, Resolver<Result<Vec<crate::Commit>, String>>) + 'static,
 ) -> (Rc<Vec<crate::Commit>>, Option<K>) {
     let empty = use_memo(scope, (), Vec::<crate::Commit>::new);
-    let (loaded, matched_key) =
-        use_vcs_resource(scope, key, vcs, watcher, false, read_cached, fetch);
+    let (loaded, matched_key) = use_vcs_query(scope, key, vcs, watcher, false, read_cached, fetch);
     (loaded.unwrap_or(empty), matched_key)
 }
