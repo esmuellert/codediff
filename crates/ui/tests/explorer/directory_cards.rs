@@ -863,21 +863,17 @@ fn directory_cards_and_single_file_view_and_picker_share_cached_diff_and_spans_o
         "fn beta() -> usize { 3 }",
         "fn beta() -> usize { 4 }",
     );
-    let diff = Rc::new(DiffService::fake_with_syntax(
-        pool.clone(),
-        (*syntax).clone(),
-        move |requested| {
-            reads_in_worker
-                .lock()
-                .unwrap()
-                .push(requested.path().as_str().to_owned());
-            match requested.path().as_str() {
-                "src/a.rs" => Ok(first_diff.clone()),
-                "src/b.rs" => Ok(second_diff.clone()),
-                other => Err(format!("unexpected {other}")),
-            }
-        },
-    ));
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |requested| {
+        reads_in_worker
+            .lock()
+            .unwrap()
+            .push(requested.path().as_str().to_owned());
+        match requested.path().as_str() {
+            "src/a.rs" => Ok(first_diff.clone()),
+            "src/b.rs" => Ok(second_diff.clone()),
+            other => Err(format!("unexpected {other}")),
+        }
+    }));
     let services = FakeServices {
         pool,
         vcs: Rc::clone(&vcs),

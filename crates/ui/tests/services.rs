@@ -483,7 +483,6 @@ fn untracked_and_deleted_files_carry_one_sided_counts() {
         pool.clone(),
         fixture.dir.clone(),
         Settings::default(),
-        SyntaxService::new(pool.clone()),
     ));
     let binary_res = eval_promise(&pool, move |r| diff.compute(binary, r)).unwrap();
     assert_eq!(
@@ -597,13 +596,12 @@ fn commit_to_commit_listing_open_and_colour_produce_aligned_diffs_and_spans() {
         pool.clone(),
         vcs::Repository::open(&dir).unwrap(),
     ));
-    let syntax = SyntaxService::new(pool.clone());
     let diff = Rc::new(DiffService::new(
         pool.clone(),
         dir.clone(),
         Settings::default(),
-        syntax.clone(),
     ));
+    let syntax = SyntaxService::new(pool.clone());
 
     let files = eval_promise(&pool, move |r| {
         vcs.list_files(RevisionRange::Between(first, second), r)
@@ -1305,11 +1303,9 @@ fn large_file_populates_viewport_syntax_prefix_synchronously_on_frame_zero() {
 
     let pool = WorkPool::new();
     let syntax = Rc::new(SyntaxService::new(pool.clone()));
-    let diff = Rc::new(DiffService::fake_with_syntax(
-        pool.clone(),
-        (*syntax).clone(),
-        move |_| Ok(big_diff.clone()),
-    ));
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |_| {
+        Ok(big_diff.clone())
+    }));
 
     let loaded = eval_promise(&pool, {
         let d = Rc::clone(&diff);

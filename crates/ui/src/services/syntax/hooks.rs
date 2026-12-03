@@ -22,7 +22,7 @@ fn to_side_spans(raw: &[Vec<Vec<Span>>; 2]) -> SideSpans {
 
 impl SyntaxService {
     /// Streams syntax highlight chunks for `content` on the shared [`WorkPool`],
-    /// seeding Frame 0 from cached prefix or completed spans when available.
+    /// seeding Frame 0 synchronously from the span cache or 250-line prefix.
     pub fn use_spans(
         scope: &mut Scope,
         syntax: Option<&Rc<Self>>,
@@ -31,13 +31,13 @@ impl SyntaxService {
         let content_key = content.map(|c| Arc::as_ptr(c) as usize);
         let (state, set_state) = use_state(scope, || (None::<usize>, empty_spans()));
 
-        let cached = if state.0 != content_key {
-            content.and_then(|c| syntax.and_then(|s| s.cached_spans(c)))
+        let seeded = if state.0 != content_key {
+            syntax.zip(content).map(|(s, c)| s.cached_or_prefix(c))
         } else {
             None
         };
-        let already_complete = cached.as_ref().is_some_and(|(_, complete)| *complete);
-        let skip_lines = cached
+        let already_complete = seeded.as_ref().is_some_and(|(_, complete)| *complete);
+        let skip_lines = seeded
             .as_ref()
             .map(|(spans, _)| [spans[0].len(), spans[1].len()])
             .unwrap_or([0, 0]);
@@ -49,11 +49,11 @@ impl SyntaxService {
         };
         if state.0 != content_key
             && let Some(key) = content_key
-            && let Some((initial, _)) = &cached
+            && let Some((initial, _)) = &seeded
         {
-            let seeded = to_side_spans(initial);
-            effective_spans = Rc::clone(&seeded);
-            set_state.set((Some(key), seeded));
+            let initial_spans = to_side_spans(initial);
+            effective_spans = Rc::clone(&initial_spans);
+            set_state.set((Some(key), initial_spans));
         }
 
         let syntax_for_effect = syntax.map(Rc::clone);
@@ -67,13 +67,6 @@ impl SyntaxService {
             };
             if already_complete {
                 return;
-            }
-            if skip_lines == [0, 0] {
-                set_state.update(|current| {
-                    if current.0 != Some(key) {
-                        *current = (Some(key), empty_spans());
-                    }
-                });
             }
             let (observer, chunks) = observable();
             chunks.subscribe(move |(side, lines)| {

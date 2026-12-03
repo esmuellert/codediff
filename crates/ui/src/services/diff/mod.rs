@@ -1,4 +1,4 @@
-//! Computes and caches file diffs with initial syntax spans on the shared [`WorkPool`].
+//! Computes and caches file diffs on the shared [`WorkPool`].
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -9,8 +9,8 @@ use file_types::{DiffVersion, File, RepoPath, Rev, Revs};
 use loom::Resolver;
 use vcs::Repository;
 
+use super::WorkPool;
 use super::lru::Lru;
-use super::{SyntaxService, WorkPool};
 
 mod hooks;
 
@@ -25,32 +25,22 @@ pub(super) struct DiffKey {
     revs: Revs,
 }
 
-impl DiffKey {
-    pub(super) fn of(file: &File) -> Self {
+impl From<&File> for DiffKey {
+    fn from(file: &File) -> Self {
         Self {
             original: file.path_of_version(DiffVersion::Original).cloned(),
             modified: file.path_of_version(DiffVersion::Modified).cloned(),
             revs: file.revs(),
         }
     }
-
-    fn matches_refresh(&self, refresh: watcher::Refresh) -> bool {
-        refresh_affects_sides(
-            self.original.is_some(),
-            self.modified.is_some(),
-            &self.revs,
-            refresh,
-        )
-    }
 }
 
-pub(super) fn refresh_affects_sides(
-    has_original: bool,
-    has_modified: bool,
-    revs: &Revs,
-    refresh: watcher::Refresh,
-) -> bool {
-    [(has_original, &revs.before), (has_modified, &revs.after)]
+impl DiffKey {
+    pub(super) fn matches_refresh(&self, refresh: watcher::Refresh) -> bool {
+        [
+            (self.original.is_some(), &self.revs.before),
+            (self.modified.is_some(), &self.revs.after),
+        ]
         .into_iter()
         .any(|(present, rev)| {
             present
@@ -60,6 +50,7 @@ pub(super) fn refresh_affects_sides(
                     Rev::Commit(_) => false,
                 }
         })
+    }
 }
 
 /// Reads file contents, computes diffs, and caches diffs on a [`WorkPool`].
@@ -67,23 +58,16 @@ pub(super) fn refresh_affects_sides(
 pub struct DiffService {
     pool: WorkPool,
     compute: ComputeFn,
-    syntax: SyntaxService,
     cache: Arc<Mutex<Lru<DiffKey, Arc<DiffContent>>>>,
 }
 
 impl DiffService {
-    /// Creates a [`DiffService`] sharing `pool` and `syntax` for the repository at `repo_root`.
-    pub fn new(
-        pool: WorkPool,
-        repo_root: PathBuf,
-        settings: Settings,
-        syntax: SyntaxService,
-    ) -> Self {
+    /// Creates a [`DiffService`] sharing `pool` for the repository at `repo_root`.
+    pub fn new(pool: WorkPool, repo_root: PathBuf, settings: Settings) -> Self {
         let repos: Mutex<Vec<Repository>> = Mutex::new(Vec::new());
         Self {
             pool,
             compute: Arc::new(move |file| compute_file_diff(&repos, &repo_root, file, settings)),
-            syntax,
             cache: Arc::new(Mutex::new(Lru::new(DIFF_CACHE_CAPACITY))),
         }
     }
@@ -93,39 +77,27 @@ impl DiffService {
         pool: WorkPool,
         compute: impl Fn(&File) -> Result<DiffContent, String> + Send + Sync + 'static,
     ) -> Self {
-        let syntax = SyntaxService::new(pool.clone());
-        Self::fake_with_syntax(pool, syntax, compute)
-    }
-
-    /// Creates a [`DiffService`] sharing `pool` and `syntax` with a custom diff computation.
-    pub fn fake_with_syntax(
-        pool: WorkPool,
-        syntax: SyntaxService,
-        compute: impl Fn(&File) -> Result<DiffContent, String> + Send + Sync + 'static,
-    ) -> Self {
         Self {
             pool,
             compute: Arc::new(compute),
-            syntax,
             cache: Arc::new(Mutex::new(Lru::new(DIFF_CACHE_CAPACITY))),
         }
     }
 
     /// Returns a cached diff synchronously on Frame 0 if present.
     pub(crate) fn get_cached(&self, file: &File) -> Option<Arc<DiffContent>> {
-        let key = DiffKey::of(file);
+        let key = DiffKey::from(file);
         self.cache.lock().unwrap().get(&key).cloned()
     }
 
     /// Reads and diffs `file` on the normal queue, delivering into `resolver`.
     pub fn compute(&self, file: File, resolver: Resolver<Result<Arc<DiffContent>, String>>) {
-        let key = DiffKey::of(&file);
+        let key = DiffKey::from(&file);
         if let Some(hit) = self.cache.lock().unwrap().get(&key).cloned() {
             let _ = resolver.resolve(Ok(hit));
             return;
         }
         let compute = Arc::clone(&self.compute);
-        let syntax = self.syntax.clone();
         let cache = Arc::clone(&self.cache);
         self.pool.spawn(move || {
             if !resolver.is_wanted() {
@@ -135,27 +107,25 @@ impl DiffService {
                 let _ = resolver.resolve(Ok(hit));
                 return;
             }
-            let result =
-                compute(&file).map(|diff_content| store_diff(&cache, &syntax, key, diff_content));
+            let result = compute(&file).map(|diff_content| store_diff(&cache, key, diff_content));
             let _ = resolver.resolve(result);
         });
     }
 
     /// Warms `file` into the cache on the background queue if not already cached.
     pub fn prefetch(&self, file: File) {
-        let key = DiffKey::of(&file);
+        let key = DiffKey::from(&file);
         if self.cache.lock().unwrap().contains(&key) {
             return;
         }
         let compute = Arc::clone(&self.compute);
-        let syntax = self.syntax.clone();
         let cache = Arc::clone(&self.cache);
         self.pool.spawn_background(move || {
             if cache.lock().unwrap().contains(&key) {
                 return;
             }
             if let Ok(diff_content) = compute(&file) {
-                store_diff(&cache, &syntax, key, diff_content);
+                store_diff(&cache, key, diff_content);
             }
         });
     }
@@ -185,9 +155,8 @@ impl DiffService {
         current: Arc<DiffContent>,
         resolver: Resolver<Result<Arc<DiffContent>, String>>,
     ) {
-        let key = DiffKey::of(&file);
+        let key = DiffKey::from(&file);
         let compute = Arc::clone(&self.compute);
-        let syntax = self.syntax.clone();
         let cache = Arc::clone(&self.cache);
         self.pool.spawn(move || {
             if !resolver.is_wanted() {
@@ -195,7 +164,7 @@ impl DiffService {
             }
             let result = match compute(&file) {
                 Ok(new) if same_text(&current, &new) => Ok(current),
-                Ok(new) => Ok(store_diff(&cache, &syntax, key, new)),
+                Ok(new) => Ok(store_diff(&cache, key, new)),
                 Err(err) => Err(err),
             };
             let _ = resolver.resolve(result);
@@ -205,12 +174,10 @@ impl DiffService {
 
 fn store_diff(
     cache: &Mutex<Lru<DiffKey, Arc<DiffContent>>>,
-    syntax: &SyntaxService,
     key: DiffKey,
     diff_content: DiffContent,
 ) -> Arc<DiffContent> {
     let content = Arc::new(diff_content);
-    syntax.warm_prefix(&content);
     cache.lock().unwrap().insert(key, Arc::clone(&content));
     content
 }

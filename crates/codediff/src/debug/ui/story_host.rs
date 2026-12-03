@@ -53,13 +53,12 @@ pub(super) fn story_props(
             .filter(|name| !name.is_empty())
             .map(Rc::from);
         let vcs = Rc::new(VcsService::new(pool.clone(), opened));
-        let syntax = Rc::new(SyntaxService::new(pool.clone()));
         let diff = Rc::new(DiffService::new(
             pool.clone(),
             repo_root,
             diff::Settings::default(),
-            (*syntax).clone(),
         ));
+        let syntax = Rc::new(SyntaxService::new(pool.clone()));
         let props = StoryPreviewProps {
             definition,
             base_context: UiContext {
@@ -200,6 +199,7 @@ impl StoryHost {
 
     fn settle(&self, draw: &mut impl FnMut(Option<KeyCombination>)) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
+        draw(None);
         loop {
             let idle = !self.services.is_busy();
             draw(None);
