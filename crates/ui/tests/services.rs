@@ -32,11 +32,8 @@ fn content(path: &str, after: &str) -> DiffContent {
 }
 
 fn test_pool() -> (WorkPool, Receiver<()>) {
-    let (redraw_tx, redraws) = mpsc::channel();
-    let pool = WorkPool::new(move || {
-        let _ = redraw_tx.send(());
-    });
-    (pool, redraws)
+    let (_redraw_tx, redraws) = mpsc::channel();
+    (WorkPool::new(), redraws)
 }
 
 fn diff_and_syntax_services(
@@ -54,11 +51,11 @@ fn diff_and_syntax_services(
     (pool, diff, syntax, redraws)
 }
 
-fn wait_until_idle(pool: &WorkPool, redraws: &Receiver<()>) {
+fn wait_until_idle(pool: &WorkPool, _redraws: &Receiver<()>) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while pool.is_busy() {
         assert!(Instant::now() < deadline, "service never finished");
-        let _ = redraws.recv_timeout(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 

@@ -34,7 +34,6 @@ impl SyntaxService {
     pub fn highlight(&self, content: Arc<DiffContent>) -> Arc<Mutex<SideSpans>> {
         let spans = Arc::new(Mutex::new([Vec::new(), Vec::new()]));
         let weak = Arc::downgrade(&spans);
-        let pool = self.pool.clone();
         let engine = Arc::clone(&self.engine);
         let palette = Arc::clone(&self.palette);
         self.pool.spawn(move || {
@@ -60,12 +59,8 @@ impl SyntaxService {
                         return false;
                     };
                     target.lock().unwrap()[side as usize].extend(lines);
-                    pool.notify();
                     true
                 });
-            }
-            if weak.strong_count() > 0 {
-                pool.notify();
             }
         });
         spans

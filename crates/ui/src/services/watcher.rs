@@ -1,24 +1,41 @@
-//! Watches a repository and multicasts refresh events to UI subscribers.
+//! Watches a repository and multicasts refresh events directly to [`loom::Observer`]s.
 
-use std::cell::RefCell;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use loom::{Observer, observable};
 use watcher::{Refresh, Subscription};
 
+type RefreshHook = Box<dyn Fn(Refresh) + Send + Sync>;
+
 /// Owns the filesystem watcher subscription and multicasts [`Refresh`] events.
 pub struct WatcherService {
     _subscription: Option<Subscription>,
-    observers: RefCell<Vec<Observer<Refresh>>>,
+    on_refresh: Arc<Option<RefreshHook>>,
+    observers: Arc<Mutex<Vec<Observer<Refresh>>>>,
 }
 
 impl WatcherService {
-    /// Starts watching `repo` and forwarding events through `emitter`.
-    pub fn start(repo: &Path, emitter: channel::Emitter<Refresh>) -> anyhow::Result<Self> {
-        let subscription = watcher::subscribe(repo, emitter)?;
+    /// Starts watching `repo`, running `on_refresh` before notifying subscribed [`Observer`]s.
+    pub fn start(
+        repo: &Path,
+        on_refresh: impl Fn(Refresh) + Send + Sync + 'static,
+    ) -> anyhow::Result<Self> {
+        let on_refresh: Arc<Option<RefreshHook>> = Arc::new(Some(Box::new(on_refresh)));
+        let observers: Arc<Mutex<Vec<Observer<Refresh>>>> = Arc::new(Mutex::new(Vec::new()));
+        let hook_for_emit = Arc::clone(&on_refresh);
+        let observers_for_emit = Arc::clone(&observers);
+        let subscription = watcher::subscribe(
+            repo,
+            channel::Emitter::from_fn(move |refresh| {
+                deliver(&hook_for_emit, &observers_for_emit, refresh);
+                true
+            }),
+        )?;
         Ok(Self {
             _subscription: Some(subscription),
-            observers: RefCell::new(Vec::new()),
+            on_refresh,
+            observers,
         })
     }
 
@@ -26,7 +43,8 @@ impl WatcherService {
     pub fn fake() -> Self {
         Self {
             _subscription: None,
-            observers: RefCell::new(Vec::new()),
+            on_refresh: Arc::new(None),
+            observers: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -34,17 +52,31 @@ impl WatcherService {
     pub fn subscribe(&self, callback: impl FnMut(Refresh) + 'static) {
         let (observer, changes) = observable();
         changes.subscribe(callback);
-        let mut observers = self.observers.borrow_mut();
+        let mut observers = self.observers.lock().expect("watcher observers");
         observers.retain(Observer::is_wanted);
         observers.push(observer);
     }
 
     /// Delivers `refresh` to every active subscriber.
     pub fn notify(&self, refresh: Refresh) {
-        let mut observers = self.observers.borrow_mut();
-        observers.retain(Observer::is_wanted);
-        for observer in observers.iter() {
-            observer.next(refresh);
-        }
+        deliver(&self.on_refresh, &self.observers, refresh);
+    }
+}
+
+fn deliver(
+    on_refresh: &Option<RefreshHook>,
+    observers: &Mutex<Vec<Observer<Refresh>>>,
+    refresh: Refresh,
+) {
+    if let Some(hook) = on_refresh {
+        hook(refresh);
+    }
+    let active: Vec<Observer<Refresh>> = {
+        let mut guard = observers.lock().expect("watcher observers");
+        guard.retain(Observer::is_wanted);
+        guard.clone()
+    };
+    for observer in active {
+        observer.next(refresh);
     }
 }

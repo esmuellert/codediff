@@ -13,7 +13,7 @@ use ui::components::{App, AppProps};
 use ui::services::{DiffService, SyntaxService, VcsService, WatcherService, WorkPool};
 
 fn idle_app() -> Harness {
-    let pool = WorkPool::new(|| {});
+    let pool = WorkPool::new();
     let vcs = VcsService::fake(pool.clone(), |_| Ok(Vec::new()), |_, _| Ok(Vec::new()));
     let diff = DiffService::fake(pool.clone(), |_| Err("no files".to_owned()));
     let syntax = SyntaxService::new(pool);

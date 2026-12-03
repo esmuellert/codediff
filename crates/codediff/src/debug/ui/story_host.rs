@@ -2,16 +2,15 @@
 
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use file_types::{CommitHash, File, RepoPath, Revs};
+use loom::Tree;
 use loom::crokey::KeyCombination;
 use loom::ratatui::buffer::Buffer;
 use loom::ratatui::layout::Rect;
 use loom::testing::Harness;
-use loom::{Flow, Tree};
 use ui::Theme;
 use ui::components::Context as UiContext;
 use ui::services::{DiffService, SyntaxService, VcsService, WorkPool};
@@ -20,10 +19,6 @@ use ui::services::{DiffService, SyntaxService, VcsService, WorkPool};
 use super::catalog;
 use super::definition::{LiveRepo, StoryDefinition, StoryFixture};
 use super::preview::{PreviewAction, StoryPreview, StoryPreviewProps};
-
-enum StoryEvent {
-    Redraw,
-}
 
 pub(super) struct StoryServices {
     pub pool: WorkPool,
@@ -40,10 +35,9 @@ impl StoryServices {
 pub(super) fn story_props(
     definition: &'static StoryDefinition,
     fixture: StoryFixture,
-    redraw: impl Fn() + Send + Sync + 'static,
     navigate: Option<Rc<dyn Fn(PreviewAction)>>,
 ) -> (StoryServices, StoryPreviewProps, Option<LiveRepo>) {
-    let pool = WorkPool::new(redraw);
+    let pool = WorkPool::new();
     if let StoryFixture::Repository {
         repo,
         revision_range,
@@ -176,9 +170,6 @@ pub(super) fn story_props(
 
 struct StoryHost {
     definition: &'static StoryDefinition,
-    settle_rx: Receiver<()>,
-    events_tx: loom::Sender<StoryEvent>,
-    events_rx: loom::Receiver<StoryEvent>,
     services: StoryServices,
     _repo: Option<LiveRepo>,
 }
@@ -186,23 +177,9 @@ struct StoryHost {
 impl StoryHost {
     fn new(definition: &'static StoryDefinition) -> Result<(Self, StoryPreviewProps)> {
         let fixture = definition.create_fixture()?;
-        let (settle_tx, settle_rx) = mpsc::channel();
-        let (events_tx, events_rx) = loom::channel();
-        let redraw = events_tx.clone();
-        let (services, props, repo) = story_props(
-            definition,
-            fixture,
-            move || {
-                let _ = settle_tx.send(());
-                let _ = redraw.send(StoryEvent::Redraw);
-            },
-            None,
-        );
+        let (services, props, repo) = story_props(definition, fixture, None);
         let host = Self {
             definition,
-            settle_rx,
-            events_tx,
-            events_rx,
             services,
             _repo: repo,
         };
@@ -222,17 +199,14 @@ impl StoryHost {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let idle = !self.services.is_busy();
-            while self.settle_rx.try_recv().is_ok() {}
             draw(None);
-            // A job asks for a redraw before it stops counting as busy, so
-            // work that finished during the drawing has left a request behind.
-            if idle && !self.services.is_busy() && self.settle_rx.try_recv().is_err() {
+            if idle && !self.services.is_busy() {
                 return Ok(());
             }
             if Instant::now() > deadline {
                 bail!("{} never finished loading", self.definition.id);
             }
-            let _ = self.settle_rx.recv_timeout(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }
@@ -271,14 +245,7 @@ pub fn run(definition: &'static StoryDefinition) -> Result<()> {
         settle_story_tree(&mut tree);
     })?;
 
-    drop(host.events_tx);
-
-    loom::run_with(&mut tree, host.events_rx, move |event, tree| {
-        match event {
-            StoryEvent::Redraw => tree.redraw_all(),
-        }
-        Flow::Continue
-    })?;
+    loom::run(&mut tree)?;
     Ok(())
 }
 
