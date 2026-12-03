@@ -199,11 +199,7 @@ pub fn DiffCards(
 
     let keybindings = ctx.keybindings;
     let listeners = Listeners::new().on_key(move |key| {
-        if keybindings.matches(Action::MoveDown, key) {
-            scroll.scroll_y_by(1);
-            Bubble::Stop
-        } else if keybindings.matches(Action::MoveUp, key) {
-            scroll.scroll_y_by(-1);
+        if keybindings.scroll_vertical(key, &scroll) {
             Bubble::Stop
         } else if keybindings.matches(Action::MoveLeft, key) {
             set_scroll_x.update(|x| *x = x.saturating_sub(1));

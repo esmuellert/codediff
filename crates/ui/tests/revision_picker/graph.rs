@@ -411,7 +411,7 @@ fn parent_jump_crosses_elided_long_edge_and_trunk_merge_to_fork_base_with_jump_b
     assert!(selected_row_containing(&mut h, "initial root commit").is_some());
 
     // Press `Ctrl-o`: pops back to `fork_bs` with exact scroll offset!
-    h.press(key!(ctrl - o)).force_draw().force_draw();
+    h.press(key!(backspace)).force_draw().force_draw();
     assert_eq!(
         selected_row_containing(&mut h, "fork base commit"),
         Some(fork_line)

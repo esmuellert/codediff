@@ -17,7 +17,7 @@ use super::commit_entry::{deduplicated_refs, overflow_capsule_hit};
 use super::commit_graph::{CommitGraph, Spotlight, SpotlightTarget, SymbolSet, graph_end_x};
 use super::{PickerState, SCROLLOFF};
 use crate::Commit;
-use crate::keybindings::Action;
+use crate::keybindings::{Action, VerticalStep};
 
 const MAX_PENDING_JUMP_BATCHES: usize = 10;
 
@@ -363,18 +363,24 @@ pub(super) fn use_picker_navigation(
                     bubble = Bubble::Stop;
                     return;
                 }
-                if pressed == key!(down) || pressed == key!(ctrl - n) {
+                if pressed == key!(down) {
                     state.move_by(1, init_ref, &current_list, scroll);
                     bubble = Bubble::Stop;
                     return;
                 }
-                if pressed == key!(up) || pressed == key!(ctrl - p) {
+                if pressed == key!(up) {
                     state.move_by(-1, init_ref, &current_list, scroll);
                     bubble = Bubble::Stop;
                     return;
                 }
-                if let Some(delta) = page_step(pressed, viewport_height) {
-                    state.move_by(delta, init_ref, &current_list, scroll);
+                if (keybindings.matches(Action::HalfPageDown, pressed)
+                    || keybindings.matches(Action::HalfPageUp, pressed)
+                    || keybindings.matches(Action::PageDown, pressed)
+                    || keybindings.matches(Action::PageUp, pressed))
+                    && let Some(VerticalStep::Lines(delta)) =
+                        keybindings.vertical_step(pressed, viewport_height)
+                {
+                    state.move_by(delta as isize, init_ref, &current_list, scroll);
                     bubble = Bubble::Stop;
                     return;
                 }
@@ -407,15 +413,15 @@ pub(super) fn use_picker_navigation(
             }
 
             match pressed {
-                k if k == key!('/') => {
+                k if keybindings.matches(Action::Search, k) => {
                     state.open_search(init_ref, &current_list, top_line);
                     bubble = Bubble::Stop;
                 }
-                k if k == key!(r) => {
+                k if keybindings.matches(Action::ToggleScope, k) => {
                     state.toggle_scope(init_ref, &current_list);
                     bubble = Bubble::Stop;
                 }
-                k if keybindings.matches(Action::Stage, k) => {
+                k if keybindings.matches(Action::ToggleSpotlight, k) => {
                     let index = state.active_index(init_ref, &current_list);
                     if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
                         && let Some(commit_index) =
@@ -433,7 +439,7 @@ pub(super) fn use_picker_navigation(
                     }
                     bubble = Bubble::Stop;
                 }
-                k if k == key!(t) => {
+                k if keybindings.matches(Action::ToggleRefs, k) => {
                     let index = state.active_index(init_ref, &current_list);
                     if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
                         && let Some(commit) = current_list.commits.iter().find(|c| &c.hash == hash)
@@ -446,7 +452,7 @@ pub(super) fn use_picker_navigation(
                     }
                     bubble = Bubble::Stop;
                 }
-                k if k == key!(p) => {
+                k if keybindings.matches(Action::JumpParent, k) => {
                     state.hovered_graph = None;
                     if state.query.trim().is_empty() {
                         let current = state.active_index(init_ref, &current_list);
@@ -464,7 +470,7 @@ pub(super) fn use_picker_navigation(
                     }
                     bubble = Bubble::Stop;
                 }
-                k if k == key!(backspace) || k == key!(ctrl - o) => {
+                k if keybindings.matches(Action::JumpBack, k) => {
                     state.hovered_graph = None;
                     if let Some((candidate, rev)) = state.jump.jump_back(&current_list, scroll) {
                         if let Some(candidate) = candidate {
@@ -495,26 +501,18 @@ pub(super) fn use_picker_navigation(
                         bubble = Bubble::Stop;
                     }
                 }
-                k if keybindings.matches(Action::MoveDown, k) => {
-                    state.move_by(1, init_ref, &current_list, scroll);
-                    bubble = Bubble::Stop;
-                }
-                k if keybindings.matches(Action::MoveUp, k) => {
-                    state.move_by(-1, init_ref, &current_list, scroll);
-                    bubble = Bubble::Stop;
-                }
-                k if page_step(k, viewport_height).is_some() => {
-                    if let Some(delta) = page_step(k, viewport_height) {
-                        state.move_by(delta, init_ref, &current_list, scroll);
+                k if let Some(step) = keybindings.vertical_step(k, viewport_height) => {
+                    match step {
+                        VerticalStep::Lines(delta) => {
+                            state.move_by(delta as isize, init_ref, &current_list, scroll);
+                        }
+                        VerticalStep::Top => {
+                            state.jump_to(false, &current_list, scroll);
+                        }
+                        VerticalStep::Bottom => {
+                            state.jump_to(true, &current_list, scroll);
+                        }
                     }
-                    bubble = Bubble::Stop;
-                }
-                k if keybindings.matches(Action::GotoTop, k) => {
-                    state.jump_to(false, &current_list, scroll);
-                    bubble = Bubble::Stop;
-                }
-                k if keybindings.matches(Action::GotoBottom, k) => {
-                    state.jump_to(true, &current_list, scroll);
                     bubble = Bubble::Stop;
                 }
                 k if keybindings.matches(Action::Open, k) => {
@@ -679,21 +677,5 @@ fn plain_character(pressed: KeyCombination) -> Option<char> {
     match pressed.codes {
         OneToThree::One(KeyCode::Char(character)) => Some(character),
         _ => None,
-    }
-}
-
-fn page_step(pressed: KeyCombination, viewport_lines: u16) -> Option<isize> {
-    let full = usize::from(viewport_lines.saturating_sub(1).max(1)) as isize;
-    let half = usize::from((viewport_lines / 2).max(1)) as isize;
-    if pressed == key!(pagedown) {
-        Some(full)
-    } else if pressed == key!(pageup) {
-        Some(-full)
-    } else if pressed == key!(ctrl - d) {
-        Some(half)
-    } else if pressed == key!(ctrl - u) {
-        Some(-half)
-    } else {
-        None
     }
 }

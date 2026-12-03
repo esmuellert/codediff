@@ -10,24 +10,18 @@ use crate::keybindings::Action;
 pub fn use_diff_viewer_navigation(scope: &mut Scope, scroll: ScrollHandle) -> Listeners {
     let keybindings = use_context::<Ui>(scope).keybindings;
     Listeners::new()
-        .on_key(move |key| match key {
-            key if keybindings.matches(Action::MoveDown, key) => {
-                scroll.scroll_y_by(1);
+        .on_key(move |key| {
+            if keybindings.scroll_vertical(key, &scroll) {
                 Bubble::Stop
-            }
-            key if keybindings.matches(Action::MoveUp, key) => {
-                scroll.scroll_y_by(-1);
-                Bubble::Stop
-            }
-            key if keybindings.matches(Action::MoveLeft, key) => {
+            } else if keybindings.matches(Action::MoveLeft, key) {
                 scroll.scroll_x_by(-1);
                 Bubble::Stop
-            }
-            key if keybindings.matches(Action::MoveRight, key) => {
+            } else if keybindings.matches(Action::MoveRight, key) {
                 scroll.scroll_x_by(1);
                 Bubble::Stop
+            } else {
+                Bubble::Continue
             }
-            _ => Bubble::Continue,
         })
         .on_wheel(move |wheel| {
             scroll.scroll_by(
