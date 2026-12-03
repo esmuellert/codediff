@@ -20,7 +20,7 @@ pub fn revision_range(rev: &[String], staged: bool) -> RevisionRange {
 /// Prints each revision group and its files.
 pub fn run(revision_range: RevisionRange, pathspec: Vec<String>) -> Result<()> {
     let cwd = std::env::current_dir()?;
-    let mut repository = vcs::Repository::open(&cwd).context("opening a repository")?;
+    let repository = vcs::Repository::open(&cwd).context("opening a repository")?;
     let changed_files = repository
         .get_changed_files(&revision_range, &pathspec)
         .context("listing changed files and line counts")?;

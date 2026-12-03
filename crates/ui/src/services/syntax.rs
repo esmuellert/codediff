@@ -60,12 +60,12 @@ impl SyntaxService {
                         return false;
                     };
                     target.lock().unwrap()[side as usize].extend(lines);
-                    pool.wake();
+                    pool.notify();
                     true
                 });
             }
             if weak.strong_count() > 0 {
-                pool.wake();
+                pool.notify();
             }
         });
         spans

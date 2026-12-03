@@ -10,6 +10,7 @@ pub use commits::{Commit, CommitOrder, CommitScope, find_commit};
 pub use revision_range::RevisionRange;
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use file_types::Revs;
 
@@ -21,7 +22,7 @@ use crate::repo::Repo;
 pub struct Repository {
     repo: Repo,
     /// Resolved once on first use — a mid-review commit must not split naming.
-    revs: Option<Revs>,
+    revs: OnceLock<Revs>,
     /// The `cat-file --batch` child, opened on first use.
     blobs: Option<cat_file::Batch>,
 }
@@ -34,7 +35,7 @@ impl Repository {
     pub fn open(path: &Path) -> crate::Result<Self> {
         Ok(Self {
             repo: rev_parse::find_repo(path)?,
-            revs: None,
+            revs: OnceLock::new(),
             blobs: None,
         })
     }
@@ -63,11 +64,13 @@ impl Repository {
     }
 
     /// What the two sides of the working-tree comparison are, resolved.
-    pub(crate) fn revs(&mut self) -> crate::Result<Revs> {
-        if self.revs.is_none() {
-            let commit = rev_parse::resolve_or_empty(&self.repo, "HEAD")?;
-            self.revs = Some(Revs::worktree_against(commit));
+    pub(crate) fn revs(&self) -> crate::Result<Revs> {
+        if let Some(revs) = self.revs.get() {
+            return Ok(revs.clone());
         }
-        Ok(self.revs.clone().expect("just resolved"))
+        let commit = rev_parse::resolve_or_empty(&self.repo, "HEAD")?;
+        let revs = Revs::worktree_against(commit);
+        let _ = self.revs.set(revs);
+        Ok(self.revs.get().expect("just resolved").clone())
     }
 }
