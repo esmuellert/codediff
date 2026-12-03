@@ -10,7 +10,7 @@ use ui::{Commit, Theme};
 
 use crate::common::{
     PickerFixture, PickerHost, PickerHostProps, commit, harness, mount_picker, press_text,
-    selected_row_containing, wait_vcs,
+    selected_row_containing, wait_pool,
 };
 
 fn graph_fixture_commits() -> Vec<Commit> {
@@ -460,13 +460,11 @@ fn parent_jump_auto_paginates_across_batches_to_out_of_slice_fork_base_and_jumps
 
     let requested_limits = std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new()));
     let limits_for_vcs = std::sync::Arc::clone(&requested_limits);
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let pool = ui::services::WorkPool::new();
     let vcs = Rc::new(ui::services::VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
-        |_, _| Ok(Vec::new()),
-        move |_, _, limit| {
+        pool.clone(),
+        |_| Ok(Vec::new()),
+        move |_, limit| {
             if limit != usize::MAX {
                 limits_for_vcs.lock().unwrap().push(limit);
             }
@@ -488,7 +486,7 @@ fn parent_jump_auto_paginates_across_batches_to_out_of_slice_fork_base_and_jumps
         100,
         14,
     );
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &mut h);
     assert_eq!(*requested_limits.lock().unwrap(), vec![501]);
 
     // Select `side_tp` (index 1, parent `c000780` is outside the 500-commit first page).
@@ -498,7 +496,7 @@ fn parent_jump_auto_paginates_across_batches_to_out_of_slice_fork_base_and_jumps
 
     // Press `p`: sets `pending_jump` and automatically requests batch 2 (`1001`), landing on `trunk-0780`!
     h.press(key!(p)).force_draw();
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &mut h);
     h.force_draw().force_draw();
 
     assert_eq!(*requested_limits.lock().unwrap(), vec![501, 1001]);
@@ -574,15 +572,12 @@ fn single_owner_spotlight_dims_unrelated_branches_via_blend_and_never_fights_sta
     let base000 = commit("base000", &[], "shared base");
 
     let commits_for_vcs = [head, merge_a, side_aa, merge_b, side_bb, base000];
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let pool = ui::services::WorkPool::new();
     let vcs = Rc::new(ui::services::VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
-        |_, _| Ok(crate::common::fake_worktree_files(2)),
-        move |_, _, limit| Ok(commits_for_vcs.iter().take(limit).cloned().collect()),
+        pool.clone(),
+        |_| Ok(crate::common::fake_worktree_files(2)),
+        move |_, limit| Ok(commits_for_vcs.iter().take(limit).cloned().collect()),
     ));
-    vcs.warm_commits(&Rc::from(std::path::Path::new("/repo")));
     let watcher = Rc::new(ui::services::WatcherService::fake());
 
     #[component]
@@ -596,7 +591,6 @@ fn single_owner_spotlight_dims_unrelated_branches_via_blend_and_never_fights_sta
             Ui {
                 value: Context {
                     theme: Rc::new(Theme::DARK),
-                    repo: Rc::from(std::path::Path::new("/repo")),
                     branch_drawing: true,
                     vcs: Some(Rc::clone(vcs)),
                     watcher: Some(Rc::clone(watcher)),
@@ -622,15 +616,14 @@ fn single_owner_spotlight_dims_unrelated_branches_via_blend_and_never_fights_sta
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     loop {
-        let idle = !vcs.is_busy();
-        while redraws.try_recv().is_ok() {}
+        let idle = !pool.is_busy();
         tree.redraw_all();
         draw(&mut tree, &mut buf);
-        if idle && !vcs.is_busy() && redraws.try_recv().is_err() {
+        if idle && !pool.is_busy() {
             break;
         }
         assert!(std::time::Instant::now() < deadline, "vcs never settled");
-        let _ = redraws.recv_timeout(std::time::Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let send_move = |tree: &mut Tree, column: u16, line: u16| {
         tree.mouse(MouseEvent {
