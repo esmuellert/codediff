@@ -292,7 +292,7 @@ mod tests {
 
         assert!(harness.screen_line(3).contains("> v0.28"));
         assert_eq!(harness.style_at(0, 4).bg, selected);
-        assert!(harness.screen_line(4).contains("tag: v0.28.4"));
+        assert!(harness.screen_line(4).contains("\u{e0b6}v0.28.4\u{e0b4}"));
     }
 
     #[test]

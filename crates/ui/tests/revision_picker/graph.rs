@@ -64,7 +64,10 @@ fn branch_drawing_and_box_drawing_modes_render_dag_curves_and_merge_glyphs() {
     assert!(branch_h.screen_line(3).starts_with(" \u{f5d1} \u{f5fa}"));
     let row4 = branch_h.screen_line(4);
     assert!(row4.starts_with(" \u{f600}\u{f5d0}\u{f5d9}"), "{row4:?}");
-    assert!(row4.contains("\u{e0b6}HEAD\u{e0b4} initial baseline commit"), "{row4:?}");
+    assert!(
+        row4.contains("\u{e0b6}HEAD\u{e0b4} initial baseline commit"),
+        "{row4:?}"
+    );
 
     // BoxDrawing fallback mode.
     let mut box_h = harness(graph_fixture_commits(), None, false, 120, 7);

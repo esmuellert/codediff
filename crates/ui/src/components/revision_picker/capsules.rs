@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use loom::Paint;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::Commit;
@@ -89,9 +90,7 @@ pub(super) fn middle_ellipsis(text: &str, max_cells: u16) -> String {
 
 fn head_fitting_cells(text: &str, budget: u16) -> &str {
     let line = line_index::LineIndex::new(text, 1);
-    let end = line
-        .cell_to_byte(line_index::CellCol(u32::from(budget)))
-        .0 as usize;
+    let end = line.cell_to_byte(line_index::CellCol(u32::from(budget))).0 as usize;
     &text[..end]
 }
 
@@ -224,10 +223,7 @@ pub(super) fn inline_ref_capsules(commit: &Commit) -> Vec<Capsule> {
 
 pub(super) fn extract_pr_and_subject(subject: &str) -> (Option<String>, &str) {
     if let Some(after_prefix) = subject.strip_prefix("Merged PR ") {
-        let digits_len = after_prefix
-            .bytes()
-            .take_while(u8::is_ascii_digit)
-            .count();
+        let digits_len = after_prefix.bytes().take_while(u8::is_ascii_digit).count();
         if digits_len > 0 && after_prefix[digits_len..].starts_with(':') {
             let pr = format!("#{}", &after_prefix[..digits_len]);
             let rest = after_prefix[digits_len + 1..].trim_start();
@@ -236,10 +232,7 @@ pub(super) fn extract_pr_and_subject(subject: &str) -> (Option<String>, &str) {
     }
 
     if let Some(after_prefix) = subject.strip_prefix("Merge pull request #") {
-        let digits_len = after_prefix
-            .bytes()
-            .take_while(u8::is_ascii_digit)
-            .count();
+        let digits_len = after_prefix.bytes().take_while(u8::is_ascii_digit).count();
         if digits_len > 0 {
             let pr = format!("#{}", &after_prefix[..digits_len]);
             let rest = after_prefix[digits_len..].trim_start();
@@ -321,14 +314,14 @@ pub(super) fn fg_style(base: Style, fg: Color, dimmed: bool) -> Style {
 
 pub(super) fn paint_capsule(
     paint: &mut Paint<'_>,
-    x: u16,
-    y: u16,
+    area: Rect,
     capsule: &Capsule,
     theme: &Theme,
     base: Style,
     dimmed: bool,
     branch_drawing: bool,
 ) -> u16 {
+    let (x, y) = (area.x, area.y);
     let fg_color = capsule.color(theme);
     let label_w = cell_width(&capsule.label);
     if branch_drawing

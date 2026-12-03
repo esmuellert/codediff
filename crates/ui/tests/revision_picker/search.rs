@@ -39,10 +39,7 @@ fn search_filters_into_compact_flat_list_without_pipes_and_treats_j_k_q_as_query
     let first_match = h.screen_line(2);
     let second_match = h.screen_line(3);
     assert!(first_match.starts_with(" [v0.28.4]"), "{first_match:?}");
-    assert!(
-        second_match.starts_with(" [v0.28.3]"),
-        "{second_match:?}"
-    );
+    assert!(second_match.starts_with(" [v0.28.3]"), "{second_match:?}");
     let cursor_bg = Theme::DARK.normal.patch(Theme::DARK.cursor_line).bg;
     assert_eq!(h.style_at(0, 2).bg, cursor_bg);
     assert_ne!(h.style_at(0, 3).bg, cursor_bg);

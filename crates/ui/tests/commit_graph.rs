@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use file_types::CommitHash;
 use ui::Commit;
 use ui::components::revision_picker::commit_graph::{
-    CommitGraph, DEFAULT_MAX_EDGE_SPAN, GraphCell, GraphColor, Spotlight,
-    SpotlightTarget, SymbolSet, format_cells,
+    CommitGraph, DEFAULT_MAX_EDGE_SPAN, GraphCell, GraphColor, Spotlight, SpotlightTarget,
+    SymbolSet, format_cells,
 };
 
 fn commit(hash: &str, parents: &[&str]) -> Commit {
@@ -757,7 +757,14 @@ fn compact_baseline_box_and_branch_cases_and_lane_styles() {
         ))
     };
     assert_eq!(built.lane_count(), 2);
-    let test_author = built.cells(0, &commits, None, &Spotlight::NONE, SymbolSet::BranchDrawing)[0].node_color;
+    let test_author = built.cells(
+        0,
+        &commits,
+        None,
+        &Spotlight::NONE,
+        SymbolSet::BranchDrawing,
+    )[0]
+    .node_color;
     assert!(matches!(test_author, GraphColor::Author(_)));
     assert_eq!(styles(0), vec![test_author]);
     assert_eq!(styles(1), vec![test_author, test_author, test_author]);
@@ -775,7 +782,11 @@ fn compact_baseline_box_and_branch_cases_and_lane_styles() {
     ));
     assert_eq!(
         sel_styles,
-        vec![GraphColor::Highlight, GraphColor::Highlight, GraphColor::Highlight]
+        vec![
+            GraphColor::Highlight,
+            GraphColor::Highlight,
+            GraphColor::Highlight
+        ]
     );
 }
 
@@ -1122,4 +1133,42 @@ fn coalesced_shared_pipe_and_crossing_z_order_stay_bright_for_participating_bran
         assert!(!bx[1].node_dimmed, "index {cross_idx}");
         assert!(!bx[1].link_dimmed, "index {cross_idx}");
     }
+}
+
+#[test]
+fn pass_through_cells_match_parent_commit_author_color_on_trunk() {
+    let mut head = commit("head", &["parent"]);
+    head.current = true;
+    head.branches = vec!["main".to_owned()];
+    head.author = "Alice".to_owned();
+
+    let mut parent = commit("parent", &[]);
+    parent.author = "Bob".to_owned();
+
+    let commits = vec![head, parent];
+    let graph = CommitGraph::with_author_colors(&commits, DEFAULT_MAX_EDGE_SPAN, |author| {
+        if author == "Alice" {
+            GraphColor::Author(11)
+        } else {
+            GraphColor::Author(22)
+        }
+    });
+
+    let head_cells = graph.cells(
+        0,
+        &commits,
+        None,
+        &Spotlight::NONE,
+        SymbolSet::BranchDrawing,
+    );
+    let drawer_cells = graph.pass_through_cells(
+        0,
+        &commits,
+        100,
+        None,
+        &Spotlight::NONE,
+        SymbolSet::BranchDrawing,
+    );
+    assert_eq!(head_cells[0].node_color, GraphColor::Author(11));
+    assert_eq!(drawer_cells[0].node_color, head_cells[0].node_color);
 }

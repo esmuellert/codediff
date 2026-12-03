@@ -99,14 +99,8 @@ impl CommitGraph {
         };
         let selected_index = selected_hash
             .and_then(|hash| commits.iter().position(|entry| entry.hash.as_str() == hash));
-        let junctions = self.build_junctions(
-            index,
-            pipes,
-            commit,
-            selected_index,
-            spotlight,
-            symbol_set,
-        );
+        let junctions =
+            self.build_junctions(index, pipes, commit, selected_index, spotlight, symbol_set);
         let mut out: Vec<GraphCell> = junctions
             .iter()
             .map(|junction| resolve_glyphs(junction, symbol_set))
@@ -177,6 +171,58 @@ impl CommitGraph {
         Rc::from(tight)
     }
 
+    pub fn pass_through_cells(
+        &self,
+        index: usize,
+        commits: &[Commit],
+        pane_width: u16,
+        selected_hash: Option<&str>,
+        spotlight: &Spotlight,
+        symbol_set: SymbolSet,
+    ) -> Rc<[GraphCell]> {
+        let Some(pipes) = self.pipe_sets.get(index) else {
+            return Rc::from([]);
+        };
+        let selected_index = selected_hash
+            .and_then(|hash| commits.iter().position(|entry| entry.hash.as_str() == hash));
+        let vert = match symbol_set {
+            SymbolSet::BranchDrawing => BD_VERT,
+            SymbolSet::BoxDrawing => "│",
+        };
+        let cap_columns = usize::from(pane_width / 3).max(6);
+        let max_cells = (cap_columns / 2).max(3);
+        let mut max_lane = 0usize;
+        let mut active_lanes: Vec<(usize, GraphColor, bool)> = Vec::new();
+        for pipe in pipes {
+            if matches!(pipe.step, PipeStep::Starts | PipeStep::Continues)
+                && pipe.has_target
+                && !pipe.coalesced
+            {
+                let is_selected = selected_index.is_some() && pipe.source == selected_index;
+                let color = if is_selected {
+                    GraphColor::Highlight
+                } else {
+                    pipe.color
+                };
+                let dimmed = !is_selected && !spotlight.contains_pipe(index, pipe);
+                max_lane = max_lane.max(pipe.to);
+                active_lanes.push((pipe.to, color, dimmed));
+            }
+        }
+        if active_lanes.is_empty() {
+            return Rc::from([]);
+        }
+        let len = (max_lane + 1).min(max_cells);
+        let mut out = vec![GraphCell::default(); len];
+        for (lane, color, dimmed) in active_lanes {
+            if lane < len {
+                out[lane] = GraphCell::new(vert, color, " ", GraphColor::Default)
+                    .with_dimming(dimmed, false);
+            }
+        }
+        Rc::from(out)
+    }
+
     pub fn continuation_cells(
         &self,
         commit_count: usize,
@@ -193,8 +239,8 @@ impl CommitGraph {
         let mut out = vec![GraphCell::default(); max_lane + 1];
         for pipe in &self.continuation_pipes {
             let dimmed = !spotlight.contains_continuation(commit_count, pipe);
-            out[pipe.lane] =
-                GraphCell::new(glyph, pipe.color, " ", GraphColor::Default).with_dimming(dimmed, false);
+            out[pipe.lane] = GraphCell::new(glyph, pipe.color, " ", GraphColor::Default)
+                .with_dimming(dimmed, false);
         }
         Rc::from(out)
     }
@@ -452,7 +498,8 @@ fn elevate_crossing_pipe(junctions: &mut [LaneJunction], pipe: &GraphPipe, color
             && junction.down == VerticalArm::Straight
             && !junction.crossing.has_join()
             && (junction.node_dimmed
-                || (color == GraphColor::Highlight && junction.node_color != GraphColor::Highlight));
+                || (color == GraphColor::Highlight
+                    && junction.node_color != GraphColor::Highlight));
         if can_paint_over {
             junction.crossing = Crossing::PassOver;
             junction.node_color = color;

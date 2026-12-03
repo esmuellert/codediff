@@ -11,11 +11,12 @@ mod jump;
 mod worktree;
 mod worktree_summary;
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crokey::crossterm::event::{KeyCode, KeyModifiers, MouseButton};
 use crokey::{KeyCombination, OneToThree, key};
-use file_types::Rev;
+use file_types::{CommitHash, Rev};
 use loom::{
     Basis, Bubble, Column, ColumnProps, Divider, DividerProps, Layout, Listeners, Node as LoomNode,
     Scope, Scroll, ScrollHandle, ScrollOffset, ScrollProps, Text, TextProps, component, rsx,
@@ -25,11 +26,13 @@ use loom::{
 
 use self::author::author_graph_color;
 use self::build::{ListItem, PickerPool, RevisionList, build_list};
+use self::capsules::deduplicated_refs;
 use self::commit_graph::{
     CommitGraph, DEFAULT_MAX_EDGE_SPAN, Spotlight, SpotlightTarget, SymbolSet,
 };
 use self::entry::{
-    ContinuationEntry, ContinuationEntryProps, Entry, EntryProps, hovered_graph_lane,
+    ContinuationEntry, ContinuationEntryProps, Entry, EntryProps, RefDrawerEntry,
+    RefDrawerEntryProps, hovered_graph_lane, overflow_capsule_hit,
 };
 use self::header::header;
 use self::jump::{JumpHistory, use_pending_jump};
@@ -98,6 +101,7 @@ pub(super) struct PickerState {
     jump: JumpHistory,
     hovered: Option<(usize, Option<usize>)>,
     last_mouse_cell: Option<(u16, u16)>,
+    expanded_refs: BTreeSet<CommitHash>,
 }
 
 impl PickerState {
@@ -118,6 +122,7 @@ impl PickerState {
         }
         self.jump.clear();
         self.hovered = None;
+        self.expanded_refs.clear();
         self.selected = 0;
         self.scope = toggle_commit_scope(self.scope);
     }
@@ -341,9 +346,25 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
 
     let pool_for_list = Rc::clone(&pool);
     let query_for_list = picker.query.clone();
-    let list = use_memo(scope, ((*pool).clone(), picker.query.clone()), move || {
-        build_list(&pool_for_list, &query_for_list)
-    });
+    let expanded_for_list = picker.expanded_refs.clone();
+    let pane_width_for_list = size.width;
+    let list = use_memo(
+        scope,
+        (
+            (*pool).clone(),
+            picker.query.clone(),
+            picker.expanded_refs.clone(),
+            pane_width_for_list,
+        ),
+        move || {
+            build_list(
+                &pool_for_list,
+                &query_for_list,
+                &expanded_for_list,
+                pane_width_for_list,
+            )
+        },
+    );
     let initial = ctx
         .picking
         .and_then(|side| initial_for_side(side, &ctx.revision_range, &list.commits));
@@ -524,6 +545,34 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                         }
                     }
                 }
+                ListItem::RefDrawer {
+                    commit_index: _,
+                    graph_index,
+                    pills,
+                } => {
+                    let (cells, dimmed) = match graph_index {
+                        Some(index) => (
+                            graph.pass_through_cells(
+                                *index,
+                                commits,
+                                size.width,
+                                selected_hash,
+                                &spotlight,
+                                symbol_set,
+                            ),
+                            !spotlight.contains_commit(*index),
+                        ),
+                        None => (Rc::from([]), false),
+                    };
+                    rsx! {
+                        RefDrawerEntry {
+                            key: line,
+                            cells,
+                            pills: Rc::clone(pills),
+                            dimmed,
+                        }
+                    }
+                }
             }
         })
         .collect();
@@ -565,6 +614,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     let list_for_keys = Rc::clone(&list);
     let graph_for_keys = Rc::clone(&graph);
     let rendered_query = picker.query.clone();
+    let pane_width_for_keys = size.width;
     let picking = ctx.picking;
     let set_picking = ctx.set_picking;
     let set_revision_range = ctx.set_revision_range;
@@ -582,12 +632,25 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
             let current_list = if state.query == rendered_query {
                 Rc::clone(&list_for_keys)
             } else {
-                Rc::new(build_list(&pool_for_keys, &state.query))
+                Rc::new(build_list(
+                    &pool_for_keys,
+                    &state.query,
+                    &state.expanded_refs,
+                    pane_width_for_keys,
+                ))
             };
             let init_ref = initial_for_keys.as_ref();
             if state.searching {
                 if pressed == key!(esc) {
-                    state.close_search(build_list(&pool_for_keys, ""), scroll);
+                    state.close_search(
+                        build_list(
+                            &pool_for_keys,
+                            "",
+                            &state.expanded_refs,
+                            pane_width_for_keys,
+                        ),
+                        scroll,
+                    );
                     bubble = Bubble::Stop;
                     return;
                 }
@@ -617,7 +680,12 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                 if pressed == key!(backspace) {
                     let mut next = state.query.clone();
                     if next.pop().is_some() {
-                        let next_list = build_list(&pool_for_keys, &next);
+                        let next_list = build_list(
+                            &pool_for_keys,
+                            &next,
+                            &state.expanded_refs,
+                            pane_width_for_keys,
+                        );
                         state.apply_query(
                             next,
                             init_ref,
@@ -633,7 +701,12 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                 if let Some(ch) = plain_character(pressed) {
                     let mut next = state.query.clone();
                     next.push(ch);
-                    let next_list = build_list(&pool_for_keys, &next);
+                    let next_list = build_list(
+                        &pool_for_keys,
+                        &next,
+                        &state.expanded_refs,
+                        pane_width_for_keys,
+                    );
                     state.apply_query(next, init_ref, &current_list, next_list, top_line, scroll);
                     bubble = Bubble::Stop;
                 }
@@ -647,6 +720,19 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                 }
                 k if k == key!(r) => {
                     state.toggle_scope(init_ref, &current_list);
+                    bubble = Bubble::Stop;
+                }
+                k if k == key!(t) => {
+                    let index = state.active_index(init_ref, &current_list);
+                    if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
+                        && let Some(commit) = current_list.commits.iter().find(|c| &c.hash == hash)
+                    {
+                        if state.expanded_refs.contains(hash) {
+                            state.expanded_refs.remove(hash);
+                        } else if deduplicated_refs(commit).len() > 1 {
+                            state.expanded_refs.insert(hash.clone());
+                        }
+                    }
                     bubble = Bubble::Stop;
                 }
                 k if k == key!(p) => {
@@ -673,7 +759,18 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                     if state.jump.cancel_pending() {
                         bubble = Bubble::Stop;
                     } else if !state.query.is_empty() {
-                        state.close_search(build_list(&pool_for_keys, ""), scroll);
+                        state.close_search(
+                            build_list(
+                                &pool_for_keys,
+                                "",
+                                &state.expanded_refs,
+                                pane_width_for_keys,
+                            ),
+                            scroll,
+                        );
+                        bubble = Bubble::Stop;
+                    } else if !state.expanded_refs.is_empty() {
+                        state.expanded_refs.clear();
                         bubble = Bubble::Stop;
                     } else if can_close {
                         should_close = true;
@@ -750,6 +847,10 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     });
 
     let list_for_mouse = Rc::clone(&list);
+    let graph_for_mouse = Rc::clone(&graph);
+    let commits_for_mouse = Rc::clone(commits);
+    let selected_hash_for_mouse = selected_hash.map(str::to_owned);
+    let spotlight_for_mouse = Rc::clone(&spotlight);
     let revision_range_for_mouse = ctx.revision_range.clone();
     let initial_for_mouse = initial.clone();
     let list_for_hover = Rc::clone(&list);
@@ -786,6 +887,45 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
             }
             let cell = (mouse.at.x, mouse.at.y);
             let item_index = (top_line + u32::from(mouse.local.y)) as usize;
+            match list_for_mouse.items.get(item_index) {
+                Some(ListItem::RefDrawer { commit_index, .. }) => {
+                    let hash = list_for_mouse.commits[*commit_index].hash.clone();
+                    set_picker.update(|state| {
+                        state.last_mouse_cell = Some(cell);
+                        state.expanded_refs.remove(&hash);
+                    });
+                    return Bubble::Stop;
+                }
+                Some(ListItem::Commit {
+                    commit_index,
+                    graph_index,
+                    ..
+                }) => {
+                    let commit = &list_for_mouse.commits[*commit_index];
+                    let cells = match graph_index {
+                        Some(index) => graph_for_mouse.clipped_cells(
+                            *index,
+                            &commits_for_mouse,
+                            pane_width,
+                            selected_hash_for_mouse.as_deref(),
+                            &spotlight_for_mouse,
+                            symbol_set,
+                        ),
+                        None => Rc::from([]),
+                    };
+                    if overflow_capsule_hit(mouse.local.x, pane_width, commit, &cells) {
+                        let hash = commit.hash.clone();
+                        set_picker.update(|state| {
+                            state.last_mouse_cell = Some(cell);
+                            if !state.expanded_refs.remove(&hash) {
+                                state.expanded_refs.insert(hash);
+                            }
+                        });
+                        return Bubble::Stop;
+                    }
+                }
+                _ => {}
+            }
             let Some(candidate) = list_for_mouse.candidate_at_item(item_index) else {
                 return Bubble::Stop;
             };
@@ -841,7 +981,10 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
         move || {
             set_picker.update(|state| {
                 if state.searching {
-                    state.close_search(build_list(&pool_for_header, ""), scroll);
+                    state.close_search(
+                        build_list(&pool_for_header, "", &state.expanded_refs, pane_width),
+                        scroll,
+                    );
                 } else {
                     state.open_search(initial_for_header.as_ref(), &list_for_header, top_line);
                 }

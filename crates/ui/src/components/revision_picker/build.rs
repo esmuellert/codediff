@@ -1,10 +1,14 @@
 //! Pure candidate and list-item construction for [`super::RevisionPicker`].
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use file_types::Rev;
+use file_types::{CommitHash, Rev};
 
+use super::capsules::{Capsule, CapsuleKind, cell_width, deduplicated_refs};
 use crate::Commit;
+
+const MAX_DRAWER_LINES: usize = 8;
 
 /// One item in the scrollable revision list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +21,11 @@ pub(super) enum ListItem {
         commit_index: usize,
         graph_index: Option<usize>,
         candidate_index: usize,
+    },
+    RefDrawer {
+        commit_index: usize,
+        graph_index: Option<usize>,
+        pills: Rc<[Capsule]>,
     },
 }
 
@@ -35,7 +44,7 @@ impl RevisionList {
             | ListItem::Commit {
                 candidate_index, ..
             } => *candidate_index == candidate,
-            ListItem::Separator => false,
+            ListItem::Separator | ListItem::RefDrawer { .. } => false,
         })
     }
 
@@ -45,7 +54,7 @@ impl RevisionList {
             | ListItem::Commit {
                 candidate_index, ..
             } => Some(*candidate_index),
-            ListItem::Separator => None,
+            ListItem::Separator | ListItem::RefDrawer { .. } => None,
         }
     }
 }
@@ -59,7 +68,12 @@ pub(super) struct PickerPool {
     pub worktree_summary: Option<Rc<str>>,
 }
 
-pub(super) fn build_list(pool: &PickerPool, query: &str) -> RevisionList {
+pub(super) fn build_list(
+    pool: &PickerPool,
+    query: &str,
+    expanded_refs: &BTreeSet<CommitHash>,
+    pane_width: u16,
+) -> RevisionList {
     let trimmed = query.trim();
     let needle = trimmed.to_lowercase();
     let filtering = !needle.is_empty();
@@ -89,6 +103,15 @@ pub(super) fn build_list(pool: &PickerPool, query: &str) -> RevisionList {
                     graph_index: Some(commit_index),
                     candidate_index,
                 });
+                if expanded_refs.contains(&commit.hash) {
+                    push_drawer_items(
+                        &mut items,
+                        commit_index,
+                        Some(commit_index),
+                        commit,
+                        pane_width,
+                    );
+                }
             }
         } else {
             commits.extend(pool.refs.iter().cloned());
@@ -138,6 +161,9 @@ pub(super) fn build_list(pool: &PickerPool, query: &str) -> RevisionList {
                 graph_index: None,
                 candidate_index,
             });
+            if expanded_refs.contains(&commit.hash) {
+                push_drawer_items(&mut items, commit_index, None, commit, pane_width);
+            }
         }
     }
 
@@ -149,6 +175,66 @@ pub(super) fn build_list(pool: &PickerPool, query: &str) -> RevisionList {
         candidates,
         commits,
         items,
+    }
+}
+
+fn push_drawer_items(
+    items: &mut Vec<ListItem>,
+    commit_index: usize,
+    graph_index: Option<usize>,
+    commit: &Commit,
+    pane_width: u16,
+) {
+    let all_pills = deduplicated_refs(commit);
+    if all_pills.len() <= 1 {
+        return;
+    }
+    let graph_margin = if graph_index.is_some() {
+        (pane_width / 3).clamp(6, 12)
+    } else {
+        1
+    };
+    let wrap_budget = pane_width.saturating_sub(graph_margin + 2).max(20);
+
+    let mut lines: Vec<Vec<Capsule>> = Vec::new();
+    let mut current: Vec<Capsule> = Vec::new();
+    let mut used = 0u16;
+    let mut overflow = 0usize;
+
+    for (idx, pill) in all_pills.iter().enumerate() {
+        let pill_w = 2 + cell_width(&pill.label);
+        let gap = u16::from(!current.is_empty());
+        if !current.is_empty() && used + gap + pill_w > wrap_budget {
+            if lines.len() + 1 >= MAX_DRAWER_LINES {
+                overflow = all_pills.len() - idx;
+                break;
+            }
+            lines.push(std::mem::take(&mut current));
+            used = 0;
+        }
+        let gap = u16::from(!current.is_empty());
+        used += gap + pill_w;
+        current.push(pill.clone());
+    }
+    if overflow > 0 {
+        if current.len() > 1 {
+            current.pop();
+            overflow += 1;
+        }
+        current.push(Capsule {
+            label: format!("+{overflow} more"),
+            kind: CapsuleKind::Overflow,
+        });
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    for line_pills in lines {
+        items.push(ListItem::RefDrawer {
+            commit_index,
+            graph_index,
+            pills: Rc::from(line_pills),
+        });
     }
 }
 

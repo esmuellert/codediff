@@ -324,7 +324,15 @@ fn paint_refs_and_subject(
                 col += paint.write(col, y, " ", base);
                 used += 1;
             }
-            let written = paint_capsule(paint, col, y, capsule, theme, base, dimmed, branch_drawing);
+            let written = paint_capsule(
+                paint,
+                Rect::new(col, y, cap_w, 1),
+                capsule,
+                theme,
+                base,
+                dimmed,
+                branch_drawing,
+            );
             col += written;
             used += written;
         }
@@ -342,8 +350,15 @@ fn paint_refs_and_subject(
                 col += paint.write(col, y, " ", base);
                 used += 1;
             }
-            let written =
-                paint_capsule(paint, col, y, &pr_capsule, theme, base, dimmed, branch_drawing);
+            let written = paint_capsule(
+                paint,
+                Rect::new(col, y, cap_w, 1),
+                &pr_capsule,
+                theme,
+                base,
+                dimmed,
+                branch_drawing,
+            );
             col += written;
             used += written;
         }
@@ -355,20 +370,26 @@ fn paint_refs_and_subject(
             col += paint.write(col, y, " ", base);
         }
         let subject_budget = budget.saturating_sub(used + u16::from(used > 0));
-        paint_styled_subject(paint, col, y, clean_subject, subject_budget, theme, base, dimmed);
+        paint_styled_subject(
+            paint,
+            Rect::new(col, y, subject_budget, 1),
+            clean_subject,
+            theme,
+            base,
+            dimmed,
+        );
     }
 }
 
 fn paint_styled_subject(
     paint: &mut Paint<'_>,
-    x: u16,
-    y: u16,
+    area: Rect,
     subject: &str,
-    budget: u16,
     theme: &Theme,
     base: Style,
     dimmed: bool,
 ) {
+    let (x, y, budget) = (area.x, area.y, area.width);
     if budget == 0 || subject.is_empty() {
         return;
     }
@@ -396,6 +417,106 @@ fn paint_styled_subject(
             &truncate(subject, budget),
             fg_style(base, theme.tree.name, dimmed),
         );
+    }
+}
+
+pub(super) fn overflow_capsule_hit(
+    local_x: u16,
+    pane_width: u16,
+    commit: &Commit,
+    cells: &[GraphCell],
+) -> bool {
+    if pane_width <= 1 {
+        return false;
+    }
+    let graph_end = graph_end_x(0, pane_width, cells);
+    let cols = entry_columns(Rect::new(0, 0, pane_width, 1), graph_end, !cells.is_empty());
+    let budget = cols.text_width;
+    if budget == 0 {
+        return false;
+    }
+
+    let (ref_capsules, _, _) = layout_entry_refs(commit, budget);
+    if ref_capsules.is_empty() {
+        return false;
+    }
+
+    let mut col = cols.text_x;
+    let mut used = 0u16;
+    for (index, capsule) in ref_capsules.iter().enumerate() {
+        let cap_w = 2 + cell_width(&capsule.label);
+        let gap = u16::from(index > 0);
+        if used + gap + cap_w > budget {
+            break;
+        }
+        col += gap;
+        used += gap;
+        if capsule.kind == CapsuleKind::Overflow {
+            return local_x >= col && local_x < col + cap_w;
+        }
+        col += cap_w;
+        used += cap_w;
+    }
+    false
+}
+
+#[component]
+pub(super) fn RefDrawerEntry(
+    scope: &mut Scope,
+    cells: Rc<[GraphCell]>,
+    pills: Rc<[Capsule]>,
+    dimmed: bool,
+) -> LoomNode {
+    let ctx = use_context::<Ui>(scope);
+    let theme = ctx.theme;
+    let branch_drawing = ctx.branch_drawing;
+    let base = theme.normal;
+    let cells = Rc::clone(cells);
+    let pills = Rc::clone(pills);
+    let dimmed = *dimmed;
+    rsx! {
+        Canvas {
+            layout: Layout {
+                basis: Basis::Length(1),
+                shrink: 0,
+                fill: Some(base),
+                ..Default::default()
+            },
+            paint: Rc::new(move |paint: &mut Paint<'_>| {
+                let area = paint.area();
+                if area.width == 0 || area.height == 0 {
+                    return;
+                }
+                fill_entry_background(paint, area, base);
+                if area.width <= 1 {
+                    return;
+                }
+                let graph_end = paint_git_graph(paint, area, &cells, &theme, base);
+                let mut col = graph_end
+                    .saturating_add(u16::from(!cells.is_empty()))
+                    .min(area.right());
+                for (index, capsule) in pills.iter().enumerate() {
+                    let cap_w = 2 + cell_width(&capsule.label);
+                    let gap = u16::from(index > 0);
+                    if col + gap + cap_w > area.right() {
+                        break;
+                    }
+                    if gap > 0 {
+                        col += paint.write(col, area.y, " ", base);
+                    }
+                    col += paint_capsule(
+                        paint,
+                        Rect::new(col, area.y, cap_w, 1),
+                        capsule,
+                        &theme,
+                        base,
+                        dimmed,
+                        branch_drawing,
+                    );
+                }
+            }),
+            ..
+        }
     }
 }
 

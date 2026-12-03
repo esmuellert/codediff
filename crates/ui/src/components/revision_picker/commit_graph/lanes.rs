@@ -256,7 +256,6 @@ struct GraphBuilder<'a> {
 }
 
 impl<'a> GraphBuilder<'a> {
-
     fn reserves_lane_zero_at(&self, index: usize) -> bool {
         let within_horizon = self
             .trunk
