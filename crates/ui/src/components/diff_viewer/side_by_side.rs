@@ -93,6 +93,7 @@ pub(crate) fn SideBySide(
     colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
     geometry: Rc<SideBySideGeometry>,
     viewport: DiffVisibleRange,
+    focusable: bool,
     auto_focus: bool,
 ) -> Node {
     let original_gutter_width = geometry.original_gutter_width;
@@ -227,7 +228,7 @@ pub(crate) fn SideBySide(
 
     rsx! {
         Column {
-            focusable: true,
+            focusable: *focusable,
             auto_focus: *auto_focus,
             layout: Layout { grow: 1, fill: Some(theme.normal), ..Default::default() },
             ..,

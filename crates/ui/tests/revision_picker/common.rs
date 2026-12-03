@@ -105,10 +105,30 @@ pub fn PickerHost(
     ctx.set_picking = picking_log.is_some().then_some(set_picking);
     ctx.vcs = Some(Rc::clone(vcs));
     ctx.watcher = Some(Rc::clone(watcher));
+    let exit = loom::use_exit(scope);
+    let keybindings = Rc::clone(&ctx.keybindings);
+    let can_close = picking.is_some() && picking_log.is_some();
+    let listeners = loom::Listeners::new().on_key(move |k| {
+        if keybindings.matches(ui::Action::Quit, k) {
+            if can_close {
+                set_picking.set(None);
+            } else {
+                exit();
+            }
+            loom::Bubble::Stop
+        } else {
+            loom::Bubble::Continue
+        }
+    });
     rsx! {
         Ui {
             value: ctx,
-            RevisionPicker {}
+            loom::Column {
+                listeners,
+                layout: loom::Layout { grow: 1, ..Default::default() },
+                ..,
+                RevisionPicker {}
+            }
         }
     }
 }

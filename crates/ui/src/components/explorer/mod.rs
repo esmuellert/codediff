@@ -9,8 +9,8 @@ use std::rc::Rc;
 use file_types::{File, RepoPath, Rev, Revs};
 use loom::{
     Bubble, Column, ColumnProps, Layout, Listeners, Node as LoomNode, Scope, Scroll, ScrollOffset,
-    ScrollProps, Text, TextProps, component, rsx, use_context, use_effect, use_exit, use_measure,
-    use_memo, use_ref, use_scroll, use_state,
+    ScrollProps, Text, TextProps, component, rsx, use_context, use_effect, use_measure, use_memo,
+    use_ref, use_scroll, use_state,
 };
 
 use self::build::{Node, grouped_list, grouped_tree};
@@ -139,7 +139,6 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
     let keybindings = Rc::clone(&ctx.keybindings);
     let vcs_for_stage = vcs;
     let diff_for_stage = diff;
-    let exit = use_exit(scope);
 
     let listeners = Listeners::new().on_key(move |k| match k {
         k if keybindings.matches(Action::MoveDown, k) => {
@@ -172,10 +171,6 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
             }
             Bubble::Stop
         }
-        k if keybindings.matches(Action::Quit, k) => {
-            exit();
-            Bubble::Stop
-        }
         k if keybindings.matches(Action::ToggleExplorerMode, k) => {
             set_tree_mode.update(|mode| *mode = !*mode);
             Bubble::Stop
@@ -186,10 +181,6 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
             {
                 toggle_stage(node, vcs_for_stage.as_deref(), diff_for_stage.as_deref());
             }
-            Bubble::Stop
-        }
-        k if keybindings.matches(Action::SwitchFocus, k) => {
-            loom::focus_next();
             Bubble::Stop
         }
         _ => Bubble::Continue,

@@ -257,6 +257,7 @@ fn render_view(
                 colours,
                 geometry: Rc::clone(geometry),
                 viewport: visible_range,
+                focusable: true,
                 auto_focus,
             }
         },
@@ -268,7 +269,8 @@ fn render_view(
                     colours,
                     geometry: Rc::clone(geometry),
                     viewport: visible_range,
-                    auto_focus,
+                    focusable: true,
+                auto_focus,
                 }
             }
         }
@@ -279,6 +281,7 @@ fn render_view(
                 colours,
                 geometry: Rc::clone(geometry),
                 viewport: visible_range,
+                focusable: true,
                 auto_focus,
             }
         },

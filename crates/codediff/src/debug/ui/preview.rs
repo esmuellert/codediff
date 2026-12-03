@@ -170,7 +170,7 @@ pub(super) fn StoryPreview(
                         viewer_mode: file_types::ViewerMode::SideBySide,
                     wrap: false,
                     height: None,
-                    auto_focus: true,
+                    scroll_x: 0,
                 }
             },
             None => Node::Empty,

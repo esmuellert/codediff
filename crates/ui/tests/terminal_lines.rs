@@ -115,7 +115,7 @@ fn compact_diff_card_keeps_context_around_changes_and_marks_folded_runs() {
             viewer_mode: ViewerMode::SideBySide,
             wrap: false,
             height: None,
-            auto_focus: false,
+            scroll_x: 0,
         },
         80,
         22,

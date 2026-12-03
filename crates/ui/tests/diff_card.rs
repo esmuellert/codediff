@@ -46,7 +46,7 @@ fn CardHost(
             viewer_mode: *viewer_mode,
             wrap: *wrap,
             height: None,
-            auto_focus: true,
+            scroll_x: 0,
         }
     }
 }
@@ -141,8 +141,8 @@ fn card_scrolls_horizontally_without_vertical_scrolling() {
 ",
     );
 
-    for _ in 0..20 {
-        harness.press(crokey::key!(l));
+    for _ in 0..7 {
+        harness.wheel_horizontal(10, 4, 1);
     }
     harness.force_draw();
     let horizontal = harness.screen().join(
@@ -209,8 +209,8 @@ fn cards_scroll_vertically_with_sticky_header_and_smooth_push_off() {
     assert!(!start.contains("second.rs"), "{start}");
 
     // Mid-card wheel scroll (even directly over row 0!): 2-row sticky header (`╭───╮` + `│ M src/first.rs ... │`)
-    // stays pinned at rows 0..2 with focused border colour!
-    let focused_fg = Theme::DARK.normal.patch(Theme::DARK.border_focused).fg;
+    // stays pinned at rows 0..2 with unfocused card border colour (focus stays on outer DiffCards)!
+    let unfocused_fg = Theme::DARK.normal.patch(Theme::DARK.border).fg;
     harness.wheel(25, 0, 1).force_draw();
     let row0 = harness.screen_line(0);
     let row1 = harness.screen_line(1);
@@ -219,8 +219,8 @@ fn cards_scroll_vertically_with_sticky_header_and_smooth_push_off() {
         row1.starts_with('│') && row1.ends_with('│') && row1.contains("src/first.rs"),
         "{row1:?}"
     );
-    assert_eq!(harness.style_at(0, 0).fg, focused_fg);
-    assert_eq!(harness.style_at(0, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(0, 0).fg, unfocused_fg);
+    assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
 
     // Wheel back up to 0 restores exact start screen.
     harness.wheel(25, 0, -1).force_draw();

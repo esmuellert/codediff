@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use file_types::{File, RepoPath, Revs};
+use file_types::{File, RepoPath, Revs, ViewerMode};
 use loom::{SetState, context};
 
 use super::revisions::RevisionSide;
@@ -38,6 +38,10 @@ pub struct Context {
     pub keybindings: Rc<KeyMap>,
     pub theme: Rc<Theme>,
     pub branch_drawing: bool,
+    pub viewer_mode: ViewerMode,
+    pub set_viewer_mode: Option<SetState<ViewerMode>>,
+    pub wrap: bool,
+    pub set_wrap: Option<SetState<bool>>,
     pub repo_name: Option<Rc<str>>,
     pub revision_range: RevisionRange,
     pub set_revision_range: Option<SetState<RevisionRange>>,
@@ -60,6 +64,10 @@ impl Default for Context {
             keybindings: Rc::new(KeyMap::default()),
             theme: Rc::new(Theme::DARK),
             branch_drawing: false,
+            viewer_mode: ViewerMode::SideBySide,
+            set_viewer_mode: None,
+            wrap: true,
+            set_wrap: None,
             repo_name: None,
             revision_range: RevisionRange::Worktree,
             set_revision_range: None,
@@ -83,6 +91,10 @@ impl Context {
             && Rc::ptr_eq(&self.keybindings, &other.keybindings)
             && Rc::ptr_eq(&self.theme, &other.theme)
             && self.branch_drawing == other.branch_drawing
+            && self.viewer_mode == other.viewer_mode
+            && self.set_viewer_mode == other.set_viewer_mode
+            && self.wrap == other.wrap
+            && self.set_wrap == other.set_wrap
             && same_rc(&self.repo_name, &other.repo_name)
             && self.revision_range == other.revision_range
             && self.set_revision_range == other.set_revision_range

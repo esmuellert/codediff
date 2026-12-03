@@ -96,6 +96,13 @@ impl ScrollView {
         self
     }
 
+    pub fn with_added_x(mut self, dx: u32) -> Self {
+        let next_x = self.requested.x.saturating_add(dx);
+        self.requested.x = next_x;
+        self.offset.x = next_x.min(self.metrics.max_x());
+        self
+    }
+
     /// The current request clamped to the metrics written by layout.
     pub fn clamped_offset(&self) -> ScrollOffset {
         self.requested.clamp(self.state.get())

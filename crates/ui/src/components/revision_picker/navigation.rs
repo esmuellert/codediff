@@ -7,7 +7,7 @@ use crokey::{KeyCombination, OneToThree, key};
 use file_types::{CommitHash, Rev};
 use loom::{
     Bubble, Listeners, Scope, ScrollHandle, ScrollOffset, SetState, use_context, use_effect,
-    use_exit, use_layout_effect,
+    use_layout_effect,
 };
 
 use super::super::context::{Context, Ui};
@@ -307,7 +307,6 @@ pub(super) fn use_picker_navigation(
     );
 
     let ui = use_context::<Ui>(scope).clone();
-    let exit = use_exit(scope);
     let keybindings = Rc::clone(&ui.keybindings);
     let symbol_set = if ui.branch_drawing {
         SymbolSet::BranchDrawing
@@ -334,7 +333,6 @@ pub(super) fn use_picker_navigation(
         let mut bubble = Bubble::Continue;
         let mut opened: Option<(Rev, Rc<RevisionList>)> = None;
         let mut should_close = false;
-        let mut should_quit = false;
 
         set_picker.update(|state| {
             let current_list = if state.query == rendered_query {
@@ -526,18 +524,6 @@ pub(super) fn use_picker_navigation(
                     }
                     bubble = Bubble::Stop;
                 }
-                k if keybindings.matches(Action::Quit, k) => {
-                    if can_close {
-                        should_close = true;
-                    } else {
-                        should_quit = true;
-                    }
-                    bubble = Bubble::Stop;
-                }
-                k if keybindings.matches(Action::SwitchFocus, k) => {
-                    loom::focus_next();
-                    bubble = Bubble::Stop;
-                }
                 _ => {}
             }
         });
@@ -547,9 +533,6 @@ pub(super) fn use_picker_navigation(
         }
         if should_close && let Some(set_picking) = ui_for_keys.set_picking {
             set_picking.set(None);
-        }
-        if should_quit {
-            exit();
         }
         bubble
     });

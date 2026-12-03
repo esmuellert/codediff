@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use file_types::File;
+use file_types::{File, ViewerMode};
 use loom::{
     Bubble, Column, ColumnProps, Layout, Listeners, Node, Row, RowProps, Scope, component,
     crokey::key, rsx, use_effect, use_exit, use_memo, use_state,
@@ -45,6 +45,11 @@ pub fn App(
     let (file, set_file) = use_state(scope, || None::<Rc<File>>);
     let (directory, set_directory) = use_state(scope, || None::<Rc<DirectorySelection>>);
     let (picking, set_picking) = use_state(scope, || None::<RevisionSide>);
+    let (viewer_mode, set_viewer_mode) = use_state(scope, || match config.ui.viewer_mode {
+        config::ViewerMode::SideBySide => ViewerMode::SideBySide,
+        config::ViewerMode::Inline => ViewerMode::Inline,
+    });
+    let (wrap, set_wrap) = use_state(scope, || config.ui.wrap);
 
     let theme_name = config.ui.theme.clone();
     let theme = use_memo(scope, theme_name.clone(), move || {
@@ -75,6 +80,18 @@ pub fn App(
             exit();
             return Bubble::Stop;
         }
+        if keybindings_for_keys.matches(Action::SwitchFocus, k) {
+            loom::focus_next();
+            return Bubble::Stop;
+        }
+        if picking.is_none() && keybindings_for_keys.matches(Action::ToggleViewerMode, k) {
+            set_viewer_mode.update(|mode| *mode = mode.other());
+            return Bubble::Stop;
+        }
+        if picking.is_none() && keybindings_for_keys.matches(Action::ToggleWrap, k) {
+            set_wrap.update(|wrapped| *wrapped = !*wrapped);
+            return Bubble::Stop;
+        }
         if keybindings_for_keys.matches(Action::PickLeft, k) {
             set_picking.update(|side| {
                 *side = (*side != Some(RevisionSide::Left)).then_some(RevisionSide::Left);
@@ -102,6 +119,10 @@ pub fn App(
                 keybindings: Rc::clone(keybindings),
                 theme,
                 branch_drawing,
+                viewer_mode,
+                set_viewer_mode: Some(set_viewer_mode),
+                wrap,
+                set_wrap: Some(set_wrap),
                 repo_name: repo_name.clone(),
                 revision_range,
                 set_revision_range: Some(set_revision_range),

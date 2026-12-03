@@ -78,6 +78,7 @@ fn sync_active_scroll_position(
 fn viewer_mode_listener(
     scope: &mut Scope,
     is_diff: bool,
+    handle_toggles_locally: bool,
     menu_open: bool,
     set_menu_open: SetState<bool>,
     set_viewer_mode: SetState<ViewerMode>,
@@ -88,10 +89,13 @@ fn viewer_mode_listener(
         if menu_open && key == loom::crokey::key!(esc) {
             set_menu_open.set(false);
             Bubble::Stop
-        } else if is_diff && keybindings.matches(Action::ToggleViewerMode, key) {
+        } else if handle_toggles_locally
+            && is_diff
+            && keybindings.matches(Action::ToggleViewerMode, key)
+        {
             set_viewer_mode(&|viewer_mode| viewer_mode.other());
             Bubble::Stop
-        } else if keybindings.matches(Action::ToggleWrap, key) {
+        } else if handle_toggles_locally && keybindings.matches(Action::ToggleWrap, key) {
             set_wrap(&|wrap| !wrap);
             Bubble::Stop
         } else {
@@ -113,11 +117,25 @@ pub fn DiffViewer(scope: &mut Scope) -> Node {
         .as_ref()
         .and_then(|result| result.as_ref().ok())
         .map(Arc::clone);
-    let (viewer_mode, set_viewer_mode) = use_state(scope, || match ctx.config.ui.viewer_mode {
-        config::ViewerMode::SideBySide => ViewerMode::SideBySide,
-        config::ViewerMode::Inline => ViewerMode::Inline,
-    });
-    let (wrap, set_wrap) = use_state(scope, || ctx.config.ui.wrap);
+    let (local_viewer_mode, set_local_viewer_mode) =
+        use_state(scope, || match ctx.config.ui.viewer_mode {
+            config::ViewerMode::SideBySide => ViewerMode::SideBySide,
+            config::ViewerMode::Inline => ViewerMode::Inline,
+        });
+    let (local_wrap, set_local_wrap) = use_state(scope, || ctx.config.ui.wrap);
+    let handle_toggles_locally = ctx.set_viewer_mode.is_none();
+    let viewer_mode = if ctx.set_viewer_mode.is_some() {
+        ctx.viewer_mode
+    } else {
+        local_viewer_mode
+    };
+    let set_viewer_mode = ctx.set_viewer_mode.unwrap_or(set_local_viewer_mode);
+    let wrap = if ctx.set_wrap.is_some() {
+        ctx.wrap
+    } else {
+        local_wrap
+    };
+    let set_wrap = ctx.set_wrap.unwrap_or(set_local_wrap);
     let (menu_open, set_menu_open) = use_state(scope, || false);
     let has_selection = ctx.directory.is_some() || ctx.file.is_some();
     if !has_selection && menu_open {
@@ -139,6 +157,7 @@ pub fn DiffViewer(scope: &mut Scope) -> Node {
     let toggle = viewer_mode_listener(
         scope,
         is_diff,
+        handle_toggles_locally,
         menu_visible,
         set_menu_open,
         set_viewer_mode,
