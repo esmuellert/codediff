@@ -28,11 +28,8 @@ impl FakeServices {
 }
 
 pub fn test_pool() -> (WorkPool, Receiver<()>) {
-    let (redraw_tx, redraws) = mpsc::channel();
-    let pool = WorkPool::new(move || {
-        let _ = redraw_tx.send(());
-    });
-    (pool, redraws)
+    let (_redraw_tx, redraws) = mpsc::channel();
+    (WorkPool::new(), redraws)
 }
 
 /// Each listing yields the next list, then no files.
@@ -123,7 +120,7 @@ pub fn wait_while(
             return;
         }
         assert!(Instant::now() < deadline, "services never finished");
-        let _ = redraws.recv_timeout(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -143,8 +140,9 @@ pub fn loaded(contents: Vec<DiffContent>) -> Vec<Resource<Arc<DiffContent>>> {
         .collect();
     let (diff, pool, redraws) = fake_diff(contents);
     let loaded = files.into_iter().map(|file| diff.compute(file)).collect();
+    let _ = redraws;
     while pool.is_busy() {
-        let _ = redraws.recv_timeout(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(2));
     }
     loaded
 }
@@ -154,8 +152,9 @@ pub fn highlighted(content: DiffContent) -> Arc<Mutex<[Vec<Vec<Span>>; 2]>> {
     let (pool, redraws) = test_pool();
     let syntax = SyntaxService::new(pool.clone());
     let spans = syntax.highlight(Arc::new(content));
+    let _ = redraws;
     while pool.is_busy() {
-        let _ = redraws.recv_timeout(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(2));
     }
     spans
 }

@@ -12,11 +12,12 @@ pub use vcs::{Commit, CommitScope, RevisionRange, find_commit};
 pub use crossterm;
 pub use ratatui;
 
-use loom::{Flow, Tree};
 use std::path::Path;
 use std::rc::Rc;
 #[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use loom::Tree;
 
 use components::{App, AppProps};
 use services::{DiffService, SyntaxService, VcsService, WatcherService, WorkPool};
@@ -27,13 +28,6 @@ static REBUILD_REQUESTED: AtomicBool = AtomicBool::new(false);
 #[cfg(debug_assertions)]
 pub(crate) fn request_rebuild() {
     REBUILD_REQUESTED.store(true, Ordering::Relaxed);
-}
-
-enum Event {
-    RepositoryChanged(watcher::Refresh),
-    PrefetchCommits,
-    /// A background thread changed a file list, file diff, or syntax spans.
-    Redraw,
 }
 
 fn open_repository(
@@ -74,31 +68,28 @@ pub fn main(
     let diff_settings = diff::Settings {
         ignore_trim_whitespace: config.diff.ignore_trim_whitespace,
     };
-    let (events_tx, events_rx) = loom::channel::<Event>();
 
-    let redraw_tx = events_tx.clone();
-    let pool = WorkPool::new(move || {
-        let _ = redraw_tx.send(Event::Redraw);
-    });
-    let vcs = Rc::new(VcsService::new(pool.clone(), repository));
+    let pool = WorkPool::new();
+    let vcs_service = VcsService::new(pool.clone(), repository);
+    let vcs = Rc::new(vcs_service.clone());
     let diff = Rc::new(DiffService::new(
         pool.clone(),
         repo_root.clone(),
         diff_settings,
     ));
     let syntax = Rc::new(SyntaxService::new(pool));
-    let watcher_tx = events_tx.clone();
+
+    let vcs_for_watcher = vcs_service;
     let watcher = Rc::new(
-        WatcherService::start(
-            &repo_root,
-            channel::Emitter::from_fn(move |refresh| {
-                watcher_tx.send(Event::RepositoryChanged(refresh)).is_ok()
-            }),
-        )
+        WatcherService::start(&repo_root, move |refresh| {
+            if refresh.head || refresh.refs {
+                vcs_for_watcher.invalidate_commits();
+                vcs_for_watcher.prefetch_commits();
+            }
+        })
         .map_err(std::io::Error::other)?,
     );
 
-    let vcs_for_loop = Rc::clone(&vcs);
     let mut tree = Tree::new::<App>(AppProps {
         repo_name,
         revision_range,
@@ -107,35 +98,10 @@ pub fn main(
         vcs,
         diff,
         syntax,
-        watcher: Rc::clone(&watcher),
+        watcher,
     });
 
-    // Enqueued onto `events_rx` so `loom::run` draws Frame 0 first (queuing
-    // `Explorer::list_files` and `RevisionHeader::resolve_commits` onto the normal
-    // queue) before `prefetch_commits` enters the background queue.
-    let _ = events_tx.send(Event::PrefetchCommits);
-
-    let prefetch_tx = events_tx.clone();
-    loom::run_with(&mut tree, events_rx, move |event, tree| match event {
-        Event::RepositoryChanged(refresh) => {
-            if refresh.head || refresh.refs {
-                vcs_for_loop.invalidate_commits();
-            }
-            watcher.notify(refresh);
-            if refresh.head || refresh.refs {
-                let _ = prefetch_tx.send(Event::PrefetchCommits);
-            }
-            Flow::Continue
-        }
-        Event::PrefetchCommits => {
-            vcs_for_loop.prefetch_commits();
-            Flow::Continue
-        }
-        Event::Redraw => {
-            tree.redraw_all();
-            Flow::Continue
-        }
-    })?;
+    loom::run(&mut tree)?;
 
     #[cfg(debug_assertions)]
     if REBUILD_REQUESTED.swap(false, Ordering::Relaxed) {

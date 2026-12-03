@@ -66,6 +66,7 @@ struct StageQueue {
 }
 
 /// Lists changed files, lists commits, searches history, and toggles staging on a [`WorkPool`].
+#[derive(Clone)]
 pub struct VcsService {
     pool: WorkPool,
     repo: Arc<Repository>,

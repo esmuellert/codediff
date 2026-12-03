@@ -67,7 +67,6 @@ struct Queues {
 struct Pool {
     queues: Mutex<Queues>,
     work_available: Condvar,
-    notify: Box<dyn Fn() + Send + Sync>,
     active_jobs: AtomicUsize,
 }
 
@@ -92,13 +91,18 @@ impl Drop for PoolOwner {
 #[derive(Clone)]
 pub struct WorkPool(Arc<PoolOwner>);
 
+impl Default for WorkPool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WorkPool {
-    /// Starts four worker threads that call `notify` whenever normal task state updates.
-    pub fn new(notify: impl Fn() + Send + Sync + 'static) -> Self {
+    /// Starts four worker threads servicing normal jobs ahead of background prefetching.
+    pub fn new() -> Self {
         let pool = Arc::new(Pool {
             queues: Mutex::new(Queues::default()),
             work_available: Condvar::new(),
-            notify: Box::new(notify),
             active_jobs: AtomicUsize::new(0),
         });
         for i in 0..WORKER_COUNT {
@@ -114,11 +118,6 @@ impl WorkPool {
     /// Whether any queued or executing jobs remain in this pool.
     pub fn is_busy(&self) -> bool {
         self.0.0.active_jobs.load(Ordering::SeqCst) > 0
-    }
-
-    /// Notifies the listener that resource or span state changed.
-    pub(super) fn notify(&self) {
-        (self.0.0.notify)();
     }
 
     /// Queues an interactive UI job onto the normal queue.
@@ -142,9 +141,6 @@ impl WorkPool {
     }
 
     /// Recomputes `resource` in place on the normal queue without overwriting newer revisions.
-    ///
-    /// When both the existing and computed values are `Ok`, `should_publish(old, new)`
-    /// decides whether to replace the stored value and notify the UI.
     pub(super) fn refresh<T: Send + 'static>(
         &self,
         resource: &Resource<T>,
@@ -157,7 +153,6 @@ impl WorkPool {
             guard.latest_rev
         };
         let weak = Arc::downgrade(&resource.0);
-        let pool = self.clone();
         self.spawn(move || {
             let Some(slot) = weak.upgrade() else {
                 return;
@@ -179,8 +174,6 @@ impl WorkPool {
                     return;
                 }
                 guard.value = Some(value);
-                drop(guard);
-                pool.notify();
             }
         });
     }
