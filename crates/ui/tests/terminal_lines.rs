@@ -112,7 +112,7 @@ fn compact_diff_card_keeps_context_around_changes_and_marks_folded_runs() {
     let mut h = Harness::new::<DiffCard>(
         DiffCardProps {
             content,
-            colours: Arc::default(),
+            colours: Rc::default(),
             viewer_mode: ViewerMode::SideBySide,
             wrap: false,
             height: None,

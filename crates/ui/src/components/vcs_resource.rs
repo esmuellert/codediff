@@ -1,20 +1,24 @@
-//! Shared hook for `VcsService` resources with Frame-0 cache reads and watcher refresh.
+//! Shared hook for `VcsService` queries with synchronous Frame-0 cache reads and watcher refresh.
 
 use std::rc::Rc;
 
-use loom::{Scope, use_effect, use_memo, use_state};
+use loom::{Resolver, Scope, promise, use_effect, use_memo, use_state};
 
-use crate::services::{Resource, VcsService, WatcherService};
+use crate::services::{VcsService, WatcherService};
 
-/// Subscribes to `head`/`refs` watcher refreshes and resolves a `VcsService` resource,
-/// reading prefetched `Resource::ready` values synchronously on Frame 0.
-pub(super) fn use_vcs_resource<T: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static>(
+/// Subscribes to watcher refreshes, reads synchronous `VcsService` caches on Frame 0,
+/// and dispatches cache misses through `loom::promise`.
+pub(super) fn use_vcs_resource<
+    T: Clone + PartialEq + Send + 'static,
+    K: Clone + PartialEq + 'static,
+>(
     scope: &mut Scope,
     key: K,
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
     watch_worktree: bool,
-    fetch: impl FnOnce(&VcsService, &K) -> Option<Resource<T>> + 'static,
+    read_cached: impl FnOnce(&VcsService, &K) -> Option<T>,
+    fetch: impl FnOnce(&VcsService, &K, Resolver<Result<T, String>>) + 'static,
 ) -> (Option<Rc<T>>, Option<K>) {
     let (loaded, set_loaded) = use_state(scope, || (None::<K>, None::<Rc<T>>));
     let (refreshes, set_refreshes) = use_state(scope, || 0u32);
@@ -31,20 +35,14 @@ pub(super) fn use_vcs_resource<T: Clone + PartialEq + 'static, K: Clone + Partia
         });
     });
 
-    let key_for_memo = key.clone();
-    let vcs_for_memo = vcs.map(Rc::clone);
-    let resource = use_memo(scope, (key.clone(), refreshes), move || {
-        fetch(vcs_for_memo.as_ref()?, &key_for_memo)
-    });
-
     let mut matched_key = loaded.0.clone();
     let mut effective = loaded.1.clone();
-    if let Some(Ok(listed)) = resource
-        .as_ref()
-        .as_ref()
-        .and_then(|res| res.is_ready().then(|| res.take()).flatten())
+    let mut cache_hit = false;
+    if let Some(vcs) = vcs
+        && let Some(cached) = read_cached(vcs, &key)
     {
-        let next = Rc::new(listed);
+        cache_hit = true;
+        let next = Rc::new(cached);
         if matched_key.as_ref() != Some(&key) || effective.as_deref() != Some(next.as_ref()) {
             set_loaded.set((Some(key.clone()), Some(Rc::clone(&next))));
         }
@@ -52,27 +50,33 @@ pub(super) fn use_vcs_resource<T: Clone + PartialEq + 'static, K: Clone + Partia
         effective = Some(next);
     }
 
-    let ready = resource.as_ref().as_ref().is_some_and(Resource::is_ready);
-    let resource_for_effect = Rc::clone(&resource);
+    let vcs_for_effect = vcs.map(Rc::clone);
     let key_for_effect = key;
     use_effect(
         scope,
-        (key_for_effect.clone(), refreshes, ready),
+        (key_for_effect.clone(), refreshes, cache_hit),
         move || {
-            let Some(Ok(listed)) = resource_for_effect
-                .as_ref()
-                .as_ref()
-                .and_then(Resource::take)
-            else {
+            if cache_hit {
+                return;
+            }
+            let Some(vcs) = vcs_for_effect else {
                 return;
             };
             let settled_key = key_for_effect.clone();
-            set_loaded.update(|current| {
-                if current.0.as_ref() != Some(&settled_key) || current.1.as_deref() != Some(&listed)
-                {
-                    *current = (Some(settled_key), Some(Rc::new(listed)));
-                }
+            let (resolver, reply) = promise();
+            reply.then(move |result: Result<T, String>| {
+                let Ok(listed) = result else {
+                    return;
+                };
+                set_loaded.update(|current| {
+                    if current.0.as_ref() != Some(&settled_key)
+                        || current.1.as_deref() != Some(&listed)
+                    {
+                        *current = (Some(settled_key), Some(Rc::new(listed)));
+                    }
+                });
             });
+            fetch(&vcs, &key_for_effect, resolver);
         },
     );
 
@@ -84,9 +88,11 @@ pub(super) fn use_vcs_commits<K: Clone + PartialEq + 'static>(
     key: K,
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
-    fetch: impl FnOnce(&VcsService, &K) -> Option<Resource<Vec<crate::Commit>>> + 'static,
+    read_cached: impl FnOnce(&VcsService, &K) -> Option<Vec<crate::Commit>>,
+    fetch: impl FnOnce(&VcsService, &K, Resolver<Result<Vec<crate::Commit>, String>>) + 'static,
 ) -> (Rc<Vec<crate::Commit>>, Option<K>) {
     let empty = use_memo(scope, (), Vec::<crate::Commit>::new);
-    let (loaded, matched_key) = use_vcs_resource(scope, key, vcs, watcher, false, fetch);
+    let (loaded, matched_key) =
+        use_vcs_resource(scope, key, vcs, watcher, false, read_cached, fetch);
     (loaded.unwrap_or(empty), matched_key)
 }

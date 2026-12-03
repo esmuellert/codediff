@@ -429,6 +429,7 @@ fn only_one_file_is_read_at_a_time_while_the_end_line_comes_and_goes() {
     let reads = Arc::new(Mutex::new(Vec::new()));
     let read_paths = Arc::clone(&reads);
     let (release, released) = mpsc::channel::<()>();
+    let released = Mutex::new(released);
     let (pool, redraws) = test_pool();
     let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
         read_paths
@@ -436,7 +437,7 @@ fn only_one_file_is_read_at_a_time_while_the_end_line_comes_and_goes() {
             .unwrap()
             .push(file.path().as_str().to_owned());
         if file.path().as_str() == "dir/1.rs" {
-            released.recv().unwrap();
+            released.lock().unwrap().recv().unwrap();
         }
         Ok(contents
             .iter()

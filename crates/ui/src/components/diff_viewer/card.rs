@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use diff::DiffContent;
 use file_types::ViewerMode;
@@ -89,7 +89,7 @@ fn horizontal_listeners(scope: &mut Scope, scroll: loom::ScrollHandle) -> Listen
 pub fn DiffCard(
     scope: &mut Scope,
     content: Arc<DiffContent>,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
     viewer_mode: ViewerMode,
     wrap: bool,
     height: Option<u16>,
@@ -132,7 +132,7 @@ pub fn DiffCard(
             Inline {
                 key: content_id,
                 content: Arc::clone(content),
-                colours: Arc::clone(colours),
+                colours: Rc::clone(colours),
                 geometry: Rc::clone(geometry),
                 viewport: visible_range,
                 auto_focus: *auto_focus,
@@ -142,7 +142,7 @@ pub fn DiffCard(
             SideBySide {
                 key: content_id,
                 content: Arc::clone(content),
-                colours: Arc::clone(colours),
+                colours: Rc::clone(colours),
                 geometry: Rc::clone(geometry),
                 viewport: visible_range,
                 auto_focus: *auto_focus,
@@ -152,7 +152,7 @@ pub fn DiffCard(
             SingleFile {
                 key: content_id,
                 content: Arc::clone(content),
-                colours: Arc::clone(colours),
+                colours: Rc::clone(colours),
                 geometry: Rc::clone(geometry),
                 viewport: visible_range,
                 auto_focus: *auto_focus,

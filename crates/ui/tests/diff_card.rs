@@ -11,7 +11,6 @@ use loom::testing::Harness;
 use loom::{Node, Scope, component, crokey, rsx};
 use ui::Theme;
 use ui::components::{Context, DiffCard, DiffCardProps, DiffCards, DiffCardsProps, Ui};
-use ui::services::Resource;
 
 fn file_at(path: &str) -> File {
     File::unchanged_path(
@@ -44,7 +43,7 @@ fn CardHost(
     rsx! {
         DiffCard {
             content: Arc::clone(content),
-            colours: Arc::default(),
+            colours: Rc::default(),
             viewer_mode: *viewer_mode,
             wrap: *wrap,
             height: None,
@@ -70,7 +69,7 @@ fn harness(content: DiffContent, width: u16, height: u16) -> Harness {
 }
 
 #[component]
-fn CardsHost(_scope: &mut Scope, files: Rc<Vec<Resource<Arc<DiffContent>>>>) -> Node {
+fn CardsHost(_scope: &mut Scope, files: Rc<Vec<Result<Arc<DiffContent>, String>>>) -> Node {
     rsx! {
         DiffCards {
             files: Rc::clone(files),

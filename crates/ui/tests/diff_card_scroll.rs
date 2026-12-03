@@ -11,12 +11,11 @@ use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx};
 use ui::Theme;
 use ui::components::{Context, DiffCards, DiffCardsProps, Ui};
-use ui::services::Resource;
 
 #[component]
 fn Cards(
     _scope: &mut Scope,
-    files: Rc<Vec<Resource<Arc<DiffContent>>>>,
+    files: Rc<Vec<Result<Arc<DiffContent>, String>>>,
     viewer_mode: ViewerMode,
     wrap: bool,
 ) -> Node {
@@ -31,7 +30,7 @@ fn Cards(
     }
 }
 
-fn files() -> Rc<Vec<Resource<Arc<DiffContent>>>> {
+fn files() -> Rc<Vec<Result<Arc<DiffContent>, String>>> {
     Rc::new(fake_services::loaded(
         (0..3)
             .map(|file| {
@@ -87,7 +86,7 @@ fn files() -> Rc<Vec<Resource<Arc<DiffContent>>>> {
 }
 
 fn harness(
-    files: &Rc<Vec<Resource<Arc<DiffContent>>>>,
+    files: &Rc<Vec<Result<Arc<DiffContent>, String>>>,
     layout: ViewerMode,
     wrap: bool,
     height: u16,

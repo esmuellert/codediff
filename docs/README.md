@@ -16,16 +16,16 @@ codediff
       └─ loom tree           event routing, layout, components, painting
 ```
 
-The UI thread owns the terminal and the Loom tree. Background threads perform blocking Git, diff, syntax, and filesystem work. Each service worker writes its result into the `Resource<T>` it was given and then asks the main loop to redraw. A result nobody holds any more is not written, so a file the user has left cannot appear.
+The UI thread owns the terminal and the Loom tree. Background threads on the shared `WorkPool` perform blocking Git, diff, and syntax work, delivering results directly into cross-thread `loom::Resolver` and `loom::Observer` addresses that wake `loom::run` and mark only the receiving component dirty. Superseded effect runs flip their atomic liveness flag immediately so worker threads skip stale work.
 
 Opening a file follows this path:
 
-1. `Explorer` calls `VcsService::list_files` and shows the files once the `Resource` is ready.
+1. `Explorer` calls `VcsService::list_files` with a `loom::Resolver` and renders the files when the promise resolves.
 2. `Explorer` puts the selected `file_types::File` into shared context.
-3. `DiffViewer` calls `DiffService::load`, which returns a `Resource<Arc<DiffContent>>`.
-4. The diff thread reads both sides, computes the diff with `vscode-diff`, and builds a `diff::DiffContent`.
-5. `DiffViewer` renders `SideBySide`, `Inline`, or `SingleFile` as soon as the diff is there, and calls `SyntaxService::highlight` for its syntax spans.
-6. The syntax thread colours the file in chunks; each chunk is drawn as it arrives.
+3. `DiffViewer` calls `DiffService::compute` (or `DiffService::refresh` on disk change) with a `loom::Resolver`.
+4. A worker thread reads both sides, computes the diff with `vscode-diff`, and delivers `Arc<DiffContent>`.
+5. `DiffViewer` renders `SideBySide`, `Inline`, or `SingleFile` as soon as the diff arrives, and streams syntax spans via `SyntaxService::highlight`.
+6. A worker thread colours the file in chunks into a `loom::Observer`; each chunk updates the viewer as it arrives.
 
 A selected directory opens its files one at a time, when the line below the last card comes into view.
 

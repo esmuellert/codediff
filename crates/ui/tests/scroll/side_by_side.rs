@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx, use_ref};
@@ -17,7 +17,7 @@ use crate::fake_services::highlighted;
 fn TestSideBySide(
     scope: &mut Scope,
     content: Arc<diff::DiffContent>,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
 ) -> Node {
     let scroll_positions = use_ref(scope, HashMap::<String, ScrollPosition>::new);
     let content_id = Arc::as_ptr(content) as usize;
@@ -59,7 +59,7 @@ fn TestSideBySideUnwrapped(scope: &mut Scope, content: Arc<diff::DiffContent>) -
         DiffViewerContainer {
             key: content_id,
             content: Some(Arc::clone(content)),
-            colours: Arc::default(),
+            colours: Rc::default(),
             viewer_mode: file_types::ViewerMode::SideBySide,
             scroll_position,
             wrap: false,
@@ -84,7 +84,7 @@ fn harness_with_colours(
     modified: &[&str],
     width: u16,
     height: u16,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
 ) -> Harness {
     let content = Arc::new(diff::DiffContent::Diff(make_diff(original, modified)));
     Harness::new::<TestSideBySide>(TestSideBySideProps { content, colours }, width, height)
@@ -95,7 +95,7 @@ fn harness_with_colours(
 }
 
 fn harness(original: &[&str], modified: &[&str], width: u16, height: u16) -> Harness {
-    harness_with_colours(original, modified, width, height, Arc::default())
+    harness_with_colours(original, modified, width, height, Rc::default())
 }
 
 fn render(original: &[&str], modified: &[&str], width: u16, height: u16) -> Vec<String> {

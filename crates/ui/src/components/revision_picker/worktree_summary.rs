@@ -23,9 +23,19 @@ pub(super) fn use_worktree_summary(
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
 ) -> Option<Rc<str>> {
-    let (files, _) = use_vcs_resource(scope, enabled, vcs, watcher, true, |vcs, &on| {
-        on.then(|| vcs.list_files(RevisionRange::Worktree))
-    });
+    let (files, _) = use_vcs_resource(
+        scope,
+        enabled,
+        vcs,
+        watcher,
+        true,
+        |_, _| None,
+        |vcs, &on, resolver| {
+            if on {
+                vcs.list_files(RevisionRange::Worktree, resolver);
+            }
+        },
+    );
     let summary = use_memo(scope, files.clone(), move || {
         let listed = files.as_ref()?;
         let unique: HashSet<&str> = listed.iter().map(|file| file.path().as_str()).collect();

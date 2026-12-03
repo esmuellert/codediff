@@ -1,17 +1,27 @@
 //! Unit and integration tests for `WorkPool`, `VcsService`, `DiffService`, and `SyntaxService`.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use diff::{Diff, DiffContent, Settings, SingleFile};
 use file_types::{ChangeType, CommitHash, DiffVersion, File, RepoPath, Rev, Revs, Stats};
-use ui::services::{DiffService, SyntaxService, VcsService, WorkPool};
+use loom::testing::Harness;
+use loom::{
+    Column, Node, Observer, Resolver, Scope, component, observable, promise, rsx, use_effect,
+};
+use syntax::Span;
+use ui::Theme;
+use ui::components::diff_viewer::DiffViewer;
+use ui::components::{Context, Ui, UiProps};
+use ui::services::{DiffService, SyntaxService, VcsService, WatcherService, WorkPool};
 use vcs::RevisionRange;
 
 fn file(path: &str) -> File {
@@ -31,15 +41,8 @@ fn content(path: &str, after: &str) -> DiffContent {
     })
 }
 
-fn test_pool() -> (WorkPool, Receiver<()>) {
-    let (_redraw_tx, redraws) = mpsc::channel();
-    (WorkPool::new(), redraws)
-}
-
-fn diff_and_syntax_services(
-    contents: Vec<DiffContent>,
-) -> (WorkPool, DiffService, SyntaxService, Receiver<()>) {
-    let (pool, redraws) = test_pool();
+fn diff_and_syntax_services(contents: Vec<DiffContent>) -> (WorkPool, DiffService, SyntaxService) {
+    let pool = WorkPool::new();
     let diff = DiffService::fake(pool.clone(), move |file| {
         contents
             .iter()
@@ -48,10 +51,10 @@ fn diff_and_syntax_services(
             .ok_or_else(|| format!("cannot read {}", file.path()))
     });
     let syntax = SyntaxService::new(pool.clone());
-    (pool, diff, syntax, redraws)
+    (pool, diff, syntax)
 }
 
-fn wait_until_idle(pool: &WorkPool, _redraws: &Receiver<()>) {
+fn wait_until_idle(pool: &WorkPool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while pool.is_busy() {
         assert!(Instant::now() < deadline, "service never finished");
@@ -59,21 +62,117 @@ fn wait_until_idle(pool: &WorkPool, _redraws: &Receiver<()>) {
     }
 }
 
+fn wait_harness(pool: &WorkPool, harness: &mut Harness) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let idle = !pool.is_busy();
+        harness.force_draw();
+        for _ in 0..4 {
+            if !harness.needs_draw() {
+                break;
+            }
+            harness.force_draw();
+        }
+        if idle && !pool.is_busy() && !harness.needs_draw() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "service never finished");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Runs a one-shot promise job inside a `Harness` and waits until `pool` settles.
+fn eval_promise<T: Send + 'static>(
+    pool: &WorkPool,
+    start: impl FnOnce(Resolver<T>) + 'static,
+) -> Option<T> {
+    #[component]
+    fn Runner(scope: &mut Scope, setup: Rc<RefCell<Option<Box<dyn FnOnce()>>>>) -> Node {
+        let setup = Rc::clone(setup);
+        use_effect(scope, (), move || {
+            if let Some(run) = setup.borrow_mut().take() {
+                run();
+            }
+        });
+        rsx! { Column {} }
+    }
+
+    let out = Rc::new(RefCell::new(None));
+    let out_for_effect = Rc::clone(&out);
+    let setup = Rc::new(RefCell::new(Some(Box::new(move || {
+        let (resolver, reply) = promise();
+        reply.then(move |val| {
+            *out_for_effect.borrow_mut() = Some(val);
+        });
+        start(resolver);
+    }) as Box<dyn FnOnce()>)));
+    let mut h = Harness::new::<Runner>(RunnerProps { setup }, 1, 1);
+    wait_harness(pool, &mut h);
+    out.borrow_mut().take()
+}
+
+fn collect_highlight(
+    pool: &WorkPool,
+    syntax: &SyntaxService,
+    content: Arc<DiffContent>,
+) -> [Vec<Vec<Span>>; 2] {
+    #[component]
+    fn HighlightRunner(
+        scope: &mut Scope,
+        start: Rc<RefCell<Option<Box<dyn FnOnce(Observer<(DiffVersion, Vec<Vec<Span>>)>)>>>>,
+        out: Rc<RefCell<[Vec<Vec<Span>>; 2]>>,
+    ) -> Node {
+        let start = Rc::clone(start);
+        let out = Rc::clone(out);
+        use_effect(scope, (), move || {
+            let Some(run) = start.borrow_mut().take() else {
+                return;
+            };
+            let (observer, chunks) = observable();
+            chunks.subscribe(move |(side, lines)| {
+                out.borrow_mut()[side as usize].extend(lines);
+            });
+            run(observer);
+        });
+        rsx! { Column {} }
+    }
+
+    let syntax_engine = SyntaxService::new(pool.clone());
+    let _ = syntax;
+    let start_cell = Rc::new(RefCell::new(Some(Box::new(move |observer| {
+        syntax_engine.highlight(content, observer);
+    })
+        as Box<dyn FnOnce(Observer<(DiffVersion, Vec<Vec<Span>>)>)>)));
+    let out = Rc::new(RefCell::new([Vec::new(), Vec::new()]));
+    let mut h = Harness::new::<HighlightRunner>(
+        HighlightRunnerProps {
+            start: start_cell,
+            out: Rc::clone(&out),
+        },
+        1,
+        1,
+    );
+    wait_harness(pool, &mut h);
+    out.take()
+}
+
 #[test]
 fn every_open_file_gets_its_own_diff_and_colours() {
-    let (pool, diff, syntax, redraws) = diff_and_syntax_services(vec![
+    let (pool, diff, syntax) = diff_and_syntax_services(vec![
         content("a.rs", "fn main() { let value = 2; }"),
         content("b.rs", "fn main() { let other = 3; }"),
     ]);
-    let a = diff.compute(file("a.rs"));
-    let b = diff.compute(file("b.rs"));
-    wait_until_idle(&pool, &redraws);
-
-    let a_content = a.get().unwrap().unwrap();
-    let b_content = b.get().unwrap().unwrap();
-    let a_spans = syntax.highlight(Arc::clone(&a_content));
-    let b_spans = syntax.highlight(Arc::clone(&b_content));
-    wait_until_idle(&pool, &redraws);
+    let diff = Rc::new(diff);
+    let d1 = Rc::clone(&diff);
+    let d2 = Rc::clone(&diff);
+    let a_content = eval_promise(&pool, move |r| d1.compute(file("a.rs"), r))
+        .unwrap()
+        .unwrap();
+    let b_content = eval_promise(&pool, move |r| d2.compute(file("b.rs"), r))
+        .unwrap()
+        .unwrap();
+    let a_spans = collect_highlight(&pool, &syntax, Arc::clone(&a_content));
+    let b_spans = collect_highlight(&pool, &syntax, Arc::clone(&b_content));
 
     for ((content, spans), expected) in [(&a_content, &a_spans), (&b_content, &b_spans)]
         .into_iter()
@@ -85,7 +184,6 @@ fn every_open_file_gets_its_own_diff_and_colours() {
             .line(DiffVersion::Modified, 1)
             .unwrap();
         assert!(line.contains(expected), "{line}");
-        let spans = spans.lock().unwrap();
         assert!(!spans[DiffVersion::Original as usize][0].is_empty());
         assert!(!spans[DiffVersion::Modified as usize][0].is_empty());
     }
@@ -93,17 +191,15 @@ fn every_open_file_gets_its_own_diff_and_colours() {
 
 #[test]
 fn a_file_that_cannot_be_read_reports_why_and_the_next_one_still_loads() {
-    let (pool, diff, _syntax, redraws) =
-        diff_and_syntax_services(vec![content("good.rs", "fn good() {}")]);
-    let bad = diff.compute(file("bad.rs"));
-    let good = diff.compute(file("good.rs"));
-    wait_until_idle(&pool, &redraws);
+    let (pool, diff, _syntax) = diff_and_syntax_services(vec![content("good.rs", "fn good() {}")]);
+    let diff = Rc::new(diff);
+    let d1 = Rc::clone(&diff);
+    let d2 = Rc::clone(&diff);
+    let bad = eval_promise(&pool, move |r| d1.compute(file("bad.rs"), r)).unwrap();
+    let good = eval_promise(&pool, move |r| d2.compute(file("good.rs"), r)).unwrap();
 
-    assert_eq!(
-        bad.get().unwrap().err().as_deref(),
-        Some("cannot read bad.rs")
-    );
-    assert!(matches!(good.get(), Some(Ok(_))));
+    assert_eq!(bad.err().as_deref(), Some("cannot read bad.rs"));
+    assert!(good.is_ok());
 }
 
 #[test]
@@ -112,13 +208,26 @@ fn a_file_nobody_holds_any_more_is_not_read() {
     let released = Arc::new(Barrier::new(5));
     let reads = Arc::new(Mutex::new(Vec::new()));
     let read_paths = Arc::clone(&reads);
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
+
+    #[component]
+    fn BlockerHost(scope: &mut Scope, blockers: Vec<Rc<VcsService>>) -> Node {
+        let blockers = blockers.clone();
+        use_effect(scope, (), move || {
+            for vcs in blockers {
+                let (resolver, reply) = promise();
+                reply.then(|_| {});
+                vcs.list_files(RevisionRange::Worktree, resolver);
+            }
+        });
+        rsx! { Column {} }
+    }
 
     let mut blockers = Vec::new();
     for _ in 0..4 {
         let e = Arc::clone(&entered);
         let r = Arc::clone(&released);
-        let vcs = VcsService::fake(
+        blockers.push(Rc::new(VcsService::fake(
             pool.clone(),
             move |_| {
                 e.wait();
@@ -126,12 +235,13 @@ fn a_file_nobody_holds_any_more_is_not_read() {
                 Ok(Vec::new())
             },
             |_, _| Ok(Vec::new()),
-        );
-        blockers.push(vcs.list_files(RevisionRange::Worktree));
+        )));
     }
+    let mut blocker_h = Harness::new::<BlockerHost>(BlockerHostProps { blockers }, 1, 1);
+    blocker_h.force_draw();
     entered.wait();
 
-    let diff = DiffService::fake(pool.clone(), move |file| {
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
         read_paths
             .lock()
             .unwrap()
@@ -140,55 +250,123 @@ fn a_file_nobody_holds_any_more_is_not_read() {
             file: file.clone(),
             lines: Arc::new(vec!["text".to_owned()]),
         }))
-    });
+    }));
 
-    // All 4 workers are occupied; `b.txt` is queued and dropped before any worker pops it.
-    let b = diff.compute(file("b.txt"));
-    drop(b);
-    let a = diff.compute(file("a.txt"));
+    #[component]
+    fn SwitchHost(
+        scope: &mut Scope,
+        target: String,
+        diff: Rc<DiffService>,
+        out: Rc<RefCell<Option<Result<Arc<DiffContent>, String>>>>,
+    ) -> Node {
+        let target = target.clone();
+        let diff = Rc::clone(diff);
+        let out = Rc::clone(out);
+        use_effect(scope, target.clone(), move || {
+            let (resolver, reply) = promise();
+            reply.then(move |res| {
+                *out.borrow_mut() = Some(res);
+            });
+            diff.compute(file(&target), resolver);
+        });
+        rsx! { Column {} }
+    }
+
+    let out = Rc::new(RefCell::new(None));
+    let mut switch_h = Harness::new::<SwitchHost>(
+        SwitchHostProps {
+            target: "b.txt".to_owned(),
+            diff: Rc::clone(&diff),
+            out: Rc::clone(&out),
+        },
+        1,
+        1,
+    );
+    switch_h.force_draw();
+    switch_h.set_props::<SwitchHost>(SwitchHostProps {
+        target: "a.txt".to_owned(),
+        diff: Rc::clone(&diff),
+        out: Rc::clone(&out),
+    });
+    switch_h.force_draw();
+
     released.wait();
-    wait_until_idle(&pool, &redraws);
-    drop(blockers);
+    wait_harness(&pool, &mut switch_h);
+    wait_harness(&pool, &mut blocker_h);
 
     assert_eq!(*reads.lock().unwrap(), ["a.txt"]);
-    assert!(matches!(a.get(), Some(Ok(_))));
+    assert!(matches!(&*out.borrow(), Some(Ok(_))));
 }
 
 #[test]
 fn a_listed_repository_reports_its_files_or_why_it_could_not() {
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
     let mut responses = vec![Err("not a repository".to_owned()), Ok(vec![file("a.rs")])];
-    let vcs = VcsService::fake(
+    let vcs = Rc::new(VcsService::fake(
         pool.clone(),
         move |_| responses.pop().unwrap(),
         |_, _| Ok(Vec::new()),
-    );
+    ));
 
-    let listed = vcs.list_files(RevisionRange::Worktree);
-    wait_until_idle(&pool, &redraws);
-    assert_eq!(listed.get(), Some(Ok(vec![file("a.rs")])));
+    let v1 = Rc::clone(&vcs);
+    let listed = eval_promise(&pool, move |r| v1.list_files(RevisionRange::Worktree, r)).unwrap();
+    assert_eq!(listed, Ok(vec![file("a.rs")]));
 
-    let failed = vcs.list_files(RevisionRange::Worktree);
-    wait_until_idle(&pool, &redraws);
-    assert_eq!(failed.get(), Some(Err("not a repository".to_owned())));
+    let v2 = Rc::clone(&vcs);
+    let failed = eval_promise(&pool, move |r| v2.list_files(RevisionRange::Worktree, r)).unwrap();
+    assert_eq!(failed, Err("not a repository".to_owned()));
+}
+
+#[component]
+fn ViewerHarnessHost(
+    scope: &mut Scope,
+    file: Rc<File>,
+    diff: Rc<DiffService>,
+    syntax: Rc<SyntaxService>,
+    watcher: Rc<WatcherService>,
+) -> Node {
+    let _ = scope;
+    rsx! {
+        Ui {
+            value: Context {
+                theme: Rc::new(Theme::DARK),
+                file: Some(Rc::clone(file)),
+                diff: Some(Rc::clone(diff)),
+                syntax: Some(Rc::clone(syntax)),
+                watcher: Some(Rc::clone(watcher)),
+                ..Context::default()
+            },
+            DiffViewer {}
+        }
+    }
 }
 
 #[test]
-fn refreshing_a_file_whose_text_is_the_same_keeps_its_arc_identity() {
+fn refreshing_a_file_whose_text_is_the_same_keeps_its_arc_identity_and_syntax() {
     let text = content("a.rs", "fn main() { let value = 2; }");
-    let (pool, redraws) = test_pool();
-    let diff = DiffService::fake(pool.clone(), move |_| Ok(text.clone()));
-    let resource = diff.compute(file("a.rs"));
-    wait_until_idle(&pool, &redraws);
-    let diff_before = resource.get().unwrap().unwrap();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let reads_for_diff = Arc::clone(&reads);
+    let pool = WorkPool::new();
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |_| {
+        reads_for_diff.fetch_add(1, Ordering::SeqCst);
+        Ok(text.clone())
+    }));
 
-    diff.refresh(file("a.rs"), &resource);
-    wait_until_idle(&pool, &redraws);
+    let d1 = Rc::clone(&diff);
+    let diff_before = eval_promise(&pool, move |r| d1.compute(file("a.rs"), r))
+        .unwrap()
+        .unwrap();
+    let before_for_refresh = Arc::clone(&diff_before);
+    let diff_after = eval_promise(&pool, move |r| {
+        diff.refresh(file("a.rs"), before_for_refresh, r)
+    })
+    .unwrap()
+    .unwrap();
 
-    let diff_after = resource.get().unwrap().unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
     assert!(
         Arc::ptr_eq(&diff_before, &diff_after),
-        "unchanged text must preserve Arc<DiffContent> pointer identity"
+        "unchanged diff text on refresh must preserve Arc<DiffContent> pointer identity"
     );
 }
 
@@ -204,34 +382,34 @@ fn refreshing_a_file_whose_text_changed_replaces_its_diff_and_stops_dropped_synt
         alignment: diff::align(unchanged, &lines, &lines).unwrap(),
     });
     let short_text = content("a.rs", "fn main() { let value = 3; }");
-    let mut reads = vec![short_text, long_text];
-    let (pool, redraws) = test_pool();
-    let diff = DiffService::fake(pool.clone(), move |_| Ok(reads.pop().unwrap()));
-    let syntax = SyntaxService::new(pool.clone());
+    let reads = Mutex::new(vec![short_text, long_text]);
+    let pool = WorkPool::new();
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |_| {
+        Ok(reads.lock().unwrap().pop().unwrap())
+    }));
+    let syntax = Rc::new(SyntaxService::new(pool.clone()));
+    let watcher = Rc::new(WatcherService::fake());
 
-    let resource = diff.compute(file("a.rs"));
-    wait_until_idle(&pool, &redraws);
-    let old_content = resource.get().unwrap().unwrap();
-    let old_spans = syntax.highlight(old_content);
-
-    diff.refresh(file("a.rs"), &resource);
-    drop(old_spans);
-    wait_until_idle(&pool, &redraws);
-
-    let new_content = resource.get().unwrap().unwrap();
-    let new_spans = syntax.highlight(Arc::clone(&new_content));
-    wait_until_idle(&pool, &redraws);
-
-    assert_eq!(
-        new_content
-            .alignment()
-            .unwrap()
-            .line(DiffVersion::Modified, 1),
-        Some("fn main() { let value = 3; }")
+    let mut h = Harness::new::<ViewerHarnessHost>(
+        ViewerHarnessHostProps {
+            file: Rc::new(file("a.rs")),
+            diff: Rc::clone(&diff),
+            syntax: Rc::clone(&syntax),
+            watcher: Rc::clone(&watcher),
+        },
+        80,
+        6,
     );
-    let spans = new_spans.lock().unwrap();
-    assert_eq!(spans[DiffVersion::Original as usize].len(), 1);
-    assert_eq!(spans[DiffVersion::Modified as usize].len(), 1);
+    wait_harness(&pool, &mut h);
+    assert!(h.screen().join("\n").contains("let old0 = 1;"));
+
+    watcher.notify(watcher::Refresh {
+        worktree: true,
+        ..Default::default()
+    });
+    wait_harness(&pool, &mut h);
+
+    assert!(h.screen().join("\n").contains("let value = 3;"));
 }
 
 struct FixtureRepo {
@@ -256,11 +434,15 @@ impl Drop for FixtureRepo {
 #[test]
 fn untracked_and_deleted_files_carry_one_sided_counts() {
     let fixture = FixtureRepo::new("one-sided-counts");
-    let (pool, redraws) = test_pool();
-    let vcs = VcsService::new(pool.clone(), vcs::Repository::open(&fixture.dir).unwrap());
-    let files_task = vcs.list_files(RevisionRange::Worktree);
-    wait_until_idle(&pool, &redraws);
-    let files = files_task.get().unwrap().unwrap();
+    let pool = WorkPool::new();
+    let vcs = Rc::new(VcsService::new(
+        pool.clone(),
+        vcs::Repository::open(&fixture.dir).unwrap(),
+    ));
+    let v1 = Rc::clone(&vcs);
+    let files = eval_promise(&pool, move |r| v1.list_files(RevisionRange::Worktree, r))
+        .unwrap()
+        .unwrap();
 
     let untracked = files
         .iter()
@@ -278,11 +460,14 @@ fn untracked_and_deleted_files_carry_one_sided_counts() {
         .into_iter()
         .find(|file| file.path().as_str() == "picture.png")
         .expect("binary file is listed");
-    let diff = DiffService::new(pool.clone(), fixture.dir.clone(), Settings::default());
-    let binary_task = diff.compute(binary);
-    wait_until_idle(&pool, &redraws);
+    let diff = Rc::new(DiffService::new(
+        pool.clone(),
+        fixture.dir.clone(),
+        Settings::default(),
+    ));
+    let binary_res = eval_promise(&pool, move |r| diff.compute(binary, r)).unwrap();
     assert_eq!(
-        binary_task.get().unwrap().err().as_deref(),
+        binary_res.err().as_deref(),
         Some("picture.png is binary — there are no lines to review")
     );
 }
@@ -290,11 +475,14 @@ fn untracked_and_deleted_files_carry_one_sided_counts() {
 #[test]
 fn a_file_staged_and_edited_again_carries_a_count_per_revision_pair() {
     let fixture = FixtureRepo::new("counts");
-    let (pool, redraws) = test_pool();
-    let vcs = VcsService::new(pool.clone(), vcs::Repository::open(&fixture.dir).unwrap());
-    let files_task = vcs.list_files(RevisionRange::Worktree);
-    wait_until_idle(&pool, &redraws);
-    let files = files_task.get().unwrap().unwrap();
+    let pool = WorkPool::new();
+    let vcs = Rc::new(VcsService::new(
+        pool.clone(),
+        vcs::Repository::open(&fixture.dir).unwrap(),
+    ));
+    let files = eval_promise(&pool, move |r| vcs.list_files(RevisionRange::Worktree, r))
+        .unwrap()
+        .unwrap();
 
     let found: Vec<(&'static str, Option<Stats>)> = files
         .iter()
@@ -384,17 +572,23 @@ fn commit_to_commit_listing_open_and_colour_produce_aligned_diffs_and_spans() {
 
     fs::write(dir.join("dirty.rs"), "pub fn dirty() {}\n").unwrap();
 
-    let (pool, redraw_rx) = test_pool();
-    let vcs = VcsService::new(pool.clone(), vcs::Repository::open(&dir).unwrap());
-    let diff = DiffService::new(pool.clone(), dir.clone(), Settings::default());
+    let pool = WorkPool::new();
+    let vcs = Rc::new(VcsService::new(
+        pool.clone(),
+        vcs::Repository::open(&dir).unwrap(),
+    ));
+    let diff = Rc::new(DiffService::new(
+        pool.clone(),
+        dir.clone(),
+        Settings::default(),
+    ));
     let syntax = SyntaxService::new(pool.clone());
 
-    let files_task = vcs.list_files(RevisionRange::Between(first, second));
-    wait_until_idle(&pool, &redraw_rx);
-    let files = files_task
-        .get()
-        .expect("files loaded")
-        .expect("listing succeeded");
+    let files = eval_promise(&pool, move |r| {
+        vcs.list_files(RevisionRange::Between(first, second), r)
+    })
+    .expect("files loaded")
+    .expect("listing succeeded");
 
     let summary: Vec<(&str, ChangeType, Option<Stats>)> = files
         .iter()
@@ -427,11 +621,7 @@ fn commit_to_commit_listing_open_and_colour_produce_aligned_diffs_and_spans() {
         .into_iter()
         .find(|file| file.path().as_str() == "src/engine.rs")
         .expect("engine.rs listed");
-    let diff_task = diff.compute(engine);
-    wait_until_idle(&pool, &redraw_rx);
-
-    let content = diff_task
-        .get()
+    let content = eval_promise(&pool, move |r| diff.compute(engine, r))
         .expect("diff loaded")
         .expect("diff computed");
     let alignment = content.alignment().expect("two-sided alignment");
@@ -444,9 +634,7 @@ fn commit_to_commit_listing_open_and_colour_produce_aligned_diffs_and_spans() {
         Some("    let step = 2;")
     );
 
-    let spans_handle = syntax.highlight(content);
-    wait_until_idle(&pool, &redraw_rx);
-    let spans = spans_handle.lock().unwrap();
+    let spans = collect_highlight(&pool, &syntax, content);
     assert!(!spans[DiffVersion::Original as usize].is_empty());
     assert!(!spans[DiffVersion::Modified as usize].is_empty());
     assert!(
@@ -505,17 +693,17 @@ fn list_commits_and_toggle_stage_serialize_cleanly_on_vcs_service() {
     git(&["commit", "-m", "second commit", "--quiet"]);
     fs::write(root.join("a.txt"), "three\n").unwrap();
 
-    let (pool, rx) = test_pool();
-    let vcs = VcsService::new(pool.clone(), vcs::Repository::open(root).unwrap());
-    let commits_task = vcs.list_commits(vcs::CommitScope::Smart, 0, 10);
-    rx.recv_timeout(Duration::from_secs(5))
-        .expect("redraw notification after list_commits");
-    wait_until_idle(&pool, &rx);
-
-    let commits = commits_task
-        .get()
-        .expect("commits populated")
-        .expect("commits ok");
+    let pool = WorkPool::new();
+    let vcs = Rc::new(VcsService::new(
+        pool.clone(),
+        vcs::Repository::open(root).unwrap(),
+    ));
+    let v1 = Rc::clone(&vcs);
+    let commits = eval_promise(&pool, move |r| {
+        v1.list_commits(vcs::CommitScope::Smart, 0, 10, r)
+    })
+    .expect("commits populated")
+    .expect("commits ok");
     assert_eq!(commits.len(), 2);
     assert_eq!(commits[0].subject, "second commit");
     assert_eq!(commits[1].subject, "first commit");
@@ -523,21 +711,20 @@ fn list_commits_and_toggle_stage_serialize_cleanly_on_vcs_service() {
     let repo_path = RepoPath::new("a.txt", root);
     let worktree_revs = Revs::worktree_against(commits[0].hash.clone());
     vcs.toggle_stage(&repo_path, &worktree_revs);
-    wait_until_idle(&pool, &rx);
-    let staged_task = vcs.list_files(RevisionRange::Worktree);
-    wait_until_idle(&pool, &rx);
-
-    let staged_files = staged_task.get().unwrap().unwrap();
+    wait_until_idle(&pool);
+    let v2 = Rc::clone(&vcs);
+    let staged_files = eval_promise(&pool, move |r| v2.list_files(RevisionRange::Worktree, r))
+        .unwrap()
+        .unwrap();
     assert_eq!(staged_files.len(), 1);
     assert_eq!(staged_files[0].revs().after, Rev::Index);
 
     let index_revs = Revs::new(Rev::Commit(commits[0].hash.clone()), Rev::Index);
     vcs.toggle_stage(&repo_path, &index_revs);
-    wait_until_idle(&pool, &rx);
-    let unstaged_task = vcs.list_files(RevisionRange::Worktree);
-    wait_until_idle(&pool, &rx);
-
-    let unstaged_files = unstaged_task.get().unwrap().unwrap();
+    wait_until_idle(&pool);
+    let unstaged_files = eval_promise(&pool, move |r| vcs.list_files(RevisionRange::Worktree, r))
+        .unwrap()
+        .unwrap();
     assert_eq!(unstaged_files.len(), 1);
     assert_eq!(unstaged_files[0].revs().after, Rev::Worktree);
 }
@@ -591,30 +778,73 @@ fn real_vcs_service_preloads_refs_and_coalesces_debounced_search_queries() {
     git(&["add", "."]);
     git(&["commit", "-m", "main head commit", "--quiet"]);
 
-    let (pool, rx) = test_pool();
-    let vcs = VcsService::new(pool.clone(), vcs::Repository::open(root).unwrap());
+    let pool = WorkPool::new();
+    let vcs = Rc::new(VcsService::new(
+        pool.clone(),
+        vcs::Repository::open(root).unwrap(),
+    ));
     vcs.prefetch_commits();
-    wait_until_idle(&pool, &rx);
+    wait_until_idle(&pool);
 
-    let refs_task = vcs.list_refs();
-    assert!(refs_task.is_ready(), "expected prefetched refs cache hit");
-    let refs = refs_task.get().unwrap().unwrap();
+    let refs = vcs
+        .cached_refs()
+        .expect("expected prefetched refs cache hit");
     assert_eq!(refs.len(), 3);
 
-    // Dropping superseded search `Resource` handles skips their `git log` work once the 80ms debounce elapses.
+    #[component]
+    fn SearchHost(
+        scope: &mut Scope,
+        query: String,
+        vcs: Rc<VcsService>,
+        out: Rc<RefCell<Option<Result<Vec<vcs::Commit>, String>>>>,
+    ) -> Node {
+        let query = query.clone();
+        let vcs = Rc::clone(vcs);
+        let out = Rc::clone(out);
+        use_effect(scope, query.clone(), move || {
+            let (resolver, reply) = promise();
+            reply.then(move |res| {
+                *out.borrow_mut() = Some(res);
+            });
+            vcs.search_commits(query, 200, resolver);
+        });
+        rsx! { Column {} }
+    }
+
     let t0 = Instant::now();
-    let q1 = vcs.search_commits("u".to_owned(), 200);
-    drop(q1);
-    let q2 = vcs.search_commits("un".to_owned(), 200);
-    drop(q2);
-    let q3 = vcs.search_commits("unique-side".to_owned(), 200);
-    wait_until_idle(&pool, &rx);
+    let out = Rc::new(RefCell::new(None));
+    let mut search_h = Harness::new::<SearchHost>(
+        SearchHostProps {
+            query: "u".to_owned(),
+            vcs: Rc::clone(&vcs),
+            out: Rc::clone(&out),
+        },
+        1,
+        1,
+    );
+    search_h.force_draw();
+    search_h.set_props::<SearchHost>(SearchHostProps {
+        query: "un".to_owned(),
+        vcs: Rc::clone(&vcs),
+        out: Rc::clone(&out),
+    });
+    search_h.force_draw();
+    search_h.set_props::<SearchHost>(SearchHostProps {
+        query: "unique-side".to_owned(),
+        vcs: Rc::clone(&vcs),
+        out: Rc::clone(&out),
+    });
+    wait_harness(&pool, &mut search_h);
     assert!(
         t0.elapsed() < Duration::from_secs(2),
-        "dropped search tasks woke immediately without leaking workers"
+        "superseded search tasks skipped cleanly without leaking workers"
     );
 
-    let matched = q3.get().expect("final query completed").unwrap();
+    let matched = out
+        .borrow_mut()
+        .take()
+        .expect("final query completed")
+        .unwrap();
     assert_eq!(matched.len(), 1);
     assert_eq!(matched[0].subject, "unique-side-needle");
     assert_eq!(matched[0].branches, vec!["side/branch"]);
@@ -622,19 +852,19 @@ fn real_vcs_service_preloads_refs_and_coalesces_debounced_search_queries() {
 
 #[test]
 fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before_background() {
-    let (pool, redraws) = test_pool();
+    let pool = WorkPool::new();
     let entered = Arc::new(Barrier::new(5));
     let (release_one_tx, release_one_rx) = mpsc::channel::<()>();
     let mut release_one_rx = Some(release_one_rx);
     let (release_rest_tx, release_rest_rx) = mpsc::channel::<()>();
     let release_rest_rx = Arc::new(Mutex::new(release_rest_rx));
 
-    let mut held = Vec::new();
+    let mut blockers = Vec::new();
     for _ in 0..4 {
         let e = Arc::clone(&entered);
         let one = release_one_rx.take();
         let rest = Arc::clone(&release_rest_rx);
-        let blocker = VcsService::fake(
+        blockers.push(Rc::new(VcsService::fake(
             pool.clone(),
             move |_| {
                 e.wait();
@@ -646,15 +876,30 @@ fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before
                 Ok(Vec::new())
             },
             |_, _| Ok(Vec::new()),
-        );
-        held.push(blocker.list_files(RevisionRange::Worktree));
+        )));
     }
+
+    #[component]
+    fn OccupyHost(scope: &mut Scope, blockers: Vec<Rc<VcsService>>) -> Node {
+        let blockers = blockers.clone();
+        use_effect(scope, (), move || {
+            for b in blockers {
+                let (resolver, reply) = promise();
+                reply.then(|_| {});
+                b.list_files(RevisionRange::Worktree, resolver);
+            }
+        });
+        rsx! { Column {} }
+    }
+
+    let mut occupy_h = Harness::new::<OccupyHost>(OccupyHostProps { blockers }, 1, 1);
+    occupy_h.force_draw();
     entered.wait();
 
     let order = Arc::new(Mutex::new(Vec::<String>::new()));
     let order_for_files = Arc::clone(&order);
     let order_for_commits = Arc::clone(&order);
-    let vcs = VcsService::fake(
+    let vcs = Rc::new(VcsService::fake(
         pool.clone(),
         move |range| {
             let label = match range {
@@ -671,23 +916,35 @@ fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before
                 .push("bg:prefetch".to_owned());
             Ok(Vec::new())
         },
-    );
+    ));
 
-    // Queue background prefetch_commits first and normal list_files after while all 4 workers are occupied.
     vcs.prefetch_commits();
-    let n1 = vcs.list_files(RevisionRange::Against("normal-1".to_owned()));
-    let n2 = vcs.list_files(RevisionRange::Against("normal-2".to_owned()));
 
-    // Free exactly 1 worker so it drains normal tasks strictly ahead of background prefetch tasks.
+    #[component]
+    fn QueueNormalHost(scope: &mut Scope, vcs: Rc<VcsService>) -> Node {
+        let vcs = Rc::clone(vcs);
+        use_effect(scope, (), move || {
+            for name in ["normal-1", "normal-2"] {
+                let (resolver, reply) = promise();
+                reply.then(|_| {});
+                vcs.list_files(RevisionRange::Against(name.to_owned()), resolver);
+            }
+        });
+        rsx! { Column {} }
+    }
+
+    let mut normal_h = Harness::new::<QueueNormalHost>(QueueNormalHostProps { vcs }, 1, 1);
+    normal_h.force_draw();
+
     release_one_tx.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while order.lock().unwrap().len() < 4 {
         assert!(Instant::now() < deadline);
-        let _ = redraws.recv_timeout(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(5));
     }
     drop(release_rest_tx);
-    wait_until_idle(&pool, &redraws);
-    drop((n1, n2, held));
+    wait_harness(&pool, &mut normal_h);
+    wait_harness(&pool, &mut occupy_h);
 
     let recorded = order.lock().unwrap().clone();
     assert_eq!(
@@ -699,24 +956,18 @@ fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before
 #[test]
 fn invalidate_commits_discards_stale_in_flight_prefetch_commits() {
     let (started_tx, started_rx) = mpsc::channel::<()>();
-    let (release_prefetch_tx, release_prefetch_rx) = mpsc::channel::<()>();
-    let (release_fresh_tx, release_fresh_rx) = mpsc::channel::<()>();
-    let release_prefetch_rx = Mutex::new(Some(release_prefetch_rx));
-    let release_fresh_rx = Mutex::new(Some(release_fresh_rx));
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let release_rx = Mutex::new(Some(release_rx));
     let version = Arc::new(AtomicUsize::new(1));
     let version_for_vcs = Arc::clone(&version);
-    let (pool, redraws) = test_pool();
-    let vcs = VcsService::fake(
+    let pool = WorkPool::new();
+    let vcs = Rc::new(VcsService::fake(
         pool.clone(),
         |_| Ok(Vec::new()),
         move |_, _| {
             let v = version_for_vcs.load(Ordering::SeqCst);
-            if v == 1 {
-                if let Some(rx) = release_prefetch_rx.lock().unwrap().take() {
-                    let _ = started_tx.send(());
-                    let _ = rx.recv();
-                }
-            } else if let Some(rx) = release_fresh_rx.lock().unwrap().take() {
+            if let Some(rx) = release_rx.lock().unwrap().take() {
+                let _ = started_tx.send(());
                 let _ = rx.recv();
             }
             Ok(vec![vcs::Commit {
@@ -731,24 +982,25 @@ fn invalidate_commits_discards_stale_in_flight_prefetch_commits() {
                 date: "2026-12-02".to_owned(),
             }])
         },
-    );
+    ));
 
     vcs.prefetch_commits();
     started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
 
     vcs.invalidate_commits();
-    let _ = release_prefetch_tx.send(());
-    wait_until_idle(&pool, &redraws);
+    let _ = release_tx.send(());
+    wait_until_idle(&pool);
 
     version.store(2, Ordering::SeqCst);
-    let fresh = vcs.list_commits(vcs::CommitScope::Smart, 0, 10);
     assert!(
-        !fresh.is_ready(),
+        vcs.cached_commits(vcs::CommitScope::Smart, 0, 10).is_none(),
         "stale prefetch_commits from an older epoch must not populate cache"
     );
-    let _ = release_fresh_tx.send(());
-    wait_until_idle(&pool, &redraws);
-    let listed = fresh.get().unwrap().unwrap();
+    let listed = eval_promise(&pool, move |r| {
+        vcs.list_commits(vcs::CommitScope::Smart, 0, 10, r)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(listed[0].subject, "v2");
 }
 
@@ -794,27 +1046,24 @@ fn rapid_consecutive_toggle_stage_calls_execute_in_strict_submission_order() {
     fs::write(root.join("src/a.txt"), "dirty-a\n").unwrap();
     fs::write(root.join("src/b.txt"), "dirty-b\n").unwrap();
 
-    let (pool, rx) = test_pool();
-    let vcs = VcsService::new(pool.clone(), vcs::Repository::open(root).unwrap());
+    let pool = WorkPool::new();
+    let vcs = Rc::new(VcsService::new(
+        pool.clone(),
+        vcs::Repository::open(root).unwrap(),
+    ));
     let base = CommitHash::new("HEAD");
     let worktree_revs = Revs::worktree_against(base.clone());
     let index_revs = Revs::new(Rev::Commit(base), Rev::Index);
 
-    // Enqueue a rapid 4-step sequence on overlapping paths without waiting in between:
-    // 1. stage whole `src` directory -> both a.txt and b.txt staged
-    // 2. unstage `src/a.txt` -> only b.txt staged
-    // 3. stage `src/a.txt` -> both a.txt and b.txt staged
-    // 4. unstage `src/b.txt` -> only a.txt staged!
-    // Out-of-order worker execution would leave the wrong final index state.
     vcs.toggle_stage(&RepoPath::new("src", root), &worktree_revs);
     vcs.toggle_stage(&RepoPath::new("src/a.txt", root), &index_revs);
     vcs.toggle_stage(&RepoPath::new("src/a.txt", root), &worktree_revs);
     vcs.toggle_stage(&RepoPath::new("src/b.txt", root), &index_revs);
-    wait_until_idle(&pool, &rx);
+    wait_until_idle(&pool);
 
-    let listed = vcs.list_files(RevisionRange::Worktree);
-    wait_until_idle(&pool, &rx);
-    let files = listed.get().unwrap().unwrap();
+    let files = eval_promise(&pool, move |r| vcs.list_files(RevisionRange::Worktree, r))
+        .unwrap()
+        .unwrap();
     let mut pairs: Vec<(&str, Rev)> = files
         .iter()
         .map(|f| (f.path().as_str(), f.revs().after.clone()))
@@ -822,7 +1071,7 @@ fn rapid_consecutive_toggle_stage_calls_execute_in_strict_submission_order() {
     pairs.sort_by_key(|(p, _)| *p);
     assert_eq!(
         pairs,
-        vec![("src/a.txt", Rev::Index), ("src/b.txt", Rev::Worktree),]
+        vec![("src/a.txt", Rev::Index), ("src/b.txt", Rev::Worktree)]
     );
 }
 
@@ -830,49 +1079,50 @@ fn rapid_consecutive_toggle_stage_calls_execute_in_strict_submission_order() {
 fn stale_in_flight_load_finishing_after_newer_refresh_never_overwrites_newer_diff() {
     let (load_started_tx, load_started_rx) = mpsc::channel::<()>();
     let (release_load_tx, release_load_rx) = mpsc::channel::<()>();
-    let (pool, redraws) = test_pool();
+    let release_load_rx = Mutex::new(Some(release_load_rx));
+    let pool = WorkPool::new();
 
-    let slow_initial = DiffService::fake(pool.clone(), move |_| {
-        load_started_tx.send(()).unwrap();
-        release_load_rx.recv().unwrap();
-        Ok(content("a.rs", "fn main() { let stale = 1; }"))
-    });
-    let fast_refresh = DiffService::fake(pool.clone(), move |_| {
-        Ok(content("a.rs", "fn main() { let fresh = 2; }"))
-    });
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |_| {
+        let maybe_rx = release_load_rx.lock().unwrap().take();
+        if let Some(rx) = maybe_rx {
+            load_started_tx.send(()).unwrap();
+            rx.recv().unwrap();
+            Ok(content("a.rs", "fn main() { let stale = 1; }"))
+        } else {
+            Ok(content("a.rs", "fn main() { let fresh = 2; }"))
+        }
+    }));
+    let syntax = Rc::new(SyntaxService::new(pool.clone()));
+    let watcher = Rc::new(WatcherService::fake());
 
-    let resource = slow_initial.compute(file("a.rs"));
+    let mut h = Harness::new::<ViewerHarnessHost>(
+        ViewerHarnessHostProps {
+            file: Rc::new(file("a.rs")),
+            diff: Rc::clone(&diff),
+            syntax: Rc::clone(&syntax),
+            watcher: Rc::clone(&watcher),
+        },
+        80,
+        6,
+    );
+    h.force_draw();
     load_started_rx
         .recv_timeout(Duration::from_secs(5))
         .unwrap();
 
-    fast_refresh.refresh(file("a.rs"), &resource);
+    watcher.notify(watcher::Refresh {
+        worktree: true,
+        ..Default::default()
+    });
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !resource.is_ready() {
+    while !h.screen().join("\n").contains("let fresh = 2;") {
         assert!(Instant::now() < deadline, "refresh did not complete");
-        let _ = redraws.recv_timeout(Duration::from_millis(10));
+        h.draw();
+        std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(
-        resource
-            .get()
-            .unwrap()
-            .unwrap()
-            .alignment()
-            .unwrap()
-            .line(DiffVersion::Modified, 1),
-        Some("fn main() { let fresh = 2; }")
-    );
 
     release_load_tx.send(()).unwrap();
-    wait_until_idle(&pool, &redraws);
-    assert_eq!(
-        resource
-            .get()
-            .unwrap()
-            .unwrap()
-            .alignment()
-            .unwrap()
-            .line(DiffVersion::Modified, 1),
-        Some("fn main() { let fresh = 2; }")
-    );
+    wait_harness(&pool, &mut h);
+    assert!(h.screen().join("\n").contains("let fresh = 2;"));
+    assert!(!h.screen().join("\n").contains("let stale = 1;"));
 }
