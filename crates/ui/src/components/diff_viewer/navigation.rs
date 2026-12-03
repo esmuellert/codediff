@@ -27,16 +27,8 @@ pub fn use_diff_viewer_navigation(scope: &mut Scope, scroll: ScrollHandle) -> Li
                 scroll.scroll_x_by(1);
                 Bubble::Stop
             }
-            key if keybindings.matches(Action::Start, key) => {
-                scroll.scroll_x_to_start();
-                Bubble::Stop
-            }
-            key if keybindings.matches(Action::End, key) => {
-                scroll.scroll_x_to_end();
-                Bubble::Stop
-            }
-            key if keybindings.matches(Action::FocusPrevious, key) => {
-                loom::focus_previous();
+            key if keybindings.matches(Action::SwitchFocus, key) => {
+                loom::focus_next();
                 Bubble::Stop
             }
             _ => Bubble::Continue,

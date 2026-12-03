@@ -57,20 +57,8 @@ fn horizontal_listeners(scope: &mut Scope, scroll: loom::ScrollHandle) -> Listen
                 scroll.scroll_x_by(1);
                 Bubble::Stop
             }
-            key if keybindings.matches(Action::Start, key) => {
-                scroll.scroll_x_to_start();
-                Bubble::Stop
-            }
-            key if keybindings.matches(Action::End, key) => {
-                scroll.scroll_x_to_end();
-                Bubble::Stop
-            }
-            key if keybindings.matches(Action::FocusNext, key) => {
+            key if keybindings.matches(Action::SwitchFocus, key) => {
                 loom::focus_next();
-                Bubble::Stop
-            }
-            key if keybindings.matches(Action::FocusPrevious, key) => {
-                loom::focus_previous();
                 Bubble::Stop
             }
             _ => Bubble::Continue,

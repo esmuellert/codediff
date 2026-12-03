@@ -428,7 +428,7 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
     // Move up to `stale release branch` (only in All refs), then click `[r] all refs` in header:
     // Smart first page is already cached in `FirstPageCache`, so it updates synchronously on Frame 0
     // without calling the worker again, and falls back cleanly to row 0 (`current feature head`)!
-    h.press(key!('0')).force_draw();
+    h.press(key!(g)).force_draw();
     assert!(selected_row_containing(&mut h, "stale release branch").is_some());
 
     let toggle_col = h.screen_line(0).find("[r] all refs").unwrap() as u16 + 2;

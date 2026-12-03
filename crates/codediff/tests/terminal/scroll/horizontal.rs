@@ -81,7 +81,7 @@ fn a_real_repo_mouse_click_keeps_side_by_side_horizontal_endpoints() {
         &mut writer,
         &output,
         size,
-        b"\x1b[C$",
+        &[b"\t".as_slice(), &[b'l'; 120]].concat(),
         &["LEFT_END", "RIGHT_END"],
     );
 

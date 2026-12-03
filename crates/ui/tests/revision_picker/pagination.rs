@@ -28,12 +28,12 @@ fn start_and_end_keys_jump_across_eighty_virtualized_commits() {
     assert!(h.screen().join("\n").contains("subject-00"));
     assert!(!h.screen().join("\n").contains("subject-40"));
 
-    h.press(key!('$')).force_draw().force_draw();
+    h.press(key!(shift - g)).force_draw().force_draw();
     let bottom = h.screen().join("\n");
     assert!(bottom.contains("subject-79"), "{bottom}");
     assert!(!bottom.contains("subject-00"), "{bottom}");
 
-    h.press(key!('0')).force_draw().force_draw();
+    h.press(key!(g)).force_draw().force_draw();
     let top = h.screen().join("\n");
     assert!(top.contains("Working tree"), "{top}");
     assert!(top.contains("subject-00"), "{top}");
@@ -138,7 +138,7 @@ fn lazy_loads_five_hundred_commit_batches_at_four_hundred_waterline_without_jump
     assert!(selected_row_containing(&mut h, "subject-0912").is_some());
 
     // Jump to the very end (`$`) -> reaches commit #1199 (`subject-1199`) and triggers NO further batch requests!
-    h.press(key!('$')).force_draw().force_draw();
+    h.press(key!(shift - g)).force_draw().force_draw();
     wait_pool(&pool, &mut h);
     assert_eq!(
         *requested_limits.lock().unwrap(),
@@ -273,7 +273,7 @@ fn pagination_boundary_row_renders_trailing_fade_stub_without_becoming_selectabl
 
     // `$` jumps to the last real commit (row 3), never to the boundary row (row 4).
     let cursor_bg = Theme::DARK.normal.patch(Theme::DARK.cursor_line).bg;
-    h.press(key!('$')).force_draw();
+    h.press(key!(shift - g)).force_draw();
     assert_eq!(h.style_at(0, 3).bg, cursor_bg);
     assert_ne!(h.style_at(0, 4).bg, cursor_bg);
 

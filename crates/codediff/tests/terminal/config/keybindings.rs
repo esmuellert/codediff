@@ -111,7 +111,7 @@ fn toggle_viewer_mode_keybinding_switches_the_running_view() {
         json!({
             "keybindings": {
                 "toggle_viewer_mode": ["v"],
-                "focus_next": ["f"]
+                "switch_focus": ["f"]
             }
         }),
         true,
@@ -137,7 +137,7 @@ fn toggle_wrap_keybinding_changes_the_running_view() {
         json!({
             "keybindings": {
                 "toggle_wrap": ["z"],
-                "focus_next": ["f"]
+                "switch_focus": ["f"]
             }
         }),
         true,
@@ -175,12 +175,17 @@ fn stage_keybinding_stages_after_focus_previous() {
         json!({
             "keybindings": {
                 "stage": ["s"],
-                "focus_previous": ["u"]
+                "switch_focus": ["u"]
             }
         }),
         true,
         // Staging shows once the watcher has listed the files again.
-        &[(b"u", &[][..]), (b"s", &["Staged Changes"]), (b"q", &[])],
+        &[
+            (b"u", &[][..]),
+            (b"u", &[][..]),
+            (b"s", &["Staged Changes"]),
+            (b"q", &[]),
+        ],
     );
 
     assert_success(&run);
@@ -199,13 +204,12 @@ fn focus_next_keybinding_returns_to_the_diff_view() {
         &fixture,
         json!({
             "keybindings": {
-                "focus_previous": ["u"],
-                "focus_next": ["o"],
+                "switch_focus": ["o"],
                 "move_down": ["n"]
             }
         }),
         true,
-        &steps(&[b"u", b"o", &down, b"q"]),
+        &steps(&[b"o", &down, b"q"]),
     );
 
     assert_success(&run);
@@ -224,7 +228,7 @@ fn horizontal_move_keybindings_change_the_scroll_position() {
         json!({
             "ui": {"wrap": false},
             "keybindings": {
-                "focus_next": ["f"],
+                "switch_focus": ["f"],
                 "move_right": ["r"],
                 "move_left": ["l"]
             }
@@ -237,7 +241,7 @@ fn horizontal_move_keybindings_change_the_scroll_position() {
         json!({
             "ui": {"wrap": false},
             "keybindings": {
-                "focus_next": ["f"],
+                "switch_focus": ["f"],
                 "move_right": ["r"],
                 "move_left": ["l"]
             }
@@ -250,44 +254,6 @@ fn horizontal_move_keybindings_change_the_scroll_position() {
     assert_success(&restored);
     assert!(!screen(&scrolled).contains("HORIZONTAL_KEY_MARKER"));
     assert!(screen(&restored).contains("HORIZONTAL_KEY_MARKER"));
-}
-
-#[test]
-fn horizontal_endpoint_keybindings_reach_start_and_end() {
-    let fixture = Fixture::new("key-endpoints");
-    let line = format!("ENDPOINT_KEY_MARKER {}\n", "x".repeat(120));
-    fixture.write("modified.txt", &format!("one\n{line}tail\n"));
-    let at_end = run_app_steps(
-        &fixture,
-        json!({
-            "ui": {"wrap": false},
-            "keybindings": {
-                "focus_next": ["f"],
-                "end": ["e"],
-                "start": ["a"]
-            }
-        }),
-        true,
-        &steps(&[b"f", b"e", b"q"]),
-    );
-    let at_start = run_app_steps(
-        &fixture,
-        json!({
-            "ui": {"wrap": false},
-            "keybindings": {
-                "focus_next": ["f"],
-                "end": ["e"],
-                "start": ["a"]
-            }
-        }),
-        true,
-        &steps(&[b"f", b"e", b"a", b"q"]),
-    );
-
-    assert_success(&at_end);
-    assert_success(&at_start);
-    assert!(!screen(&at_end).contains("ENDPOINT_KEY_MARKER"));
-    assert!(screen(&at_start).contains("ENDPOINT_KEY_MARKER"));
 }
 
 fn wait_for_staged(fixture: &Fixture) -> bool {

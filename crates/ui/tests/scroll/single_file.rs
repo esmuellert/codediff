@@ -151,7 +151,10 @@ fn unwrapped_long_lines_scroll_horizontally_instead_of_wrapping() {
     let mut harness = harness_unwrapped(vec![line], false, 24, 4);
     let before = harness.screen();
 
-    harness.press(crokey::key!('$')).force_draw();
+    for _ in 0..80 {
+        harness.press(crokey::key!(l));
+    }
+    harness.force_draw();
 
     assert_ne!(harness.screen(), before);
     assert!(harness.screen().iter().any(|line| line.contains("789")));
@@ -259,7 +262,8 @@ fn horizontal_input_does_not_move_wrapped_text() {
     harness
         .press(crokey::key!(l))
         .wheel_horizontal(10, 1, 1)
-        .press(crokey::key!('$'))
+        .press(crokey::key!(l))
+        .press(crokey::key!(l))
         .force_draw();
 
     assert_eq!(harness.screen(), before);
@@ -268,7 +272,10 @@ fn horizontal_input_does_not_move_wrapped_text() {
 #[test]
 fn an_offscreen_longest_line_stays_at_the_start() {
     let mut harness = harness(vec!["short".into(), "ABCDEFGHIJKL".into()], false, 12, 1);
-    harness.press(crokey::key!('$')).force_draw();
+    for _ in 0..80 {
+        harness.press(crokey::key!(l));
+    }
+    harness.force_draw();
     assert!(symbols(&mut harness, 4, 12).starts_with("short"));
 }
 

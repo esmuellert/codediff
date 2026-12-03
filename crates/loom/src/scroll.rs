@@ -155,6 +155,22 @@ impl ScrollHandle {
         });
     }
 
+    pub fn scroll_y_to_start(self) {
+        let metrics = self.metrics();
+        self.set_offset.update(|offset| {
+            offset.x = offset.x.min(metrics.max_x());
+            offset.y = 0;
+        });
+    }
+
+    pub fn scroll_y_to_end(self) {
+        let metrics = self.metrics();
+        self.set_offset.update(|offset| {
+            offset.x = offset.x.min(metrics.max_x());
+            offset.y = metrics.max_y();
+        });
+    }
+
     /// Moves by signed cell deltas in content coordinates.
     pub fn scroll_by(self, dx: i32, dy: i32) {
         let metrics = self.metrics();

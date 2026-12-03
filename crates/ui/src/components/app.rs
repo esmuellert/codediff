@@ -14,7 +14,7 @@ use super::diff_viewer::DiffViewer;
 use super::explorer::Explorer;
 use super::revision_header::RevisionHeader;
 use super::revision_picker::RevisionPicker;
-use super::revisions::{RevisionSide, swap_revision_range};
+use super::revisions::RevisionSide;
 use crate::RevisionRange;
 use crate::keybindings::{Action, KeyMap};
 use crate::services::{DiffService, SyntaxService, VcsService, WatcherService};
@@ -59,7 +59,6 @@ pub fn App(
     let exit = use_exit(scope);
     let explorer_width = config.ui.explorer_width;
     let keybindings_for_keys = Rc::clone(keybindings);
-    let range_for_keys = revision_range.clone();
 
     let keys = Listeners::new().on_key(move |k| {
         #[cfg(debug_assertions)]
@@ -86,12 +85,6 @@ pub fn App(
             set_picking.update(|side| {
                 *side = (*side != Some(RevisionSide::Right)).then_some(RevisionSide::Right);
             });
-            return Bubble::Stop;
-        }
-        if keybindings_for_keys.matches(Action::SwapRevisions, k) {
-            if let Some(swapped) = swap_revision_range(&range_for_keys) {
-                set_revision_range.set(swapped);
-            }
             return Bubble::Stop;
         }
         Bubble::Continue

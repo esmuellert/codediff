@@ -217,17 +217,8 @@ pub fn DiffCards(
         } else if keybindings.matches(Action::MoveUp, key) {
             scroll.scroll_y_by(-1);
             Bubble::Stop
-        } else if keybindings.matches(Action::Start, key) {
-            scroll.scroll_to_start();
-            Bubble::Stop
-        } else if keybindings.matches(Action::End, key) {
-            scroll.scroll_to_end();
-            Bubble::Stop
-        } else if keybindings.matches(Action::FocusNext, key) {
+        } else if keybindings.matches(Action::SwitchFocus, key) {
             loom::focus_next();
-            Bubble::Stop
-        } else if keybindings.matches(Action::FocusPrevious, key) {
-            loom::focus_previous();
             Bubble::Stop
         } else {
             Bubble::Continue

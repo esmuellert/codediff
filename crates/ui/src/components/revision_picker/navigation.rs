@@ -511,11 +511,11 @@ pub(super) fn use_picker_navigation(
                     }
                     bubble = Bubble::Stop;
                 }
-                k if keybindings.matches(Action::Start, k) => {
+                k if keybindings.matches(Action::GotoTop, k) => {
                     state.jump_to(false, &current_list, scroll);
                     bubble = Bubble::Stop;
                 }
-                k if keybindings.matches(Action::End, k) => {
+                k if keybindings.matches(Action::GotoBottom, k) => {
                     state.jump_to(true, &current_list, scroll);
                     bubble = Bubble::Stop;
                 }
@@ -534,12 +534,8 @@ pub(super) fn use_picker_navigation(
                     }
                     bubble = Bubble::Stop;
                 }
-                k if keybindings.matches(Action::FocusNext, k) => {
+                k if keybindings.matches(Action::SwitchFocus, k) => {
                     loom::focus_next();
-                    bubble = Bubble::Stop;
-                }
-                k if keybindings.matches(Action::FocusPrevious, k) => {
-                    loom::focus_previous();
                     bubble = Bubble::Stop;
                 }
                 _ => {}

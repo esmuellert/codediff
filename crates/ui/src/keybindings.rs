@@ -2,96 +2,115 @@
 
 use crokey::KeyCombination;
 
-/// An action that can be assigned one or more keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    Quit,
-    MoveDown,
-    MoveUp,
-    Open,
-    ToggleViewerMode,
-    ToggleWrap,
-    ToggleExplorerMode,
-    Stage,
-    FocusNext,
-    FocusPrevious,
-    MoveLeft,
-    MoveRight,
-    Start,
-    End,
-    PickLeft,
-    PickRight,
-    SwapRevisions,
+macro_rules! define_actions {
+    ($($variant:ident => $field:ident),+ $(,)?) => {
+        /// An action that can be assigned one or more keys.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Action {
+            $($variant,)+
+        }
+
+        /// Parsed key combinations used by the component listeners.
+        #[derive(Debug, Clone)]
+        pub struct KeyMap {
+            $($field: Vec<KeyCombination>,)+
+        }
+
+        impl KeyMap {
+            /// Parses all configured key strings before the application takes over the
+            /// terminal.
+            pub fn from_config(config: &config::Keybindings) -> Result<Self, String> {
+                Ok(Self {
+                    $($field: parse(Action::$variant, &config.$field)?,)+
+                })
+            }
+
+            pub fn matches(&self, action: Action, key: KeyCombination) -> bool {
+                let keys = match action {
+                    $(Action::$variant => &self.$field,)+
+                };
+                keys.contains(&key)
+            }
+        }
+    };
 }
 
-/// Parsed key combinations used by the component listeners.
-#[derive(Debug, Clone)]
-pub struct KeyMap {
-    quit: Vec<KeyCombination>,
-    move_down: Vec<KeyCombination>,
-    move_up: Vec<KeyCombination>,
-    open: Vec<KeyCombination>,
-    toggle_viewer_mode: Vec<KeyCombination>,
-    toggle_wrap: Vec<KeyCombination>,
-    toggle_explorer_mode: Vec<KeyCombination>,
-    stage: Vec<KeyCombination>,
-    focus_next: Vec<KeyCombination>,
-    focus_previous: Vec<KeyCombination>,
-    move_left: Vec<KeyCombination>,
-    move_right: Vec<KeyCombination>,
-    start: Vec<KeyCombination>,
-    end: Vec<KeyCombination>,
-    pick_left: Vec<KeyCombination>,
-    pick_right: Vec<KeyCombination>,
-    swap_revisions: Vec<KeyCombination>,
+define_actions! {
+    Quit => quit,
+    SwitchFocus => switch_focus,
+    ToggleViewerMode => toggle_viewer_mode,
+    ToggleWrap => toggle_wrap,
+    PickLeft => pick_left,
+    PickRight => pick_right,
+    MoveDown => move_down,
+    MoveUp => move_up,
+    HalfPageDown => half_page_down,
+    HalfPageUp => half_page_up,
+    PageDown => page_down,
+    PageUp => page_up,
+    GotoTop => goto_top,
+    GotoBottom => goto_bottom,
+    MoveLeft => move_left,
+    MoveRight => move_right,
+    Open => open,
+    Stage => stage,
+    ToggleExplorerMode => toggle_explorer_mode,
+    Search => search,
+    ToggleScope => toggle_scope,
+    JumpParent => jump_parent,
+    JumpBack => jump_back,
+    ToggleRefs => toggle_refs,
+    ToggleSpotlight => toggle_spotlight,
+}
+
+/// A vertical navigation step resolved from a key press and viewport height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerticalStep {
+    Lines(i32),
+    Top,
+    Bottom,
 }
 
 impl KeyMap {
-    /// Parses all configured key strings before the application takes over the
-    /// terminal.
-    pub fn from_config(config: &config::Keybindings) -> Result<Self, String> {
-        Ok(Self {
-            quit: parse(Action::Quit, &config.quit)?,
-            move_down: parse(Action::MoveDown, &config.move_down)?,
-            move_up: parse(Action::MoveUp, &config.move_up)?,
-            open: parse(Action::Open, &config.open)?,
-            toggle_viewer_mode: parse(Action::ToggleViewerMode, &config.toggle_viewer_mode)?,
-            toggle_wrap: parse(Action::ToggleWrap, &config.toggle_wrap)?,
-            toggle_explorer_mode: parse(Action::ToggleExplorerMode, &config.toggle_explorer_mode)?,
-            stage: parse(Action::Stage, &config.stage)?,
-            focus_next: parse(Action::FocusNext, &config.focus_next)?,
-            focus_previous: parse(Action::FocusPrevious, &config.focus_previous)?,
-            move_left: parse(Action::MoveLeft, &config.move_left)?,
-            move_right: parse(Action::MoveRight, &config.move_right)?,
-            start: parse(Action::Start, &config.start)?,
-            end: parse(Action::End, &config.end)?,
-            pick_left: parse(Action::PickLeft, &config.pick_left)?,
-            pick_right: parse(Action::PickRight, &config.pick_right)?,
-            swap_revisions: parse(Action::SwapRevisions, &config.swap_revisions)?,
-        })
+    pub fn vertical_step(&self, key: KeyCombination, viewport_lines: u16) -> Option<VerticalStep> {
+        let page = i32::from(viewport_lines.max(1));
+        let half = (page / 2).max(1);
+        if self.matches(Action::MoveDown, key) {
+            Some(VerticalStep::Lines(1))
+        } else if self.matches(Action::MoveUp, key) {
+            Some(VerticalStep::Lines(-1))
+        } else if self.matches(Action::HalfPageDown, key) {
+            Some(VerticalStep::Lines(half))
+        } else if self.matches(Action::HalfPageUp, key) {
+            Some(VerticalStep::Lines(-half))
+        } else if self.matches(Action::PageDown, key) {
+            Some(VerticalStep::Lines(page))
+        } else if self.matches(Action::PageUp, key) {
+            Some(VerticalStep::Lines(-page))
+        } else if self.matches(Action::GotoTop, key) {
+            Some(VerticalStep::Top)
+        } else if self.matches(Action::GotoBottom, key) {
+            Some(VerticalStep::Bottom)
+        } else {
+            None
+        }
     }
 
-    pub fn matches(&self, action: Action, key: KeyCombination) -> bool {
-        let keys = match action {
-            Action::Quit => &self.quit,
-            Action::MoveDown => &self.move_down,
-            Action::MoveUp => &self.move_up,
-            Action::Open => &self.open,
-            Action::ToggleViewerMode => &self.toggle_viewer_mode,
-            Action::ToggleWrap => &self.toggle_wrap,
-            Action::ToggleExplorerMode => &self.toggle_explorer_mode,
-            Action::Stage => &self.stage,
-            Action::FocusNext => &self.focus_next,
-            Action::FocusPrevious => &self.focus_previous,
-            Action::MoveLeft => &self.move_left,
-            Action::MoveRight => &self.move_right,
-            Action::Start => &self.start,
-            Action::End => &self.end,
-            Action::PickLeft => &self.pick_left,
-            Action::PickRight => &self.pick_right,
-            Action::SwapRevisions => &self.swap_revisions,
+    pub fn scroll_vertical(&self, key: KeyCombination, scroll: &loom::ScrollHandle) -> bool {
+        let viewport_lines = scroll
+            .metrics()
+            .viewport_height
+            .max(1)
+            .min(u32::from(u16::MAX)) as u16;
+        let Some(step) = self.vertical_step(key, viewport_lines) else {
+            return false;
         };
-        keys.contains(&key)
+        match step {
+            VerticalStep::Lines(lines) => scroll.scroll_y_by(lines),
+            VerticalStep::Top => scroll.scroll_y_to_start(),
+            VerticalStep::Bottom => scroll.scroll_y_to_end(),
+        }
+        true
     }
 }
 
@@ -101,24 +120,91 @@ impl Default for KeyMap {
     }
 }
 
+fn parse_key(value: &str) -> Result<KeyCombination, crokey::ParseKeyError> {
+    if let [ch] = value.as_bytes()
+        && ch.is_ascii_uppercase()
+    {
+        return Ok(KeyCombination::one_key(
+            loom::crossterm::event::KeyCode::Char(char::from(*ch)),
+            loom::crossterm::event::KeyModifiers::SHIFT,
+        ));
+    }
+    crokey::parse(value).map(KeyCombination::normalized)
+}
+
 fn parse(action: Action, values: &[String]) -> Result<Vec<KeyCombination>, String> {
     values
         .iter()
-        .map(|value| crokey::parse(value).map_err(|error| format!("{action:?}: {error}")))
+        .map(|value| parse_key(value).map_err(|error| format!("{action:?}: {error}")))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use loom::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
     fn defaults_parse_to_the_current_aliases() {
         let keys = KeyMap::default();
         assert!(keys.matches(Action::Quit, crokey::key!(q)));
+        assert!(keys.matches(Action::SwitchFocus, crokey::key!(tab)));
         assert!(keys.matches(Action::MoveDown, crokey::key!(j)));
         assert!(keys.matches(Action::MoveDown, crokey::key!(down)));
         assert!(keys.matches(Action::ToggleViewerMode, crokey::key!(t)));
+        assert!(keys.matches(Action::ToggleRefs, crokey::key!(t)));
+        assert!(keys.matches(Action::ToggleSpotlight, crokey::key!(space)));
+        assert!(keys.matches(Action::GotoTop, crokey::key!(g)));
+        assert!(keys.matches(Action::GotoTop, crokey::key!(home)));
+        assert!(keys.matches(Action::GotoBottom, crokey::key!(end)));
+    }
+
+    #[test]
+    fn shift_g_matches_goto_bottom_in_both_crossterm_and_crokey_key_macro() {
+        let keys = KeyMap::default();
+        let crossterm_shift_g =
+            KeyCombination::from(KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT))
+                .normalized();
+        assert!(keys.matches(Action::GotoBottom, crossterm_shift_g));
+        assert!(keys.matches(Action::GotoBottom, crokey::key!(shift - g)));
+    }
+
+    #[test]
+    fn vertical_step_computes_lines_half_page_page_and_ends() {
+        let keys = KeyMap::default();
+        assert_eq!(
+            keys.vertical_step(crokey::key!(j), 20),
+            Some(VerticalStep::Lines(1))
+        );
+        assert_eq!(
+            keys.vertical_step(crokey::key!(k), 20),
+            Some(VerticalStep::Lines(-1))
+        );
+        assert_eq!(
+            keys.vertical_step(crokey::key!(ctrl - d), 20),
+            Some(VerticalStep::Lines(10))
+        );
+        assert_eq!(
+            keys.vertical_step(crokey::key!(ctrl - u), 20),
+            Some(VerticalStep::Lines(-10))
+        );
+        assert_eq!(
+            keys.vertical_step(crokey::key!(pagedown), 20),
+            Some(VerticalStep::Lines(20))
+        );
+        assert_eq!(
+            keys.vertical_step(crokey::key!(pageup), 20),
+            Some(VerticalStep::Lines(-20))
+        );
+        assert_eq!(
+            keys.vertical_step(crokey::key!(g), 20),
+            Some(VerticalStep::Top)
+        );
+        assert_eq!(
+            keys.vertical_step(crokey::key!(shift - g), 20),
+            Some(VerticalStep::Bottom)
+        );
+        assert_eq!(keys.vertical_step(crokey::key!(q), 20), None);
     }
 
     #[test]

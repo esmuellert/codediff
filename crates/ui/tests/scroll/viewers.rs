@@ -69,7 +69,10 @@ fn side_by_side_scrolls_to_each_panes_own_endpoint() {
         ..Context::default()
     });
     harness.force_draw().force_draw();
-    harness.press(crokey::key!('$')).force_draw();
+    for _ in 0..100 {
+        harness.press(crokey::key!(l));
+    }
+    harness.force_draw();
 
     let cells = harness.cells();
     let divider = (0..60)

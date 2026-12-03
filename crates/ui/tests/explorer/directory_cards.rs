@@ -751,13 +751,13 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
 
     //    - Pressing Right ONCE from Explorer focuses `DiffCards` and lights up ONLY the outer `<Border>`,
     //      while Card 0 stays calm (`unfocused_fg`)!
-    harness.press(loom::crokey::key!(right)).force_draw();
+    harness.press(loom::crokey::key!(tab)).force_draw();
     assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
     assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
     assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
 
     //    - Pressing Right AGAIN steps into Card 0: outer `<Border>` turns calm and ONLY Card 0 lights up!
-    harness.press(loom::crokey::key!(right)).force_draw();
+    harness.press(loom::crokey::key!(tab)).force_draw();
     assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
     assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
     assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
@@ -813,27 +813,23 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
 
     //    Pressing Right from `DiffCards` steps into Card 0 (`y = 3` sticky header lights up),
     //    and pressing Right again steps directly from Card 0 to Card 1 (1 focus stop per card!):
-    harness.press(loom::crokey::key!(right)).force_draw();
+    harness.press(loom::crokey::key!(tab)).force_draw();
     assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
     assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
 
     //    Pressing Right steps directly from Card 0 to Card 1 (1 focus stop per card!):
     //    Card 0's border turns calm (`unfocused_fg`) and ONLY Card 1's border turns `focused_fg`!
-    harness.press(loom::crokey::key!(right)).force_draw();
+    harness.press(loom::crokey::key!(tab)).force_draw();
     assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
     assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
     assert_eq!(harness.style_at(card_x, 5).fg, focused_fg);
 
     //    Single-file mode still lights up the outer right `<Border>` when focused!
-    harness
-        .press(loom::crokey::key!(left))
-        .press(loom::crokey::key!(left))
-        .press(loom::crokey::key!(left))
-        .force_draw();
+    harness.press(loom::crokey::key!(tab)).force_draw();
     assert_eq!(harness.style_at(0, 1).fg, focused_fg);
     harness.press(loom::crokey::key!(j)).force_draw();
     wait(&services, &mut harness);
-    harness.press(loom::crokey::key!(right)).force_draw();
+    harness.press(loom::crokey::key!(tab)).force_draw();
     assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
 }
 

@@ -188,7 +188,7 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
             }
             Bubble::Stop
         }
-        k if keybindings.matches(Action::FocusNext, k) => {
+        k if keybindings.matches(Action::SwitchFocus, k) => {
             loom::focus_next();
             Bubble::Stop
         }

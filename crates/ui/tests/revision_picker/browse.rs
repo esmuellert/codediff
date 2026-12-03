@@ -443,7 +443,7 @@ fn prefetched_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
 
     // Move up 25 commits to `main` (`0000000`) and press `Enter`:
     // `RevisionHeader` resolves `HEAD` synchronously from the warm first-page cache on Frame 0!
-    app.press(key!('0')).press(key!(enter)).force_draw();
+    app.press(key!(g)).press(key!(enter)).force_draw();
     let header_line = app.screen_line(0);
     assert!(
         header_line.contains(" \u{f418} main ▾ "),
