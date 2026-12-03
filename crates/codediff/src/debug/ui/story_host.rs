@@ -70,6 +70,7 @@ pub(super) fn story_props(
                 syntax: Some(syntax),
                 ..UiContext::default()
             },
+            content: None,
             files: Rc::new(Vec::new()),
             navigate,
         };
@@ -128,12 +129,11 @@ pub(super) fn story_props(
             true,
         ),
     };
-    let files: Vec<Result<Arc<diff::DiffContent>, String>> = if open {
-        contents
-            .iter()
-            .cloned()
-            .map(|content| Ok(Arc::new(content)))
-            .collect()
+    let content = open
+        .then(|| contents.first().cloned().map(Arc::new))
+        .flatten();
+    let files: Vec<File> = if open {
+        contents.iter().map(|c| c.file().clone()).collect()
     } else {
         Vec::new()
     };
@@ -162,6 +162,7 @@ pub(super) fn story_props(
             syntax: Some(syntax),
             ..UiContext::default()
         },
+        content,
         files: Rc::new(files),
         navigate,
     };

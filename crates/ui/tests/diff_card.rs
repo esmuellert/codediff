@@ -69,24 +69,31 @@ fn harness(content: DiffContent, width: u16, height: u16) -> Harness {
 }
 
 #[component]
-fn CardsHost(_scope: &mut Scope, files: Rc<Vec<Result<Arc<DiffContent>, String>>>) -> Node {
+fn CardsHost(_scope: &mut Scope, files: Rc<Vec<File>>) -> Node {
     rsx! {
         DiffCards {
             files: Rc::clone(files),
-            more_files: false,
-            open_next: Rc::new(|| {}) as Rc<dyn Fn()>,
             viewer_mode: ViewerMode::Inline,
             wrap: false,
         }
     }
 }
 
-fn cards_harness(contents: Vec<DiffContent>, width: u16, height: u16) -> Harness {
-    let files = Rc::new(fake_services::loaded(contents));
-    Harness::new::<CardsHost>(CardsHostProps { files }, width, height).provide::<Ui>(Context {
-        theme: Rc::new(Theme::DARK),
-        ..Context::default()
-    })
+fn cards_harness(
+    contents: Vec<DiffContent>,
+    width: u16,
+    height: u16,
+) -> (Harness, ui::services::WorkPool) {
+    let files = Rc::new(contents.iter().map(|c| c.file().clone()).collect());
+    let (diff, pool) = fake_services::fake_diff(contents);
+    let mut harness = Harness::new::<CardsHost>(CardsHostProps { files }, width, height)
+        .provide::<Ui>(Context {
+            theme: Rc::new(Theme::DARK),
+            diff: Some(diff),
+            ..Context::default()
+        });
+    fake_services::wait_pool(&pool, &mut harness);
+    (harness, pool)
 }
 
 #[test]
@@ -194,8 +201,7 @@ fn cards_scroll_vertically_with_sticky_header_and_smooth_push_off() {
         diff_at("src/first.rs", &first_original, &first_modified),
         diff_at("src/second.rs", &second_original, &second_modified),
     ];
-    let mut harness = cards_harness(contents, 50, 8);
-    harness.force_draw().force_draw();
+    let (mut harness, pool) = cards_harness(contents, 50, 8);
     let start = harness.screen().join(
         "
 ",
@@ -230,7 +236,11 @@ fn cards_scroll_vertically_with_sticky_header_and_smooth_push_off() {
     // `first` has 12 inline diff lines -> height = 15 (`start_y = 0`, `bottom_y = 14`).
     // At `scroll_y = 13` (`scroll_y + 1 == bottom_y`): push-off tick!
     // Row 0 shows `│ M src/first.rs ... │` and Row 1 shows the in-flow `╰───╯` (preventing headless code flash!).
-    for _ in 0..13 {
+    for _ in 0..8 {
+        harness.press(crokey::key!(j));
+    }
+    fake_services::wait_pool(&pool, &mut harness);
+    for _ in 0..5 {
         harness.press(crokey::key!(j));
     }
     harness.force_draw();

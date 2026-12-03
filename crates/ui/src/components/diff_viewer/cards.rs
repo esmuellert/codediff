@@ -7,16 +7,33 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use diff::DiffContent;
-use file_types::ViewerMode;
+use file_types::{File, ViewerMode};
 use loom::{
     Basis, Bubble, Column, ColumnProps, Layout, Listeners, Node, Scope, Scroll, ScrollOffset,
-    ScrollProps, Text, TextProps, component, rsx, use_context, use_effect, use_measure, use_scroll,
+    ScrollProps, Text, TextProps, component, promise, rsx, use_context, use_effect, use_measure,
+    use_scroll, use_state,
 };
 
 use super::card::{DiffCard, DiffCardProps, card_height};
 use super::use_syntax_colours;
 use crate::components::context::Ui;
 use crate::keybindings::Action;
+
+#[derive(Clone)]
+struct CardsLoad {
+    files: Rc<Vec<File>>,
+    version: u64,
+    entries: Rc<Vec<Result<Arc<DiffContent>, String>>>,
+    in_flight: Option<usize>,
+}
+
+impl PartialEq for CardsLoad {
+    fn eq(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.in_flight == other.in_flight
+            && self.files == other.files
+    }
+}
 
 #[component]
 fn HighlightedDiffCard(
@@ -44,9 +61,7 @@ fn HighlightedDiffCard(
 #[component]
 pub fn DiffCards(
     scope: &mut Scope,
-    files: Rc<Vec<Result<Arc<DiffContent>, String>>>,
-    more_files: bool,
-    open_next: Rc<dyn Fn()>,
+    files: Rc<Vec<File>>,
     viewer_mode: ViewerMode,
     wrap: bool,
 ) -> Node {
@@ -56,6 +71,44 @@ pub fn DiffCards(
     let wrap = *wrap;
     let (node_ref, size) = use_measure(scope);
     let (view, scroll) = use_scroll(scope, || ScrollOffset::ZERO);
+    let (state, set_state) = use_state(scope, || CardsLoad {
+        files: Rc::clone(files),
+        version: 0,
+        entries: Rc::new(Vec::new()),
+        in_flight: None,
+    });
+
+    let (entries, active_in_flight) = if state.files == *files {
+        (Rc::clone(&state.entries), state.in_flight)
+    } else {
+        (Rc::new(Vec::new()), None)
+    };
+
+    let diff = ctx.diff.clone();
+    let files_for_load = Rc::clone(files);
+    use_effect(scope, (Rc::clone(files), active_in_flight), move || {
+        let (Some(index), Some(diff)) = (active_in_flight, diff) else {
+            return;
+        };
+        let Some(file) = files_for_load.get(index).cloned() else {
+            return;
+        };
+        let (resolver, reply) = promise();
+        reply.then(move |result| {
+            set_state.update(|slot| {
+                if slot.files != files_for_load || slot.in_flight != Some(index) {
+                    return;
+                }
+                slot.in_flight = None;
+                if slot.entries.len() == index {
+                    Rc::make_mut(&mut slot.entries).push(result);
+                    slot.version += 1;
+                }
+            });
+        });
+        diff.compute(file, resolver);
+    });
+
     let card_width = size.width.saturating_sub(2);
     let line = |key: usize, text: String| {
         rsx! {
@@ -72,7 +125,7 @@ pub fn DiffCards(
     let mut cards = Vec::new();
     let mut heights = Vec::new();
     let mut has_focusable_card = false;
-    for (index, item) in files.iter().enumerate() {
+    for (index, item) in entries.iter().enumerate() {
         match item {
             Ok(content) => {
                 let first_card = !has_focusable_card;
@@ -99,7 +152,7 @@ pub fn DiffCards(
 
     let shown = cards.len();
     let mut content_height: u32 = heights.iter().map(|height| u32::from(*height)).sum();
-    let has_end_line = *more_files;
+    let has_end_line = active_in_flight.is_some() || shown < files.len();
     let end_line_visible = if has_end_line {
         let end_line = content_height;
         content_height = end_line + 1;
@@ -108,10 +161,23 @@ pub fn DiffCards(
     } else {
         false
     };
-    let open_next = Rc::clone(open_next);
+
+    let files_for_open = Rc::clone(files);
     use_effect(scope, (end_line_visible, shown), move || {
         if end_line_visible {
-            open_next();
+            set_state.update(|slot| {
+                if slot.files != files_for_open {
+                    *slot = CardsLoad {
+                        files: Rc::clone(&files_for_open),
+                        version: slot.version + 1,
+                        entries: Rc::new(Vec::new()),
+                        in_flight: None,
+                    };
+                }
+                if slot.in_flight.is_none() && slot.entries.len() < slot.files.len() {
+                    slot.in_flight = Some(slot.entries.len());
+                }
+            });
         }
     });
 

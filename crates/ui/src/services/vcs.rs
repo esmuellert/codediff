@@ -116,16 +116,43 @@ impl VcsService {
         self.cache.lock().unwrap().resolve(revs)
     }
 
-    /// Lists changed files on the normal queue and delivers into `resolver`.
-    pub fn list_files(&self, range: RevisionRange, resolver: Resolver<Result<Vec<File>, String>>) {
+    fn spawn_query<T: Send + 'static>(
+        &self,
+        resolver: Resolver<Result<T, String>>,
+        compute: impl FnOnce(&Repository) -> Result<T, String> + Send + 'static,
+    ) {
         let repo = Arc::clone(&self.repo);
         self.pool.spawn(move || {
             if !resolver.is_wanted() {
                 return;
             }
+            let _ = resolver.resolve(compute(&repo));
+        });
+    }
+
+    fn spawn_prefetch<T: Send + 'static>(
+        &self,
+        epoch: u64,
+        compute: impl FnOnce(&Repository) -> vcs::Result<T> + Send + 'static,
+        store: impl FnOnce(&mut CommitCache, T) + Send + 'static,
+    ) {
+        let repo = Arc::clone(&self.repo);
+        let cache = Arc::clone(&self.cache);
+        self.pool.spawn_background(move || {
+            if let Ok(value) = compute(&repo) {
+                let mut guard = cache.lock().unwrap();
+                if guard.epoch == epoch {
+                    store(&mut guard, value);
+                }
+            }
+        });
+    }
+
+    /// Lists changed files on the normal queue and delivers into `resolver`.
+    pub fn list_files(&self, range: RevisionRange, resolver: Resolver<Result<Vec<File>, String>>) {
+        self.spawn_query(resolver, move |repo| {
             tracing::info!("listing files");
-            let result = repo
-                .get_changed_files(&range, &[])
+            repo.get_changed_files(&range, &[])
                 .map_err(|e| match e {
                     vcs::Error::Fake(msg) => msg,
                     other => format!(
@@ -133,8 +160,7 @@ impl VcsService {
                         anyhow::Error::new(other).context("listing changed files and line counts")
                     ),
                 })
-                .inspect(|files| tracing::info!(count = files.len(), "listed files"));
-            let _ = resolver.resolve(result);
+                .inspect(|files| tracing::info!(count = files.len(), "listed files"))
         });
     }
 
@@ -151,12 +177,8 @@ impl VcsService {
             return;
         }
         let epoch = self.cache.lock().unwrap().epoch;
-        let repo = Arc::clone(&self.repo);
         let cache = Arc::clone(&self.cache);
-        self.pool.spawn(move || {
-            if !resolver.is_wanted() {
-                return;
-            }
+        self.spawn_query(resolver, move |repo| {
             let result = repo
                 .list_commits(CommitOrder::Topological, scope, skip, limit)
                 .map_err(|e| format!("{e:#}"));
@@ -168,7 +190,7 @@ impl VcsService {
                     guard.store_page(scope, limit, commits);
                 }
             }
-            let _ = resolver.resolve(result);
+            result
         });
     }
 
@@ -179,12 +201,8 @@ impl VcsService {
             return;
         }
         let epoch = self.cache.lock().unwrap().epoch;
-        let repo = Arc::clone(&self.repo);
         let cache = Arc::clone(&self.cache);
-        self.pool.spawn(move || {
-            if !resolver.is_wanted() {
-                return;
-            }
+        self.spawn_query(resolver, move |repo| {
             let result = repo.list_refs().map_err(|e| format!("{e:#}"));
             if let Ok(refs) = &result {
                 let mut guard = cache.lock().unwrap();
@@ -192,7 +210,7 @@ impl VcsService {
                     guard.refs = Some(refs.clone());
                 }
             }
-            let _ = resolver.resolve(result);
+            result
         });
     }
 
@@ -209,46 +227,35 @@ impl VcsService {
             return;
         }
         let query = trimmed.to_owned();
-        let repo = Arc::clone(&self.repo);
-        self.pool.spawn(move || {
-            if !resolver.is_wanted() {
-                return;
-            }
-            let result = repo
-                .search_commits(&query, limit)
-                .map_err(|e| format!("{e:#}"));
-            let _ = resolver.resolve(result);
+        self.spawn_query(resolver, move |repo| {
+            repo.search_commits(&query, limit)
+                .map_err(|e| format!("{e:#}"))
         });
     }
 
     pub fn prefetch_commits(&self) {
         let epoch = self.cache.lock().unwrap().epoch;
-        let repo = Arc::clone(&self.repo);
-        let cache = Arc::clone(&self.cache);
-        self.pool.spawn_background(move || {
-            if let Ok(commits) = repo.list_commits(
-                CommitOrder::Topological,
-                CommitScope::Smart,
-                0,
-                PREFETCH_COMMIT_LIMIT,
-            ) {
-                let mut guard = cache.lock().unwrap();
-                if guard.epoch == epoch {
-                    guard.store_page(CommitScope::Smart, PREFETCH_COMMIT_LIMIT, &commits);
-                }
-            }
-        });
-
-        let repo = Arc::clone(&self.repo);
-        let cache = Arc::clone(&self.cache);
-        self.pool.spawn_background(move || {
-            if let Ok(refs) = repo.list_refs() {
-                let mut guard = cache.lock().unwrap();
-                if guard.epoch == epoch {
-                    guard.refs = Some(refs);
-                }
-            }
-        });
+        self.spawn_prefetch(
+            epoch,
+            |repo| {
+                repo.list_commits(
+                    CommitOrder::Topological,
+                    CommitScope::Smart,
+                    0,
+                    PREFETCH_COMMIT_LIMIT,
+                )
+            },
+            |guard, commits| {
+                guard.store_page(CommitScope::Smart, PREFETCH_COMMIT_LIMIT, &commits);
+            },
+        );
+        self.spawn_prefetch(
+            epoch,
+            |repo| repo.list_refs(),
+            |guard, refs| {
+                guard.refs = Some(refs);
+            },
+        );
     }
 
     pub fn invalidate_commits(&self) {
@@ -270,13 +277,8 @@ impl VcsService {
             let _ = resolver.resolve(Ok(resolved));
             return;
         }
-        let repo = Arc::clone(&self.repo);
-        self.pool.spawn(move || {
-            if !resolver.is_wanted() {
-                return;
-            }
-            let result = repo.resolve_commits(&revs).map_err(|e| format!("{e:#}"));
-            let _ = resolver.resolve(result);
+        self.spawn_query(resolver, move |repo| {
+            repo.resolve_commits(&revs).map_err(|e| format!("{e:#}"))
         });
     }
 
