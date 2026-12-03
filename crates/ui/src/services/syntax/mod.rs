@@ -1,6 +1,6 @@
 //! Highlights diffed files in chunks on the shared [`WorkPool`].
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use diff::DiffContent;
 use file_types::DiffVersion;
@@ -19,6 +19,8 @@ const INITIAL_PREFIX_LINES: usize = 250;
 /// Lines highlighted before the interface is told.
 const CHUNK_LINES: u32 = 2_000;
 
+pub(super) type OnComplete = Box<dyn FnOnce([Vec<Vec<Span>>; 2]) + Send>;
+
 /// Highlights [`DiffContent`] lines on a [`WorkPool`].
 #[derive(Clone)]
 pub struct SyntaxService {
@@ -28,12 +30,15 @@ pub struct SyntaxService {
 }
 
 impl SyntaxService {
-    /// Creates a [`SyntaxService`] sharing `pool`.
+    /// Creates a [`SyntaxService`] sharing `pool` and the global grammar engine.
     pub fn new(pool: WorkPool) -> Self {
+        static SHARED: OnceLock<(Arc<Engine>, Arc<Palette>)> = OnceLock::new();
+        let (engine, palette) =
+            SHARED.get_or_init(|| (Arc::new(Engine::new()), Arc::new(Palette::new())));
         Self {
             pool,
-            engine: Arc::new(Engine::new()),
-            palette: Arc::new(Palette::new()),
+            engine: Arc::clone(engine),
+            palette: Arc::clone(palette),
         }
     }
 
@@ -86,7 +91,7 @@ impl SyntaxService {
         content: Arc<DiffContent>,
         skip_lines: [usize; 2],
         observer: Observer<(DiffVersion, Vec<Vec<Span>>)>,
-        on_complete: Option<Box<dyn FnOnce([Vec<Vec<Span>>; 2]) + Send>>,
+        on_complete: Option<OnComplete>,
     ) {
         let engine = Arc::clone(&self.engine);
         let palette = Arc::clone(&self.palette);

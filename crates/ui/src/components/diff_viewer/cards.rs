@@ -1,8 +1,9 @@
 //! A vertically scrollable collection of compact diff cards.
 //!
 //! Cards are appended in file order as their diffs arrive. The line after
-//! the last card asks for the next file when it comes into view.
+//! the last card asks for the next batch of files when it comes into view.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -17,6 +18,11 @@ use loom::{
 use super::card::{DiffCard, DiffCardProps, card_height};
 use crate::components::context::Ui;
 use crate::keybindings::Action;
+
+/// Maximum uncached cards loaded concurrently across the `WorkPool` workers.
+const CARD_BATCH_SIZE: usize = 4;
+
+type BatchSlot = Option<Result<Arc<DiffContent>, String>>;
 
 #[component]
 pub fn DiffCards(
@@ -37,46 +43,86 @@ pub fn DiffCards(
             Rc::new(Vec::<Result<Arc<DiffContent>, String>>::new()),
         )
     });
-    let (in_flight, set_in_flight) = use_state(scope, || None::<(Rc<Vec<File>>, usize)>);
+    let (in_flight, set_in_flight) = use_state(scope, || None::<(Rc<Vec<File>>, usize, usize)>);
 
-    let entries = if loaded.0 == *files {
+    let mut entries = if loaded.0 == *files {
         Rc::clone(&loaded.1)
     } else {
         Rc::new(Vec::new())
     };
+
+    // Drain any consecutive already-cached files synchronously on Frame 0.
+    if let Some(diff) = ctx.diff.as_deref()
+        && entries.len() < files.len()
+    {
+        let start = entries.len();
+        let mut drained = Vec::new();
+        for file in &files[start..] {
+            let Some(cached) = diff.get_cached(file) else {
+                break;
+            };
+            drained.push(Ok(cached));
+        }
+        if !drained.is_empty() {
+            let mut updated = (*entries).clone();
+            updated.extend(drained);
+            let next = Rc::new(updated);
+            entries = Rc::clone(&next);
+            set_loaded.set((Rc::clone(files), next));
+        }
+    }
+
     let active_in_flight = in_flight
         .as_ref()
-        .and_then(|(f, idx)| (*f == *files).then_some(*idx));
+        .and_then(|(f, start, count)| (*f == *files).then_some((*start, *count)));
 
     let diff = ctx.diff.clone();
     let files_for_load = Rc::clone(files);
     use_effect(scope, (Rc::clone(files), active_in_flight), move || {
-        let (Some(index), Some(diff)) = (active_in_flight, diff) else {
+        let (Some((start, count)), Some(diff)) = (active_in_flight, diff) else {
             return;
         };
-        let Some(file) = files_for_load.get(index).cloned() else {
+        let batch_files: Vec<File> = files_for_load
+            .iter()
+            .skip(start)
+            .take(count)
+            .cloned()
+            .collect();
+        if batch_files.is_empty() {
             return;
-        };
-        let (resolver, reply) = promise();
-        reply.then(move |result| {
-            set_in_flight.update(|slot| {
-                if slot
-                    .as_ref()
-                    .is_some_and(|(f, i)| *f == files_for_load && *i == index)
-                {
-                    *slot = None;
+        }
+        let actual_count = batch_files.len();
+        let results: Rc<RefCell<Vec<BatchSlot>>> = Rc::new(RefCell::new(vec![None; actual_count]));
+
+        for (offset, file) in batch_files.into_iter().enumerate() {
+            let results = Rc::clone(&results);
+            let files_for_done = Rc::clone(&files_for_load);
+            let (resolver, reply) = promise();
+            reply.then(move |result| {
+                let mut guard = results.borrow_mut();
+                guard[offset] = Some(result);
+                if guard.iter().all(Option::is_some) {
+                    let completed: Vec<_> = guard.iter_mut().map(|r| r.take().unwrap()).collect();
+                    set_in_flight.update(|slot| {
+                        if slot
+                            .as_ref()
+                            .is_some_and(|(f, s, _)| *f == files_for_done && *s == start)
+                        {
+                            *slot = None;
+                        }
+                    });
+                    set_loaded.update(|slot| {
+                        if slot.0 != files_for_done {
+                            return;
+                        }
+                        if slot.1.len() == start {
+                            Rc::make_mut(&mut slot.1).extend(completed);
+                        }
+                    });
                 }
             });
-            set_loaded.update(|slot| {
-                if slot.0 != files_for_load {
-                    return;
-                }
-                if slot.1.len() == index {
-                    Rc::make_mut(&mut slot.1).push(result);
-                }
-            });
-        });
-        diff.compute(file, resolver);
+            diff.compute(file, resolver);
+        }
     });
 
     let card_width = size.width.saturating_sub(2);
@@ -142,10 +188,11 @@ pub fn DiffCards(
                 }
             });
             if shown < total {
+                let batch = (total - shown).min(CARD_BATCH_SIZE);
                 set_in_flight.update(|slot| {
-                    let active = slot.as_ref().is_some_and(|(f, _)| *f == files_for_open);
+                    let active = slot.as_ref().is_some_and(|(f, _, _)| *f == files_for_open);
                     if !active {
-                        *slot = Some((Rc::clone(&files_for_open), shown));
+                        *slot = Some((Rc::clone(&files_for_open), shown, batch));
                     }
                 });
             }

@@ -127,7 +127,7 @@ impl VcsService {
     }
 
     /// Reads cached changed files synchronously on Frame 0 when available.
-    pub(crate) fn cached_files(&self, range: &RevisionRange) -> Option<Vec<File>> {
+    fn cached_files(&self, range: &RevisionRange) -> Option<Vec<File>> {
         self.cache.lock().unwrap().read_files(range)
     }
 

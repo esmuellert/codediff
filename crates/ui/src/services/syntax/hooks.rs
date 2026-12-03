@@ -22,18 +22,9 @@ fn to_side_spans(raw: &[Vec<Vec<Span>>; 2]) -> SideSpans {
 }
 
 impl SyntaxService {
-    /// Streams syntax highlight chunks for `content` on the shared [`WorkPool`].
-    pub fn use_spans(
-        scope: &mut Scope,
-        syntax: Option<&Rc<Self>>,
-        content: Option<&Arc<DiffContent>>,
-    ) -> SideSpans {
-        Self::use_cached_spans(scope, syntax, None, content)
-    }
-
     /// Streams syntax highlight chunks for `content`, seeding Frame 0 from
     /// `diff`'s cached prefix or completed spans when available.
-    pub fn use_cached_spans(
+    pub fn use_spans(
         scope: &mut Scope,
         syntax: Option<&Rc<Self>>,
         diff: Option<&Rc<DiffService>>,

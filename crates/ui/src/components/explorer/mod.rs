@@ -9,8 +9,8 @@ use std::rc::Rc;
 use file_types::{File, RepoPath, Rev, Revs};
 use loom::{
     Bubble, Column, ColumnProps, Layout, Listeners, Node as LoomNode, Scope, Scroll, ScrollOffset,
-    ScrollProps, Text, TextProps, component, promise, rsx, use_context, use_effect, use_exit,
-    use_measure, use_memo, use_ref, use_scroll, use_state,
+    ScrollProps, Text, TextProps, component, rsx, use_context, use_effect, use_exit, use_measure,
+    use_memo, use_ref, use_scroll, use_state,
 };
 
 use self::build::{Node, grouped_list, grouped_tree};
@@ -29,90 +29,14 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
     let theme = &ctx.theme;
     let set_file = ctx.set_file;
     let set_directory = ctx.set_directory;
-    let (files, set_files) = use_state(scope, || Rc::new(Vec::<File>::new()));
-    let (settled_listing, set_settled_listing) = use_state(scope, || None::<(RevisionRange, u32)>);
-    let (list_error, set_list_error) = use_state(scope, || None::<String>);
-    let revision_range = ctx.revision_range.clone();
     let vcs = ctx.vcs.as_ref().map(Rc::clone);
     let diff = ctx.diff.as_ref().map(Rc::clone);
-    // A change on disk lists the files again; the previous list is dropped.
-    let revision_range_for_watcher = revision_range.clone();
-    let vcs_for_watcher = vcs.clone();
-    let refreshes = crate::services::WatcherService::use_refresh(
+    let (effective_files, list_error) = VcsService::use_files(
         scope,
+        vcs.as_ref(),
         ctx.watcher.as_ref(),
-        revision_range.clone(),
-        move |refresh| {
-            if let Some(vcs) = vcs_for_watcher.as_ref() {
-                vcs.invalidate(refresh);
-            }
-            refresh_affects_listing(refresh, &revision_range_for_watcher)
-        },
+        ctx.revision_range.clone(),
     );
-
-    let mut effective_files = Rc::clone(&files);
-    let mut cache_hit = false;
-    if settled_listing.as_ref() != Some(&(revision_range.clone(), refreshes))
-        && let Some(vcs) = vcs.as_ref()
-        && let Some(listed) = vcs.cached_files(&revision_range)
-    {
-        cache_hit = true;
-        set_list_error.set(None);
-        set_settled_listing.set(Some((revision_range.clone(), refreshes)));
-        let matching_files = Rc::new(listed);
-        if let Some(set_file) = set_file {
-            let files_for_selection = Rc::clone(&matching_files);
-            set_file.update(|selected| {
-                *selected = matching_selected_file(selected.take(), &files_for_selection);
-            });
-        }
-        if let Some(set_directory) = set_directory {
-            let files_for_selection = Rc::clone(&matching_files);
-            set_directory.update(|selected| {
-                *selected = matching_selected_directory(selected.as_ref(), &files_for_selection);
-            });
-        }
-        effective_files = Rc::clone(&matching_files);
-        set_files.set(matching_files);
-    }
-
-    let revision_range_to_list = revision_range.clone();
-    let vcs_for_list = vcs.clone();
-    use_effect(scope, (revision_range, refreshes), move || {
-        if cache_hit {
-            return;
-        }
-        let Some(vcs) = vcs_for_list else {
-            return;
-        };
-        let range_for_settle = revision_range_to_list.clone();
-        let (resolver, reply) = promise::<Result<Vec<File>, String>>();
-        reply.then(move |result| match result {
-            Ok(listed) => {
-                set_list_error.set(None);
-                set_settled_listing.set(Some((range_for_settle, refreshes)));
-                let matching_files = Rc::new(listed);
-                if let Some(set_file) = set_file {
-                    let files_for_selection = Rc::clone(&matching_files);
-                    set_file.update(|selected| {
-                        *selected = matching_selected_file(selected.take(), &files_for_selection);
-                    });
-                }
-                if let Some(set_directory) = set_directory {
-                    let files_for_selection = Rc::clone(&matching_files);
-                    set_directory.update(|selected| {
-                        *selected =
-                            matching_selected_directory(selected.as_ref(), &files_for_selection);
-                    });
-                }
-                set_files.set(matching_files);
-            }
-            Err(error) => {
-                set_list_error.set(Some(error));
-            }
-        });
-        vcs.list_files(revision_range_to_list, resolver);
-    });
 
     let (selected_line, set_selected_line) = use_state(scope, || 0u32);
     let (folded, set_folded) = use_state(scope, HashSet::<String>::new);
@@ -122,16 +46,20 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
 
     let base = theme.normal;
 
-    let nodes = use_memo(scope, (Rc::clone(&effective_files), folded.clone(), tree_mode), {
-        let files = Rc::clone(&effective_files);
-        move || {
-            if tree_mode {
-                grouped_tree(&files, &folded)
-            } else {
-                grouped_list(&files)
+    let nodes = use_memo(
+        scope,
+        (Rc::clone(&effective_files), folded.clone(), tree_mode),
+        {
+            let files = Rc::clone(&effective_files);
+            move || {
+                if tree_mode {
+                    grouped_tree(&files, &folded)
+                } else {
+                    grouped_list(&files)
+                }
             }
-        }
-    });
+        },
+    );
     let catalog_line_count = nodes.len() as u32;
     let (node_ref, size) = use_measure(scope);
     let (view, scroll) = use_scroll(scope, || ScrollOffset::ZERO);
@@ -159,10 +87,26 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
         },
     );
 
-    // When the file list changes, keep the selection on the same item.
+    // When the file list changes, keep the selection on the same item and sync context.
     let prev_files = use_ref(scope, || Rc::clone(&effective_files));
+    let synced_selection = use_ref(scope, || false);
     let saved_anchor = use_ref(scope, || None::<String>);
     let files_changed = !Rc::ptr_eq(&effective_files, &*prev_files.current());
+    if files_changed || (!*synced_selection.current() && !effective_files.is_empty()) {
+        *synced_selection.current() = true;
+        if let Some(set_file) = set_file {
+            let files_for_selection = Rc::clone(&effective_files);
+            set_file.update(|selected| {
+                *selected = matching_selected_file(selected.take(), &files_for_selection);
+            });
+        }
+        if let Some(set_directory) = set_directory {
+            let files_for_selection = Rc::clone(&effective_files);
+            set_directory.update(|selected| {
+                *selected = matching_selected_directory(selected.as_ref(), &files_for_selection);
+            });
+        }
+    }
     if files_changed {
         if let Some(pos) = find_by_identity(saved_anchor.current().as_deref(), &nodes) {
             set_selected_line.set(pos as u32);
@@ -317,17 +261,6 @@ pub fn letter(change: file_types::ChangeType) -> &'static str {
     }
 }
 
-fn refresh_affects_listing(refresh: watcher::Refresh, revision_range: &RevisionRange) -> bool {
-    match revision_range {
-        RevisionRange::Worktree => !refresh.is_empty(),
-        RevisionRange::Against(_) => refresh.worktree || refresh.head || refresh.refs,
-        RevisionRange::Staged(_) => refresh.index || refresh.head || refresh.refs,
-        RevisionRange::Between(_, _) | RevisionRange::MergeBase(_, _) => {
-            refresh.head || refresh.refs
-        }
-    }
-}
-
 fn toggle_stage(node: &Node, vcs: Option<&VcsService>, diff: Option<&DiffService>) {
     let Some(vcs) = vcs else {
         return;
@@ -346,10 +279,18 @@ fn toggle_stage(node: &Node, vcs: Option<&VcsService>, diff: Option<&DiffService
 }
 
 fn prefetch_neighbors(nodes: &[Node], files: &[File], selected: usize, diff: &DiffService) {
-    let prefetch_node = |node: &Node| match node {
+    let mut queued = Vec::new();
+    let mut enqueue = |file: File| {
+        let key = (file.path().clone(), file.revs());
+        if !queued.contains(&key) {
+            queued.push(key);
+            diff.prefetch(file);
+        }
+    };
+    let mut prefetch_node = |node: &Node| match node {
         Node::Heading { .. } => false,
         Node::File { file, .. } => {
-            diff.prefetch(file.clone());
+            enqueue(file.clone());
             true
         }
         Node::Directory { path, revs, .. } => {
@@ -357,7 +298,7 @@ fn prefetch_neighbors(nodes: &[Node], files: &[File], selected: usize, diff: &Di
                 .into_iter()
                 .take(PREFETCH_DIRECTORY_FILES)
             {
-                diff.prefetch(file);
+                enqueue(file);
             }
             true
         }

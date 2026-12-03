@@ -24,9 +24,11 @@ impl DiffService {
         selected_file.current().clone_from(&selected);
 
         let key = selected.as_deref().map(DiffKey::of);
-        let (loaded, set_loaded) = use_state(scope, || {
-            None::<(DiffKey, Result<Arc<DiffContent>, String>)>
-        });
+        let (loaded, set_loaded) =
+            use_state(
+                scope,
+                || None::<(DiffKey, Result<Arc<DiffContent>, String>)>,
+            );
 
         let diff_for_watcher = diff.map(Rc::clone);
         let refreshes = WatcherService::use_refresh(scope, watcher, key.clone(), move |refresh| {
