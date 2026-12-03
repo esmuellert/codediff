@@ -7,7 +7,7 @@ use vcs::{Repository, RevisionRange};
 use crate::text::{pad, sanitize};
 
 pub fn run(dir: &str, verbose: bool) -> Result<()> {
-    let mut repository = Repository::open(std::path::Path::new(dir))
+    let repository = Repository::open(std::path::Path::new(dir))
         .with_context(|| format!("opening a repository at {dir}"))?;
 
     let repo = repository.repo_path().clone();

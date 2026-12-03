@@ -72,7 +72,7 @@ impl<T> Resource<T> {
                     guard.published_rev = 1;
                     guard.value = Some(value);
                     drop(guard);
-                    notify_pool.wake();
+                    notify_pool.notify();
                 }
             }
         });

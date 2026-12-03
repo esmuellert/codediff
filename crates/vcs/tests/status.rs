@@ -37,7 +37,7 @@ fn repository_worktree_listing_preserves_staged_unstaged_renamed_untracked_and_c
         .collect();
     assert!(!manifest_lines.is_empty());
 
-    let mut repo = Repository::open(&fixture.dir).expect("opening fixture repository");
+    let repo = Repository::open(&fixture.dir).expect("opening fixture repository");
     let files = repo
         .get_changed_files(&RevisionRange::Worktree, &[])
         .expect("status runs");
@@ -81,7 +81,7 @@ fn repository_worktree_listing_preserves_staged_unstaged_renamed_untracked_and_c
 #[test]
 fn awkward_filenames_with_spaces_quotes_and_unicode_roundtrip_through_status() {
     let fixture = Fixture::new("awkward-status");
-    let mut repo = Repository::open(&fixture.dir).expect("opening fixture repository");
+    let repo = Repository::open(&fixture.dir).expect("opening fixture repository");
     let paths: Vec<String> = repo
         .get_changed_files(&RevisionRange::Worktree, &[])
         .expect("status runs")

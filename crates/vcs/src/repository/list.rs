@@ -40,7 +40,7 @@ impl Repository {
     ///
     /// A path can occur twice when it is staged and edited again.
     pub fn get_changed_files(
-        &mut self,
+        &self,
         revision_range: &super::RevisionRange,
         pathspec: &[String],
     ) -> crate::Result<Vec<File>> {

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use file_types::{File, RepoPath, Rev, Revs};
-use vcs::{Commit, CommitOrder, CommitScope, RevisionRange, find_commit};
+use vcs::{Commit, CommitOrder, CommitScope, Repository, RevisionRange, find_commit};
 
 use super::{Resource, WorkPool};
 
@@ -84,12 +84,13 @@ impl RepoCache {
 }
 
 type SharedCache = Arc<Mutex<(u64, Option<RepoCache>)>>;
+type SharedRepo = Arc<Mutex<Option<(PathBuf, Arc<Repository>)>>>;
 type FilesFn = Box<dyn FnMut(&Path, &RevisionRange) -> Result<Vec<File>, String> + Send>;
 type CommitsFn = Box<dyn FnMut(&Path, CommitScope, usize) -> Result<Vec<Commit>, String> + Send>;
 
 #[derive(Clone)]
 enum Backend {
-    Git,
+    Git(SharedRepo),
     Fake {
         files: Arc<Mutex<FilesFn>>,
         commits: Arc<Mutex<CommitsFn>>,
@@ -115,7 +116,11 @@ pub struct VcsService {
 impl VcsService {
     /// Creates a [`VcsService`] sharing `pool` backed by Git repositories.
     pub fn new(pool: WorkPool) -> Self {
-        Self::build(pool, SEARCH_DEBOUNCE, Backend::Git)
+        Self::build(
+            pool,
+            SEARCH_DEBOUNCE,
+            Backend::Git(Arc::new(Mutex::new(None))),
+        )
     }
 
     /// Creates a [`VcsService`] sharing `pool` with fake callbacks.
@@ -160,12 +165,11 @@ impl VcsService {
 
     pub fn list_files(&self, repo: &Path, range: RevisionRange) -> Resource<Vec<File>> {
         let repo = repo.to_path_buf();
-        let pool = self.pool.clone();
         let backend = self.backend.clone();
         Resource::spawn(&self.pool, move || match &backend {
-            Backend::Git => {
+            Backend::Git(slot) => {
                 tracing::info!("listing files");
-                let mut r = pool.checkout_repo(&repo).map_err(|e| format!("{e:#}"))?;
+                let r = open_repo(slot, &repo)?;
                 let files = r
                     .get_changed_files(&range, &[])
                     .context("listing changed files and line counts")
@@ -190,12 +194,11 @@ impl VcsService {
             return Resource::ready(Ok(page));
         }
         let repo = repo.to_path_buf();
-        let pool = self.pool.clone();
         let backend = self.backend.clone();
         let cache = Arc::clone(&self.cache);
         let epoch = cache.lock().unwrap().0;
         Resource::spawn(&self.pool, move || {
-            let (root, commits) = list_page(&pool, &backend, &repo, scope, skip, limit)?;
+            let (root, commits) = list_page(&backend, &repo, scope, skip, limit)?;
             if skip == 0 {
                 let mut guard = cache.lock().unwrap();
                 if guard.0 == epoch {
@@ -211,12 +214,11 @@ impl VcsService {
             return Resource::ready(Ok(refs));
         }
         let repo = repo.to_path_buf();
-        let pool = self.pool.clone();
         let backend = self.backend.clone();
         let cache = Arc::clone(&self.cache);
         let epoch = cache.lock().unwrap().0;
         Resource::spawn(&self.pool, move || {
-            let (root, refs) = list_all_refs(&pool, &backend, &repo)?;
+            let (root, refs) = list_all_refs(&backend, &repo)?;
             let mut guard = cache.lock().unwrap();
             if guard.0 == epoch {
                 RepoCache::slot(&mut guard.1, &repo, &root).refs = Some(refs.clone());
@@ -251,10 +253,10 @@ impl VcsService {
                 return;
             }
             let value = match &backend {
-                Backend::Git => pool
-                    .checkout_repo(&repo)
-                    .and_then(|r| r.search_commits(&query, limit).map_err(anyhow::Error::from))
-                    .map_err(|e| format!("{e:#}")),
+                Backend::Git(slot) => open_repo(slot, &repo).and_then(|r| {
+                    r.search_commits(&query, limit)
+                        .map_err(|e| format!("{e:#}"))
+                }),
                 Backend::Fake { commits, .. } => {
                     (commits.lock().unwrap())(&repo, CommitScope::All, usize::MAX)
                         .map(|all| fake_search(&all, &query, limit))
@@ -267,7 +269,7 @@ impl VcsService {
                 guard.published_rev = 1;
                 guard.value = Some(value);
                 drop(guard);
-                pool.wake();
+                pool.notify();
             }
         });
         resource
@@ -276,12 +278,10 @@ impl VcsService {
     pub fn warm_commits(&self, repo: &Path) {
         let epoch = self.cache.lock().unwrap().0;
         let repo_for_page = repo.to_path_buf();
-        let pool_for_page = self.pool.clone();
         let backend_for_page = self.backend.clone();
         let cache_for_page = Arc::clone(&self.cache);
         self.pool.spawn_background(move || {
             if let Ok((root, c)) = list_page(
-                &pool_for_page,
                 &backend_for_page,
                 &repo_for_page,
                 CommitScope::Smart,
@@ -300,13 +300,10 @@ impl VcsService {
         });
 
         let repo_for_refs = repo.to_path_buf();
-        let pool_for_refs = self.pool.clone();
         let backend_for_refs = self.backend.clone();
         let cache_for_refs = Arc::clone(&self.cache);
         self.pool.spawn_background(move || {
-            if let Ok((root, refs)) =
-                list_all_refs(&pool_for_refs, &backend_for_refs, &repo_for_refs)
-            {
+            if let Ok((root, refs)) = list_all_refs(&backend_for_refs, &repo_for_refs) {
                 let mut guard = cache_for_refs.lock().unwrap();
                 if guard.0 == epoch {
                     RepoCache::slot(&mut guard.1, &repo_for_refs, &root).refs = Some(refs);
@@ -326,13 +323,10 @@ impl VcsService {
             return Resource::ready(Ok(resolved));
         }
         let repo = repo.to_path_buf();
-        let pool = self.pool.clone();
         let backend = self.backend.clone();
         Resource::spawn(&self.pool, move || match &backend {
-            Backend::Git => pool
-                .checkout_repo(&repo)
-                .and_then(|r| r.resolve_commits(&revs).map_err(anyhow::Error::from))
-                .map_err(|e| format!("{e:#}")),
+            Backend::Git(slot) => open_repo(slot, &repo)
+                .and_then(|r| r.resolve_commits(&revs).map_err(|e| format!("{e:#}"))),
             Backend::Fake { commits, .. } => {
                 let all = (commits.lock().unwrap())(&repo, CommitScope::All, usize::MAX)?;
                 let mut out = Vec::new();
@@ -360,7 +354,6 @@ impl VcsService {
         queue.running = true;
         drop(queue);
 
-        let pool = self.pool.clone();
         let backend = self.backend.clone();
         let stage_queue = Arc::clone(&self.stage_queue);
         self.pool.spawn(move || {
@@ -375,8 +368,8 @@ impl VcsService {
                         }
                     }
                 };
-                if matches!(backend, Backend::Git)
-                    && let Ok(repo) = pool.checkout_repo(next.0.root())
+                if let Backend::Git(slot) = &backend
+                    && let Ok(repo) = open_repo(slot, next.0.root())
                 {
                     let _ = match next.1 {
                         Rev::Index => repo.unstage(next.0.as_str()),
@@ -389,8 +382,22 @@ impl VcsService {
     }
 }
 
+fn open_repo(slot: &SharedRepo, path: &Path) -> Result<Arc<Repository>, String> {
+    if let Some((_, repo)) = slot.lock().unwrap().as_ref().filter(|(k, r)| {
+        k == path || r.repo_path().root == path || path.starts_with(&r.repo_path().root)
+    }) {
+        return Ok(Arc::clone(repo));
+    }
+    let opened = Arc::new(
+        Repository::open(path)
+            .context("opening a repository")
+            .map_err(|e| format!("{e:#}"))?,
+    );
+    *slot.lock().unwrap() = Some((path.to_path_buf(), Arc::clone(&opened)));
+    Ok(opened)
+}
+
 fn list_page(
-    pool: &WorkPool,
     b: &Backend,
     repo: &Path,
     scope: CommitScope,
@@ -398,8 +405,8 @@ fn list_page(
     limit: usize,
 ) -> Result<(PathBuf, Vec<Commit>), String> {
     match b {
-        Backend::Git => {
-            let r = pool.checkout_repo(repo).map_err(|e| format!("{e:#}"))?;
+        Backend::Git(slot) => {
+            let r = open_repo(slot, repo)?;
             let root = r.repo_path().root.clone();
             let commits = r
                 .list_commits(CommitOrder::Topological, scope, skip, limit)
@@ -416,14 +423,10 @@ fn list_page(
     }
 }
 
-fn list_all_refs(
-    pool: &WorkPool,
-    b: &Backend,
-    repo: &Path,
-) -> Result<(PathBuf, Vec<Commit>), String> {
+fn list_all_refs(b: &Backend, repo: &Path) -> Result<(PathBuf, Vec<Commit>), String> {
     match b {
-        Backend::Git => {
-            let r = pool.checkout_repo(repo).map_err(|e| format!("{e:#}"))?;
+        Backend::Git(slot) => {
+            let r = open_repo(slot, repo)?;
             let root = r.repo_path().root.clone();
             let refs = r.list_refs().map_err(|e| format!("{e:#}"))?;
             Ok((root, refs))

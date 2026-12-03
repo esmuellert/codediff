@@ -29,7 +29,7 @@ impl Fixture {
         self.flat(self.git())
     }
 
-    fn flat(&self, mut repository: Repository) -> Vec<File> {
+    fn flat(&self, repository: Repository) -> Vec<File> {
         repository
             .get_changed_files(&RevisionRange::Worktree, &[])
             .expect("status runs")
@@ -349,7 +349,7 @@ fn untracked_and_deleted_files_have_line_counts() {
 fn each_comparison_counts_its_own_lines() {
     // Count each comparison separately.
     let fixture = Fixture::new("counts");
-    let mut git = fixture.git();
+    let git = fixture.git();
     let files = git
         .get_changed_files(&RevisionRange::Worktree, &[])
         .expect("status runs");

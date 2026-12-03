@@ -1,14 +1,18 @@
 //! Loads and diffs files on the shared [`WorkPool`].
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use diff::{DiffContent, Settings};
 use file_types::{DiffVersion, File};
+use vcs::Repository;
 
 use super::{Resource, WorkPool};
 
-type LoadFn = Arc<dyn Fn(&WorkPool, &File) -> Result<DiffContent, String> + Send + Sync>;
+const MAX_IDLE_REPOS: usize = 4;
+
+type LoadFn = Arc<dyn Fn(&File) -> Result<DiffContent, String> + Send + Sync>;
 
 /// Reads file contents and computes diffs on a [`WorkPool`].
 pub struct DiffService {
@@ -19,9 +23,10 @@ pub struct DiffService {
 impl DiffService {
     /// Creates a [`DiffService`] sharing `pool` backed by Git repositories.
     pub fn new(pool: WorkPool, settings: Settings) -> Self {
+        let repos: Mutex<Vec<(PathBuf, Repository)>> = Mutex::new(Vec::new());
         Self {
             pool,
-            load: Arc::new(move |pool, file| load_file(pool, file, settings)),
+            load: Arc::new(move |file| load_file(&repos, file, settings)),
         }
     }
 
@@ -33,15 +38,14 @@ impl DiffService {
         let load = Mutex::new(load);
         Self {
             pool,
-            load: Arc::new(move |_, file| (load.lock().unwrap())(file)),
+            load: Arc::new(move |file| (load.lock().unwrap())(file)),
         }
     }
 
     /// Starts loading and diffing `file`.
     pub fn load(&self, file: File) -> Resource<Arc<DiffContent>> {
-        let pool = self.pool.clone();
         let load = Arc::clone(&self.load);
-        Resource::spawn(&self.pool, move || load(&pool, &file).map(Arc::new))
+        Resource::spawn(&self.pool, move || load(&file).map(Arc::new))
     }
 
     /// Loads and diffs `file` again into an existing `resource`.
@@ -60,7 +64,7 @@ impl DiffService {
                 return;
             }
             drop(slot);
-            let value = load(&pool, &file).map(Arc::new);
+            let value = load(&file).map(Arc::new);
             if let Some(slot) = weak.upgrade() {
                 let mut guard = slot.lock().unwrap();
                 if rev < guard.published_rev || rev < guard.latest_rev {
@@ -74,7 +78,7 @@ impl DiffService {
                 }
                 guard.value = Some(value);
                 drop(guard);
-                pool.wake();
+                pool.notify();
             }
         });
     }
@@ -94,19 +98,46 @@ fn same_text(old: &DiffContent, new: &DiffContent) -> bool {
         }
 }
 
-fn load_file(pool: &WorkPool, file: &File, settings: Settings) -> Result<DiffContent, String> {
+fn load_file(
+    repos: &Mutex<Vec<(PathBuf, Repository)>>,
+    file: &File,
+    settings: Settings,
+) -> Result<DiffContent, String> {
     let path = file.path().as_str().to_owned();
-    let mut repo = pool
-        .checkout_repo(file.path().root())
-        .map_err(|why| format!("{path}: {why:#}"))?;
-    let original = repo
-        .get_file_content(file, DiffVersion::Original)
-        .context("reading the before side")
-        .map_err(|why| format!("{path}: {why:#}"))?;
-    let modified = repo
-        .get_file_content(file, DiffVersion::Modified)
-        .context("reading the after side")
-        .map_err(|why| format!("{path}: {why:#}"))?;
-    drop(repo);
+    let root = file.path().root();
+    let cached = {
+        let mut guard = repos.lock().unwrap();
+        guard
+            .iter()
+            .position(|(k, r)| k == root || r.repo_path().root == root || root.starts_with(k))
+            .map(|i| guard.swap_remove(i))
+    };
+    let (repo_root, mut repo) = match cached {
+        Some(entry) => entry,
+        None => {
+            let opened = Repository::open(root)
+                .context("opening a repository")
+                .map_err(|why| format!("{path}: {why:#}"))?;
+            (opened.repo_path().root.clone(), opened)
+        }
+    };
+    let read_pair = (|| {
+        let original = repo
+            .get_file_content(file, DiffVersion::Original)
+            .context("reading the before side")?;
+        let modified = repo
+            .get_file_content(file, DiffVersion::Modified)
+            .context("reading the after side")?;
+        Ok((original, modified))
+    })()
+    .map_err(|why: anyhow::Error| format!("{path}: {why:#}"));
+    let evicted = {
+        let mut guard = repos.lock().unwrap();
+        let evicted = (guard.len() >= MAX_IDLE_REPOS).then(|| guard.remove(0));
+        guard.push((repo_root, repo));
+        evicted
+    };
+    drop(evicted);
+    let (original, modified) = read_pair?;
     DiffContent::new(file.clone(), &original, &modified, settings).map_err(|why| format!("{why:#}"))
 }
