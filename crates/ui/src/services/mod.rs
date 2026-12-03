@@ -1,6 +1,7 @@
 //! Bridges between components and worker threads.
 
 mod diff;
+mod lru;
 mod pool;
 mod syntax;
 mod vcs;

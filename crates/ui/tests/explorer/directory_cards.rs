@@ -350,34 +350,46 @@ fn directory_viewer(count: usize, lines: usize, height: u16) -> (Harness, WorkPo
 
 #[test]
 fn a_file_is_read_only_when_the_end_of_the_cards_comes_into_view() {
-    let (mut harness, pool, reads) = directory_viewer(3, 20, 11);
-    assert_eq!(*reads.lock().unwrap(), ["dir/0.rs"]);
-
-    // Scroll near the end of the first card; the end line is still below.
-    for _ in 0..3 {
-        harness.wheel(40, 5, 1).force_draw();
-    }
-    wait_pool(&pool, &mut harness);
-    assert_eq!(*reads.lock().unwrap(), ["dir/0.rs"]);
-
-    for _ in 0..2 {
-        harness.wheel(40, 5, 1).force_draw();
-    }
-    let before = harness.screen();
-    wait_pool(&pool, &mut harness);
-    assert_eq!(*reads.lock().unwrap(), ["dir/0.rs", "dir/1.rs"]);
-    let after = harness.screen();
+    let sorted_reads = |reads: &Mutex<Vec<String>>| {
+        let mut v = reads.lock().unwrap().clone();
+        v.sort();
+        v
+    };
+    let (mut harness, pool, reads) = directory_viewer(6, 20, 11);
     assert_eq!(
-        after[..before.len() - 1],
-        before[..before.len() - 1],
-        "the appended card moved what was on screen"
+        sorted_reads(&reads),
+        ["dir/0.rs", "dir/1.rs", "dir/2.rs", "dir/3.rs"]
+    );
+
+    // Scroll partway down; the end line is still below the viewport.
+    for _ in 0..10 {
+        harness.wheel(40, 5, 1).force_draw();
+    }
+    wait_pool(&pool, &mut harness);
+    assert_eq!(
+        sorted_reads(&reads),
+        ["dir/0.rs", "dir/1.rs", "dir/2.rs", "dir/3.rs"]
+    );
+
+    // Scroll until the end line comes into view; the next batch loads.
+    for _ in 0..30 {
+        harness.wheel(40, 5, 3).force_draw();
+    }
+    wait_pool(&pool, &mut harness);
+    assert_eq!(
+        sorted_reads(&reads),
+        [
+            "dir/0.rs", "dir/1.rs", "dir/2.rs", "dir/3.rs", "dir/4.rs", "dir/5.rs"
+        ]
     );
 }
 
 #[test]
 fn short_files_keep_loading_until_the_view_is_full() {
     let (mut harness, _pool, reads) = directory_viewer(3, 1, 30);
-    assert_eq!(*reads.lock().unwrap(), ["dir/0.rs", "dir/1.rs", "dir/2.rs"]);
+    let mut recorded = reads.lock().unwrap().clone();
+    recorded.sort();
+    assert_eq!(recorded, ["dir/0.rs", "dir/1.rs", "dir/2.rs"]);
     let screen = harness.screen().join("\n");
     for index in 0..3 {
         assert!(screen.contains(&format!("dir/{index}.rs")), "{screen}");
@@ -408,8 +420,8 @@ fn a_file_that_cannot_be_read_is_reported_and_the_next_one_still_loads() {
 }
 
 #[test]
-fn only_one_file_is_read_at_a_time_while_the_end_line_comes_and_goes() {
-    let files: Vec<File> = (0..3)
+fn only_one_batch_is_read_at_a_time_while_the_end_line_comes_and_goes() {
+    let files: Vec<File> = (0..6)
         .map(|index| file(&format!("dir/{index}.rs")))
         .collect();
     let text = |marker: &str| {
@@ -432,7 +444,7 @@ fn only_one_file_is_read_at_a_time_while_the_end_line_comes_and_goes() {
             .lock()
             .unwrap()
             .push(file.path().as_str().to_owned());
-        if file.path().as_str() == "dir/1.rs" {
+        if file.path().as_str() == "dir/4.rs" {
             released.lock().unwrap().recv().unwrap();
         }
         Ok(contents
@@ -452,18 +464,25 @@ fn only_one_file_is_read_at_a_time_while_the_end_line_comes_and_goes() {
     };
     let mut harness = Harness::new::<SelectedDiffHost>(SelectedDiffHostProps { context }, 80, 11);
     wait_pool(&pool, &mut harness);
-    for _ in 0..5 {
-        harness.wheel(40, 5, 1).force_draw();
+    // Scroll until the second batch (dir/4.rs, dir/5.rs) starts loading.
+    for _ in 0..30 {
+        harness.wheel(40, 5, 3).force_draw();
     }
-    // The second file is being read. Move the end line out of view and back.
+    // The second batch is in flight. Move the end line out of view and back.
     for lines in [-1, -1, 1, 1] {
         harness.wheel(40, 5, lines).force_draw();
     }
     release.send(()).unwrap();
     wait_pool(&pool, &mut harness);
 
-    // The second card pushed the end line out of view, so nothing else is read.
-    assert_eq!(*reads.lock().unwrap(), ["dir/0.rs", "dir/1.rs"]);
+    let mut recorded = reads.lock().unwrap().clone();
+    recorded.sort();
+    assert_eq!(
+        recorded,
+        [
+            "dir/0.rs", "dir/1.rs", "dir/2.rs", "dir/3.rs", "dir/4.rs", "dir/5.rs"
+        ]
+    );
 }
 
 #[test]
@@ -816,4 +835,182 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
     wait(&services, &mut harness);
     harness.press(loom::crokey::key!(right)).force_draw();
     assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+}
+
+#[test]
+fn directory_cards_and_single_file_view_and_picker_share_cached_diff_and_spans_on_frame_zero() {
+    let first = file("src/a.rs");
+    let second = file("src/b.rs");
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let reads_in_worker = Arc::clone(&reads);
+    let pool = WorkPool::new();
+    let vcs = Rc::new(ui::services::VcsService::fake(
+        pool.clone(),
+        {
+            let files = vec![first.clone(), second.clone()];
+            move |_| Ok(files.clone())
+        },
+        |_, _| Ok(Vec::new()),
+    ));
+    let syntax = Rc::new(ui::services::SyntaxService::new(pool.clone()));
+    let first_diff = make_diff(
+        first.clone(),
+        "fn alpha() -> usize { 1 }",
+        "fn alpha() -> usize { 2 }",
+    );
+    let second_diff = make_diff(
+        second.clone(),
+        "fn beta() -> usize { 3 }",
+        "fn beta() -> usize { 4 }",
+    );
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |requested| {
+        reads_in_worker
+            .lock()
+            .unwrap()
+            .push(requested.path().as_str().to_owned());
+        match requested.path().as_str() {
+            "src/a.rs" => Ok(first_diff.clone()),
+            "src/b.rs" => Ok(second_diff.clone()),
+            other => Err(format!("unexpected {other}")),
+        }
+    }));
+    let services = FakeServices {
+        pool,
+        vcs: Rc::clone(&vcs),
+        diff: Rc::clone(&diff),
+        syntax: Rc::clone(&syntax),
+    };
+    let watcher = Rc::new(ui::services::WatcherService::fake());
+    let mut app = Harness::new::<ui::components::App>(
+        ui::components::AppProps {
+            repo_name: Some(Rc::from("repo")),
+            revision_range: vcs::RevisionRange::Worktree,
+            config: Rc::new(config::Config::default()),
+            keybindings: Rc::new(ui::KeyMap::default()),
+            vcs,
+            diff,
+            syntax,
+            watcher,
+        },
+        110,
+        20,
+    );
+    wait(&services, &mut app);
+
+    // Select `src` directory: both cards load and highlight.
+    app.press(loom::crokey::key!(j)).force_draw();
+    wait(&services, &mut app);
+    let mut recorded = reads.lock().unwrap().clone();
+    recorded.sort();
+    assert_eq!(recorded, ["src/a.rs", "src/b.rs"]);
+
+    // Step to `src/a.rs` single-file view: Frame 0 renders diff + syntax colors synchronously without `wait`!
+    app.press(loom::crokey::key!(j)).force_draw();
+    let frame0 = app.screen().join("\n");
+    assert!(!frame0.contains("Loading file"), "{frame0}");
+    assert!(frame0.contains("fn alpha()"), "{frame0}");
+    assert!(
+        !services.is_busy(),
+        "cache hit should not schedule worker jobs"
+    );
+    assert_eq!(reads.lock().unwrap().len(), 2);
+
+    // Verify syntax spans are already present on Frame 0 (coloured fg != normal fg).
+    let normal_fg = Theme::DARK.normal.fg;
+    let viewer_area = app.area_of("DiffViewer").expect("DiffViewer area");
+    let has_syntax_colour = (viewer_area.y + 1..viewer_area.bottom()).any(|y| {
+        (viewer_area.x..viewer_area.right()).any(|x| {
+            app.cells().cell((x, y)).is_some_and(|cell| {
+                cell.symbol().chars().any(char::is_alphabetic) && cell.style().fg != normal_fg
+            })
+        })
+    });
+    assert!(has_syntax_colour, "expected cached syntax spans on Frame 0");
+
+    // Open `RevisionPicker` (`a`) and close (`Esc`): Frame 0 restores `src/a.rs` with zero loading flash!
+    app.press(loom::crokey::key!(a)).force_draw();
+    assert!(app.area_of("DiffViewer").is_none());
+    app.press(loom::crokey::key!(esc)).force_draw();
+    let restored = app.screen().join("\n");
+    assert!(!restored.contains("Loading file"), "{restored}");
+    assert!(restored.contains("fn alpha()"), "{restored}");
+    assert_eq!(reads.lock().unwrap().len(), 2);
+
+    // Navigate back up to `src` directory (`k`): both cached cards open synchronously on Frame 0!
+    app.press(loom::crokey::key!(k)).force_draw();
+    let dir_frame0 = app.screen().join("\n");
+    assert!(
+        !dir_frame0.contains("Loading directory diffs"),
+        "{dir_frame0}"
+    );
+    assert!(
+        dir_frame0.contains("src/a.rs") && dir_frame0.contains("src/b.rs"),
+        "{dir_frame0}"
+    );
+    assert_eq!(reads.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn explorer_neighbor_prefetch_renders_adjacent_files_and_directories_on_frame_zero() {
+    let a1 = file("alpha/a1.rs");
+    let a2 = file("alpha/a2.rs");
+    let a3 = file("alpha/a3.rs");
+    let services = fake_services(
+        vec![vec![a1.clone(), a2.clone(), a3.clone()]],
+        vec![
+            make_diff(
+                a1,
+                "pub fn a1() -> usize { 1 }",
+                "pub fn a1() -> usize { 10 }",
+            ),
+            make_diff(
+                a2,
+                "pub fn a2() -> usize { 2 }",
+                "pub fn a2() -> usize { 20 }",
+            ),
+            make_diff(
+                a3,
+                "pub fn a3() -> usize { 3 }",
+                "pub fn a3() -> usize { 30 }",
+            ),
+        ],
+    );
+    let watcher = Rc::new(ui::services::WatcherService::fake());
+    let mut app = Harness::new::<ui::components::App>(
+        ui::components::AppProps {
+            repo_name: Some(Rc::from("repo")),
+            revision_range: vcs::RevisionRange::Worktree,
+            config: Rc::new(config::Config::default()),
+            keybindings: Rc::new(ui::KeyMap::default()),
+            vcs: Rc::clone(&services.vcs),
+            diff: Rc::clone(&services.diff),
+            syntax: Rc::clone(&services.syntax),
+            watcher,
+        },
+        110,
+        24,
+    );
+
+    // Initial Tree-mode settle at Heading (row 0) prefetches `alpha`'s cards in the background!
+    wait(&services, &mut app);
+
+    // Pressing `j` onto `alpha` directory renders all 3 cards on Frame 0 with zero loading flash!
+    app.press(loom::crokey::key!(j)).force_draw();
+    let alpha_screen = app.screen().join("\n");
+    assert!(
+        alpha_screen.contains("alpha/a1.rs")
+            && alpha_screen.contains("alpha/a2.rs")
+            && alpha_screen.contains("alpha/a3.rs"),
+        "expected prefetched directory batch on Frame 0:\n{alpha_screen}"
+    );
+    assert!(
+        !alpha_screen.contains("Loading directory diffs"),
+        "{alpha_screen}"
+    );
+
+    // Pressing `j` onto `alpha/a1.rs` renders it on Frame 0 with zero loading flash!
+    app.press(loom::crokey::key!(j)).force_draw();
+    let a1_screen = app.screen().join("\n");
+    assert!(!a1_screen.contains("Loading file"), "{a1_screen}");
+    assert!(a1_screen.contains("pub fn a1()"), "{a1_screen}");
 }

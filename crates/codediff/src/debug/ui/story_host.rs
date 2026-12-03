@@ -199,6 +199,7 @@ impl StoryHost {
 
     fn settle(&self, draw: &mut impl FnMut(Option<KeyCombination>)) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(10);
+        draw(None);
         loop {
             let idle = !self.services.is_busy();
             draw(None);
