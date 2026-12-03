@@ -96,7 +96,8 @@ pub fn DiffCard(
 ) -> Node {
     let ctx = use_context::<Ui>(scope);
     let theme = *ctx.theme;
-    let colours = SyntaxService::use_cached_spans(scope, ctx.syntax.as_ref(), ctx.diff.as_ref(), Some(content));
+    let colours =
+        SyntaxService::use_spans(scope, ctx.syntax.as_ref(), ctx.diff.as_ref(), Some(content));
     let viewer_mode = *viewer_mode;
     let wrap = *wrap;
     let (node_ref, size) = use_measure(scope);

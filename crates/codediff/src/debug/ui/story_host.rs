@@ -53,12 +53,13 @@ pub(super) fn story_props(
             .filter(|name| !name.is_empty())
             .map(Rc::from);
         let vcs = Rc::new(VcsService::new(pool.clone(), opened));
+        let syntax = Rc::new(SyntaxService::new(pool.clone()));
         let diff = Rc::new(DiffService::new(
             pool.clone(),
             repo_root,
             diff::Settings::default(),
+            (*syntax).clone(),
         ));
-        let syntax = Rc::new(SyntaxService::new(pool.clone()));
         let props = StoryPreviewProps {
             definition,
             base_context: UiContext {

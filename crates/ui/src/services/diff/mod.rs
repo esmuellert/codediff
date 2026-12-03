@@ -51,19 +51,16 @@ pub(super) fn refresh_affects_sides(
     revs: &Revs,
     refresh: watcher::Refresh,
 ) -> bool {
-    [
-        (has_original, &revs.before),
-        (has_modified, &revs.after),
-    ]
-    .into_iter()
-    .any(|(present, rev)| {
-        present
-            && match rev {
-                Rev::Worktree => refresh.worktree,
-                Rev::Index | Rev::Conflict(_) => refresh.index,
-                Rev::Commit(_) => false,
-            }
-    })
+    [(has_original, &revs.before), (has_modified, &revs.after)]
+        .into_iter()
+        .any(|(present, rev)| {
+            present
+                && match rev {
+                    Rev::Worktree => refresh.worktree,
+                    Rev::Index | Rev::Conflict(_) => refresh.index,
+                    Rev::Commit(_) => false,
+                }
+        })
 }
 
 #[derive(Clone)]
@@ -139,10 +136,14 @@ pub struct DiffService {
 }
 
 impl DiffService {
-    /// Creates a [`DiffService`] sharing `pool` for the repository at `repo_root`.
-    pub fn new(pool: WorkPool, repo_root: PathBuf, settings: Settings) -> Self {
+    /// Creates a [`DiffService`] sharing `pool` and `syntax` for the repository at `repo_root`.
+    pub fn new(
+        pool: WorkPool,
+        repo_root: PathBuf,
+        settings: Settings,
+        syntax: SyntaxService,
+    ) -> Self {
         let repos: Mutex<Vec<Repository>> = Mutex::new(Vec::new());
-        let syntax = SyntaxService::new(pool.clone());
         Self {
             pool,
             compute: Arc::new(move |file| compute_file_diff(&repos, &repo_root, file, settings)),
@@ -163,12 +164,6 @@ impl DiffService {
             syntax,
             cache: Arc::new(Mutex::new(DiffCache::new())),
         }
-    }
-
-    /// Shares `syntax`'s grammar engine and palette for synchronous prefix highlighting.
-    pub fn with_syntax(mut self, syntax: &SyntaxService) -> Self {
-        self.syntax = syntax.clone();
-        self
     }
 
     /// Returns a cached diff synchronously on Frame 0 if present.

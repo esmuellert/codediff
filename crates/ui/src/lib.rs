@@ -73,8 +73,7 @@ pub fn main(
     let vcs_service = VcsService::new(pool.clone(), repository);
     let vcs = Rc::new(vcs_service.clone());
     let syntax = Rc::new(SyntaxService::new(pool.clone()));
-    let diff_service =
-        DiffService::new(pool, repo_root.clone(), diff_settings).with_syntax(&syntax);
+    let diff_service = DiffService::new(pool, repo_root.clone(), diff_settings, (*syntax).clone());
     let diff = Rc::new(diff_service.clone());
 
     let vcs_for_watcher = vcs_service;

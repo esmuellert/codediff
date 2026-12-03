@@ -229,6 +229,70 @@ impl VcsService {
         .0
     }
 
+    /// Lists changed files for `range`, reading synchronously from cache on
+    /// Frame 0 when available and refreshing in place on disk changes.
+    pub fn use_files(
+        scope: &mut Scope,
+        vcs: Option<&Rc<Self>>,
+        watcher: Option<&Rc<WatcherService>>,
+        range: RevisionRange,
+    ) -> (Rc<Vec<File>>, Option<String>) {
+        let empty = use_memo(scope, (), Vec::<File>::new);
+        let (files, set_files) = use_state(scope, || Rc::clone(&empty));
+        let (settled, set_settled) = use_state(scope, || None::<(RevisionRange, u32)>);
+        let (error, set_error) = use_state(scope, || None::<String>);
+
+        let vcs_for_watcher = vcs.map(Rc::clone);
+        let range_for_watcher = range.clone();
+        let refreshes =
+            WatcherService::use_refresh(scope, watcher, range.clone(), move |refresh| {
+                if let Some(vcs) = vcs_for_watcher.as_ref() {
+                    vcs.invalidate(refresh);
+                }
+                refresh_affects_listing(refresh, &range_for_watcher)
+            });
+
+        let mut effective_files = Rc::clone(&files);
+        let mut cache_hit = false;
+        if settled.as_ref() != Some(&(range.clone(), refreshes))
+            && let Some(vcs) = vcs
+            && let Some(listed) = vcs.cached_files(&range)
+        {
+            cache_hit = true;
+            set_error.set(None);
+            set_settled.set(Some((range.clone(), refreshes)));
+            let next = Rc::new(listed);
+            effective_files = Rc::clone(&next);
+            set_files.set(next);
+        }
+
+        let vcs_for_list = vcs.map(Rc::clone);
+        let range_for_list = range.clone();
+        use_effect(scope, (range, refreshes), move || {
+            if cache_hit {
+                return;
+            }
+            let Some(vcs) = vcs_for_list else {
+                return;
+            };
+            let range_for_settle = range_for_list.clone();
+            let (resolver, reply) = promise::<Result<Vec<File>, String>>();
+            reply.then(move |result| match result {
+                Ok(listed) => {
+                    set_error.set(None);
+                    set_settled.set(Some((range_for_settle, refreshes)));
+                    set_files.set(Rc::new(listed));
+                }
+                Err(err) => {
+                    set_error.set(Some(err));
+                }
+            });
+            vcs.list_files(range_for_list, resolver);
+        });
+
+        (effective_files, error)
+    }
+
     pub fn use_worktree_files(
         scope: &mut Scope,
         vcs: Option<&Rc<Self>>,
@@ -241,7 +305,10 @@ impl VcsService {
             vcs,
             watcher,
             true,
-            |vcs, &on| on.then(|| vcs.cached_files(&RevisionRange::Worktree)).flatten(),
+            |vcs, &on| {
+                on.then(|| vcs.cached_files(&RevisionRange::Worktree))
+                    .flatten()
+            },
             |vcs, &on, resolver| {
                 if on {
                     vcs.list_files(RevisionRange::Worktree, resolver);
@@ -325,4 +392,15 @@ fn use_vcs_commits<K: Clone + PartialEq + 'static>(
     let empty = use_memo(scope, (), Vec::<Commit>::new);
     let (loaded, matched_key) = use_vcs_query(scope, key, vcs, watcher, false, read_cached, fetch);
     (loaded.unwrap_or(empty), matched_key)
+}
+
+fn refresh_affects_listing(refresh: watcher::Refresh, revision_range: &RevisionRange) -> bool {
+    match revision_range {
+        RevisionRange::Worktree => !refresh.is_empty(),
+        RevisionRange::Against(_) => refresh.worktree || refresh.head || refresh.refs,
+        RevisionRange::Staged(_) => refresh.index || refresh.head || refresh.refs,
+        RevisionRange::Between(_, _) | RevisionRange::MergeBase(_, _) => {
+            refresh.head || refresh.refs
+        }
+    }
 }

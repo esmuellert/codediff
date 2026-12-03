@@ -129,7 +129,7 @@ fn collect_highlight(
         content: Arc<DiffContent>,
         out: Rc<RefCell<ui::services::SideSpans>>,
     ) -> Node {
-        let spans = SyntaxService::use_spans(scope, Some(syntax), Some(content));
+        let spans = SyntaxService::use_spans(scope, Some(syntax), None, Some(content));
         *out.borrow_mut() = spans;
         rsx! { Column {} }
     }
@@ -483,6 +483,7 @@ fn untracked_and_deleted_files_carry_one_sided_counts() {
         pool.clone(),
         fixture.dir.clone(),
         Settings::default(),
+        SyntaxService::new(pool.clone()),
     ));
     let binary_res = eval_promise(&pool, move |r| diff.compute(binary, r)).unwrap();
     assert_eq!(
@@ -596,12 +597,13 @@ fn commit_to_commit_listing_open_and_colour_produce_aligned_diffs_and_spans() {
         pool.clone(),
         vcs::Repository::open(&dir).unwrap(),
     ));
+    let syntax = SyntaxService::new(pool.clone());
     let diff = Rc::new(DiffService::new(
         pool.clone(),
         dir.clone(),
         Settings::default(),
+        syntax.clone(),
     ));
-    let syntax = SyntaxService::new(pool.clone());
 
     let files = eval_promise(&pool, move |r| {
         vcs.list_files(RevisionRange::Between(first, second), r)
@@ -1170,7 +1172,6 @@ fn diff_service_caches_diffs_with_syntax_prefix_and_invalidates_only_mutable_rev
     let pool = WorkPool::new();
     let reads = Arc::new(AtomicUsize::new(0));
     let reads_in_worker = Arc::clone(&reads);
-    let syntax = Rc::new(SyntaxService::new(pool.clone()));
 
     let worktree_file = file("src/worktree.rs");
     let staged_file = File::unchanged_path(
@@ -1198,18 +1199,15 @@ fn diff_service_caches_diffs_with_syntax_prefix_and_invalidates_only_mutable_rev
     let s_diff = make(&staged_file, "fn run() -> usize { 3 }");
     let c_diff = make(&immutable_file, "fn run() -> usize { 4 }");
 
-    let diff = Rc::new(
-        DiffService::fake(pool.clone(), move |requested| {
-            reads_in_worker.fetch_add(1, Ordering::SeqCst);
-            match requested.path().as_str() {
-                "src/worktree.rs" => Ok(w_diff.clone()),
-                "src/staged.rs" => Ok(s_diff.clone()),
-                "src/committed.rs" => Ok(c_diff.clone()),
-                other => Err(format!("unexpected {other}")),
-            }
-        })
-        .with_syntax(&syntax),
-    );
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |requested| {
+        reads_in_worker.fetch_add(1, Ordering::SeqCst);
+        match requested.path().as_str() {
+            "src/worktree.rs" => Ok(w_diff.clone()),
+            "src/staged.rs" => Ok(s_diff.clone()),
+            "src/committed.rs" => Ok(c_diff.clone()),
+            other => Err(format!("unexpected {other}")),
+        }
+    }));
 
     let w1 = eval_promise(&pool, {
         let d = Rc::clone(&diff);
@@ -1307,9 +1305,9 @@ fn large_file_populates_viewport_syntax_prefix_synchronously_on_frame_zero() {
 
     let pool = WorkPool::new();
     let syntax = Rc::new(SyntaxService::new(pool.clone()));
-    let diff = Rc::new(
-        DiffService::fake(pool.clone(), move |_| Ok(big_diff.clone())).with_syntax(&syntax),
-    );
+    let diff = Rc::new(DiffService::fake(pool.clone(), move |_| {
+        Ok(big_diff.clone())
+    }));
 
     let loaded = eval_promise(&pool, {
         let d = Rc::clone(&diff);
@@ -1326,7 +1324,7 @@ fn large_file_populates_viewport_syntax_prefix_synchronously_on_frame_zero() {
         content: Arc<DiffContent>,
         out: Rc<RefCell<ui::services::SideSpans>>,
     ) -> Node {
-        let spans = SyntaxService::use_cached_spans(scope, Some(syntax), Some(diff), Some(content));
+        let spans = SyntaxService::use_spans(scope, Some(syntax), Some(diff), Some(content));
         *out.borrow_mut() = spans;
         rsx! { Column {} }
     }
@@ -1362,4 +1360,3 @@ fn large_file_populates_viewport_syntax_prefix_synchronously_on_frame_zero() {
     assert_eq!(full[1].len(), 1_500);
     assert!(!full[1][1_499].is_empty());
 }
-
