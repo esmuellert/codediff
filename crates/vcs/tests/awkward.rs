@@ -87,7 +87,7 @@ fn a_rename_is_counted_the_same_whatever_the_reader_has_configured() {
     repo.git(&["config", "diff.renames", "false"]);
     repo.git(&["mv", "f.txt", "g.txt"]);
 
-    let mut git = repo.open();
+    let git = repo.open();
     let files = git
         .get_changed_files(&RevisionRange::Worktree, &[])
         .expect("listing");

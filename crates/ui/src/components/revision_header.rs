@@ -1,6 +1,5 @@
 //! One-line revision header for selecting left/right endpoints and swapping them.
 
-use std::path::Path;
 use std::rc::Rc;
 
 use crate::RevisionRange;
@@ -343,18 +342,16 @@ fn meta_part(
 
 fn use_range_commits(
     scope: &mut Scope,
-    repo: &Rc<Path>,
     revision_range: &RevisionRange,
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
 ) -> Rc<Vec<Commit>> {
     super::vcs_resource::use_vcs_commits(
         scope,
-        repo,
         range_revs(revision_range),
         vcs,
         watcher,
-        |vcs, repo, revs| Some(vcs.resolve_commits(repo, revs.clone())),
+        |vcs, revs| Some(vcs.resolve_commits(revs.clone())),
     )
     .0
 }
@@ -367,7 +364,6 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
 
     let commits = use_range_commits(
         scope,
-        &ctx.repo,
         &ctx.revision_range,
         ctx.vcs.as_ref(),
         ctx.watcher.as_ref(),
@@ -452,9 +448,8 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
 
     let swap_width = cell_width(" ⇄ ");
     let repo = ctx
-        .repo
-        .file_name()
-        .and_then(|name| name.to_str())
+        .repo_name
+        .as_deref()
         .filter(|name| !name.is_empty())
         .map(str::to_owned);
     let branch = current_branch(commits);

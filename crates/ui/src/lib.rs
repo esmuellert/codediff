@@ -14,7 +14,7 @@ pub use ratatui;
 
 #[cfg(debug_assertions)]
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc;
 #[cfg(unix)]
@@ -25,24 +25,27 @@ use std::thread;
 use loom::{Flow, Tree, deliver_input};
 
 use components::{App, AppProps};
-use services::{DiffService, SyntaxService, VcsService, WatcherService};
+use services::{DiffService, SyntaxService, VcsService, WatcherService, WorkPool};
 
 enum Event {
     Terminal(crossterm::event::Event),
     #[cfg(unix)]
     Signal(i32),
     RepositoryChanged(watcher::Refresh),
-    WarmCommits,
+    PrefetchCommits,
     /// A background thread changed a file list, file diff, or syntax spans.
     Redraw,
 }
 
-fn open_repository(cwd: &Path, revision_range: &vcs::RevisionRange) -> std::io::Result<PathBuf> {
+fn open_repository(
+    cwd: &Path,
+    revision_range: &vcs::RevisionRange,
+) -> std::io::Result<vcs::Repository> {
     let repository = vcs::Repository::open(cwd).map_err(std::io::Error::other)?;
     repository
         .check_revision_range(revision_range)
         .map_err(std::io::Error::other)?;
-    Ok(repository.repo_path().root.clone())
+    Ok(repository)
 }
 
 pub fn main(
@@ -50,7 +53,13 @@ pub fn main(
     mut config: config::Config,
     revision_range: vcs::RevisionRange,
 ) -> std::io::Result<i32> {
-    let watcher_root = open_repository(cwd, &revision_range)?;
+    let repository = open_repository(cwd, &revision_range)?;
+    let repo_root = repository.repo_path().root.clone();
+    let repo_name: Option<Rc<str>> = repo_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map(Rc::from);
     let probed = probe();
     if config.ui.theme == "auto" || Theme::named(&config.ui.theme).is_none() {
         config.ui.theme = Theme::resolve(probed, |key| std::env::var(key).ok())
@@ -65,24 +74,20 @@ pub fn main(
     };
     let (events_tx, events_rx) = mpsc::channel::<Event>();
 
-    let vcs_redraw = events_tx.clone();
-    let vcs = Rc::new(VcsService::start(move || {
-        let _ = vcs_redraw.send(Event::Redraw);
-    }));
-    let diff_redraw = events_tx.clone();
-    let diff = Rc::new(DiffService::start(
-        move || {
-            let _ = diff_redraw.send(Event::Redraw);
-        },
+    let redraw_tx = events_tx.clone();
+    let pool = WorkPool::new(move || {
+        let _ = redraw_tx.send(Event::Redraw);
+    });
+    let vcs = Rc::new(VcsService::new(pool.clone(), repository));
+    let diff = Rc::new(DiffService::new(
+        pool.clone(),
+        repo_root.clone(),
         diff_settings,
     ));
-    let syntax_redraw = events_tx.clone();
-    let syntax = Rc::new(SyntaxService::start(move || {
-        let _ = syntax_redraw.send(Event::Redraw);
-    }));
+    let syntax = Rc::new(SyntaxService::new(pool));
     let watcher = Rc::new(
         WatcherService::start(
-            &watcher_root,
+            &repo_root,
             channel::Emitter::new(events_tx.clone(), Event::RepositoryChanged),
         )
         .map_err(std::io::Error::other)?,
@@ -90,7 +95,7 @@ pub fn main(
 
     let vcs_for_loop = Rc::clone(&vcs);
     let mut tree = Tree::new::<App>(AppProps {
-        cwd: Rc::from(cwd),
+        repo_name,
         revision_range,
         config,
         keybindings,
@@ -101,9 +106,9 @@ pub fn main(
     });
 
     // Enqueued onto `events_rx` so `loom::run` draws Frame 0 first (queuing
-    // `Explorer::list_files` and `RevisionHeader::resolve_commits` onto `"vcs"`),
-    // and then queues `warm_commits` behind them.
-    let _ = events_tx.send(Event::WarmCommits);
+    // `Explorer::list_files` and `RevisionHeader::resolve_commits` onto the normal
+    // queue) before `prefetch_commits` enters the background queue.
+    let _ = events_tx.send(Event::PrefetchCommits);
 
     #[cfg(unix)]
     spawn_signals(events_tx.clone(), Event::Signal);
@@ -113,7 +118,7 @@ pub fn main(
     #[cfg(debug_assertions)]
     let rebuild_flag = Rc::clone(&rebuild);
 
-    let warm_tx = events_tx.clone();
+    let prefetch_tx = events_tx.clone();
     loom::run(
         &mut tree,
         events_rx,
@@ -140,12 +145,12 @@ pub fn main(
                 }
                 watcher.notify(refresh);
                 if refresh.head || refresh.refs {
-                    let _ = warm_tx.send(Event::WarmCommits);
+                    let _ = prefetch_tx.send(Event::PrefetchCommits);
                 }
                 Flow::Continue
             }
-            Event::WarmCommits => {
-                vcs_for_loop.warm_commits(&watcher_root);
+            Event::PrefetchCommits => {
+                vcs_for_loop.prefetch_commits();
                 Flow::Continue
             }
             Event::Redraw => {
@@ -215,6 +220,8 @@ mod tests {
         assert_eq!(
             open_repository(&nested, &vcs::RevisionRange::Worktree)
                 .unwrap()
+                .repo_path()
+                .root
                 .canonicalize()
                 .unwrap(),
             repo.path().canonicalize().unwrap()

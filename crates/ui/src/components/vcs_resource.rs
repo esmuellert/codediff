@@ -1,28 +1,26 @@
-//! Shared hook for `VcsService` commit resources with Frame-0 cache reads and watcher refresh.
+//! Shared hook for `VcsService` resources with Frame-0 cache reads and watcher refresh.
 
-use std::path::Path;
 use std::rc::Rc;
 
 use loom::{Scope, use_effect, use_memo, use_state};
 
 use crate::services::{Resource, VcsService, WatcherService};
 
-/// Subscribes to `head`/`refs` watcher refreshes and resolves a `VcsService` commit resource,
-/// reading prewarmed `Resource::ready` values synchronously on Frame 0.
+/// Subscribes to `head`/`refs` watcher refreshes and resolves a `VcsService` resource,
+/// reading prefetched `Resource::ready` values synchronously on Frame 0.
 pub(super) fn use_vcs_resource<T: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static>(
     scope: &mut Scope,
-    repo: &Rc<Path>,
     key: K,
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
     watch_worktree: bool,
-    fetch: impl FnOnce(&VcsService, &Path, &K) -> Option<Resource<T>> + 'static,
+    fetch: impl FnOnce(&VcsService, &K) -> Option<Resource<T>> + 'static,
 ) -> (Option<Rc<T>>, Option<K>) {
     let (loaded, set_loaded) = use_state(scope, || (None::<K>, None::<Rc<T>>));
     let (refreshes, set_refreshes) = use_state(scope, || 0u32);
 
     let watcher_for_effect = watcher.map(Rc::clone);
-    use_effect(scope, Rc::clone(repo), move || {
+    use_effect(scope, (), move || {
         let Some(watcher) = watcher_for_effect else {
             return;
         };
@@ -33,14 +31,11 @@ pub(super) fn use_vcs_resource<T: Clone + PartialEq + 'static, K: Clone + Partia
         });
     });
 
-    let repo_for_memo = Rc::clone(repo);
     let key_for_memo = key.clone();
     let vcs_for_memo = vcs.map(Rc::clone);
-    let resource = use_memo(
-        scope,
-        (Rc::clone(repo), key.clone(), refreshes),
-        move || fetch(vcs_for_memo.as_ref()?, &repo_for_memo, &key_for_memo),
-    );
+    let resource = use_memo(scope, (key.clone(), refreshes), move || {
+        fetch(vcs_for_memo.as_ref()?, &key_for_memo)
+    });
 
     let mut matched_key = loaded.0.clone();
     let mut effective = loaded.1.clone();
@@ -62,7 +57,7 @@ pub(super) fn use_vcs_resource<T: Clone + PartialEq + 'static, K: Clone + Partia
     let key_for_effect = key;
     use_effect(
         scope,
-        (Rc::clone(repo), key_for_effect.clone(), refreshes, ready),
+        (key_for_effect.clone(), refreshes, ready),
         move || {
             let Some(Ok(listed)) = resource_for_effect
                 .as_ref()
@@ -86,13 +81,12 @@ pub(super) fn use_vcs_resource<T: Clone + PartialEq + 'static, K: Clone + Partia
 
 pub(super) fn use_vcs_commits<K: Clone + PartialEq + 'static>(
     scope: &mut Scope,
-    repo: &Rc<Path>,
     key: K,
     vcs: Option<&Rc<VcsService>>,
     watcher: Option<&Rc<WatcherService>>,
-    fetch: impl FnOnce(&VcsService, &Path, &K) -> Option<Resource<Vec<crate::Commit>>> + 'static,
+    fetch: impl FnOnce(&VcsService, &K) -> Option<Resource<Vec<crate::Commit>>> + 'static,
 ) -> (Rc<Vec<crate::Commit>>, Option<K>) {
     let empty = use_memo(scope, (), Vec::<crate::Commit>::new);
-    let (loaded, matched_key) = use_vcs_resource(scope, repo, key, vcs, watcher, false, fetch);
+    let (loaded, matched_key) = use_vcs_resource(scope, key, vcs, watcher, false, fetch);
     (loaded.unwrap_or(empty), matched_key)
 }

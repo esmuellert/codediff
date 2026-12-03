@@ -19,14 +19,20 @@ pub fn find_repo(path: &Path) -> Result<Repo> {
         });
     }
 
-    let root = run::run_line(&start, &["rev-parse", "--show-toplevel"]).map_err(|e| match e {
+    let out = run::run_line(
+        &start,
+        &["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+    )
+    .map_err(|e| match e {
         // Report the path supplied by the caller.
         Error::Git { .. } => Error::NoRepository {
             path: path.to_path_buf(),
         },
         other => other,
     })?;
-    let git_dir = run::run_line(&start, &["rev-parse", "--absolute-git-dir"])?;
+    let mut lines = out.lines();
+    let root = lines.next().unwrap_or("");
+    let git_dir = lines.next().unwrap_or("");
 
     Ok(Repo {
         root: PathBuf::from(root),

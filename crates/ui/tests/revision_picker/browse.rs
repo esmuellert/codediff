@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::path::Path;
 use std::rc::Rc;
 
 use file_types::CommitHash;
@@ -12,7 +11,7 @@ use ui::{Commit, Theme};
 
 use crate::common::{
     PickerFixture, PickerHost, PickerHostProps, commit, decorated_commits, fake_worktree_files,
-    harness, mount_picker, press_text, selected_row_containing, wait_vcs,
+    harness, mount_picker, press_text, selected_row_containing, test_pool, wait_pool,
 };
 
 #[test]
@@ -129,18 +128,18 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
     assert_eq!(sync_h.screen(), sync_screen);
     assert_eq!(sync_h.style_at(0, sync_row).bg, cursor_bg);
 
-    // Case 2: while `VcsService` is still in flight on frame 0, `RevisionPicker` renders only the quiet
-    // header shell (no `"No commits"` flash), then mounts `PickerList` scrolled to commit #25 once ready.
+    // Case 2: while `VcsService` is still in flight on frame 0, `RevisionPicker` renders an honest
+    // `" Loading commits…"` row (never `"No commits"`), then scrolls to commit #25 once ready.
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let release_rx = std::sync::Mutex::new(Some(release_rx));
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
-        |_, _| Ok(Vec::new()),
-        move |_, _, limit| {
-            if let Some(rx) = release_rx.lock().unwrap().take() {
+        pool.clone(),
+        |_| Ok(Vec::new()),
+        move |_, limit| {
+            if limit != usize::MAX
+                && let Some(rx) = release_rx.lock().unwrap().take()
+            {
                 let _ = rx.recv();
             }
             Ok(commits.iter().take(limit).cloned().collect())
@@ -163,9 +162,11 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
     );
     async_h.force_draw().force_draw();
     assert!(async_h.screen_line(0).starts_with("git log"));
+    assert_eq!(async_h.screen_line(1), " Loading commits…");
+    assert!(!async_h.screen().join("\n").contains("No commits"));
 
     let _ = release_tx.send(());
-    wait_vcs(&vcs, &redraws, &mut async_h);
+    wait_pool(&pool, &redraws, &mut async_h);
 
     let async_row = selected_row_containing(&mut async_h, "subject-25")
         .expect("expected async-loaded commit #25 selected and scrolled into view");
@@ -213,13 +214,11 @@ fn reloading_commits_preserves_selected_commit_by_hash_and_settles() {
     ]));
     let shared_for_vcs = std::sync::Arc::clone(&shared_commits);
     let files = fake_worktree_files(6);
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
-        move |_, _| Ok(files.clone()),
-        move |_, _, limit| {
+        pool.clone(),
+        move |_| Ok(files.clone()),
+        move |_, limit| {
             Ok(shared_for_vcs
                 .lock()
                 .unwrap()
@@ -244,7 +243,7 @@ fn reloading_commits_preserves_selected_commit_by_hash_and_settles() {
         80,
         8,
     );
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
 
     // Row 0 = header, Row 1 = Working tree, Row 2 = separator, Row 3 = first, Row 4 = target.
     h.press(key!(j)).press(key!(j)).force_draw();
@@ -261,7 +260,7 @@ fn reloading_commits_preserves_selected_commit_by_hash_and_settles() {
         head: true,
         ..Default::default()
     });
-    wait_vcs(&vcs, &redraws, &mut h);
+    wait_pool(&pool, &redraws, &mut h);
 
     assert!(!h.needs_draw());
     assert_eq!(h.style_at(0, 5).bg, cursor_bg);
@@ -387,7 +386,7 @@ fn clicking_an_unselected_row_selects_it_and_clicking_again_opens_it() {
 }
 
 #[test]
-fn warmed_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
+fn prefetched_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
     let commits: Vec<Commit> = (0..40)
         .map(|index| {
             let hash = format!("{index:07x}");
@@ -402,27 +401,23 @@ fn warmed_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
         .collect();
     let target_hash = CommitHash::new("0000019"); // commit #25 (`subject-25`)
 
-    let (redraw_tx, redraws) = std::sync::mpsc::channel();
+    let (pool, redraws) = test_pool();
     let vcs = Rc::new(VcsService::fake(
-        move || {
-            let _ = redraw_tx.send(());
-        },
-        |_, _| Ok(Vec::new()),
-        move |_, _, limit| Ok(commits.iter().take(limit).cloned().collect()),
+        pool.clone(),
+        |_| Ok(Vec::new()),
+        move |_, limit| Ok(commits.iter().take(limit).cloned().collect()),
     ));
-    let repo_path: Rc<Path> = Rc::from(Path::new("/repo"));
-    vcs.warm_commits(&repo_path);
+    vcs.prefetch_commits();
 
-    let diff = Rc::new(ui::services::DiffService::fake(
-        || {},
-        |_| Err("no files".to_owned()),
-    ));
-    let syntax = Rc::new(ui::services::SyntaxService::start(|| {}));
+    let diff = Rc::new(ui::services::DiffService::fake(pool.clone(), |_| {
+        Err("no files".to_owned())
+    }));
+    let syntax = Rc::new(ui::services::SyntaxService::new(pool.clone()));
     let watcher = Rc::new(ui::services::WatcherService::fake());
 
     let mut app = Harness::new::<ui::components::App>(
         ui::components::AppProps {
-            cwd: Rc::clone(&repo_path),
+            repo_name: Some(Rc::from("repo")),
             revision_range: RevisionRange::Against(target_hash.as_str().to_owned()),
             config: Rc::new(config::Config::default()),
             keybindings: Rc::new(ui::KeyMap::default()),
@@ -434,7 +429,7 @@ fn warmed_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
         110,
         16,
     );
-    wait_vcs(&vcs, &redraws, &mut app);
+    wait_pool(&pool, &redraws, &mut app);
     assert!(!app.screen().join("\n").contains("git log"));
 
     // Press `a` and draw ONCE without waiting for any background worker:
@@ -454,4 +449,53 @@ fn warmed_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
         header_line.contains(" \u{f418} main ▾ "),
         "expected RevisionHeader to update in 1 frame from warm cache: {header_line:?}"
     );
+}
+
+#[test]
+fn right_side_shows_loading_commits_below_working_tree_while_first_batch_is_in_flight() {
+    let commits = decorated_commits();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = std::sync::Mutex::new(Some(release_rx));
+    let (pool, redraws) = test_pool();
+    let vcs = Rc::new(VcsService::fake(
+        pool.clone(),
+        |_| Ok(fake_worktree_files(3)),
+        move |_, limit| {
+            if limit != usize::MAX
+                && let Some(rx) = release_rx.lock().unwrap().take()
+            {
+                let _ = rx.recv();
+            }
+            Ok(commits.iter().take(limit).cloned().collect())
+        },
+    ));
+    let watcher = Rc::new(ui::services::WatcherService::fake());
+    let mut h = Harness::new::<PickerHost>(
+        PickerHostProps {
+            vcs: Rc::clone(&vcs),
+            watcher,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Right),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        100,
+        8,
+    );
+    h.force_draw().force_draw();
+    let pending_screen = h.screen().join("\n");
+    assert!(pending_screen.contains("Working tree"), "{pending_screen}");
+    assert!(
+        pending_screen.contains("Loading commits…"),
+        "{pending_screen}"
+    );
+    assert!(!pending_screen.contains("No commits"), "{pending_screen}");
+
+    let _ = release_tx.send(());
+    wait_pool(&pool, &redraws, &mut h);
+    let ready_screen = h.screen().join("\n");
+    assert!(!ready_screen.contains("Loading commits…"), "{ready_screen}");
+    assert!(ready_screen.contains("HEAD -> main"), "{ready_screen}");
 }

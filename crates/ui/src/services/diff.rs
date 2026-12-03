@@ -1,94 +1,62 @@
-//! Loads and diffs files on one background thread.
+//! Computes file diffs on the shared [`WorkPool`].
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
 use diff::{DiffContent, Settings};
 use file_types::{DiffVersion, File};
 use vcs::Repository;
 
-use super::{Resource, Writer};
+use super::{Resource, WorkPool};
 
-/// Reads file contents and computes diffs on one `"diff"` thread.
+type ComputeFn = Arc<dyn Fn(&File) -> Result<DiffContent, String> + Send + Sync>;
+
+/// Reads file contents and computes diffs on a [`WorkPool`].
 pub struct DiffService {
-    requests: Sender<(File, Writer<Arc<DiffContent>>)>,
-    pending_jobs: Arc<AtomicUsize>,
+    pool: WorkPool,
+    compute: ComputeFn,
 }
 
 impl DiffService {
-    /// Starts the `"diff"` worker thread backed by Git repositories.
-    pub fn start(redraw: impl Fn() + Send + Sync + 'static, settings: Settings) -> Self {
-        let mut cached: Option<(PathBuf, Repository)> = None;
-        Self::spawn(redraw, move |file| load_file(&mut cached, file, settings))
-    }
-
-    /// Starts the `"diff"` worker thread with a custom file loader for tests and stories.
-    pub fn fake(
-        redraw: impl Fn() + Send + Sync + 'static,
-        load: impl FnMut(&File) -> Result<DiffContent, String> + Send + 'static,
-    ) -> Self {
-        Self::spawn(redraw, load)
-    }
-
-    fn spawn(
-        redraw: impl Fn() + Send + Sync + 'static,
-        load: impl FnMut(&File) -> Result<DiffContent, String> + Send + 'static,
-    ) -> Self {
-        let redraw: Arc<dyn Fn() + Send + Sync> = Arc::new(redraw);
-        let pending_jobs = Arc::new(AtomicUsize::new(0));
-        let (requests, receiver) = channel();
-        let worker_pending = Arc::clone(&pending_jobs);
-        thread::Builder::new()
-            .name("diff".to_owned())
-            .spawn(move || worker(load, receiver, &redraw, &worker_pending))
-            .expect("the diff thread starts");
+    /// Creates a [`DiffService`] sharing `pool` for the repository at `repo_root`.
+    pub fn new(pool: WorkPool, repo_root: PathBuf, settings: Settings) -> Self {
+        let repos: Mutex<Vec<Repository>> = Mutex::new(Vec::new());
         Self {
-            requests,
-            pending_jobs,
+            pool,
+            compute: Arc::new(move |file| compute_file_diff(&repos, &repo_root, file, settings)),
         }
     }
 
-    /// Starts loading and diffing one file.
-    pub fn load(&self, file: File) -> Resource<Arc<DiffContent>> {
-        let (resource, out) = Resource::pending();
-        self.pending_jobs.fetch_add(1, Ordering::SeqCst);
-        self.requests
-            .send((file, out))
-            .expect("the diff thread is running");
-        resource
+    /// Creates a [`DiffService`] sharing `pool` with a custom diff computation.
+    pub fn fake(
+        pool: WorkPool,
+        compute: impl FnMut(&File) -> Result<DiffContent, String> + Send + 'static,
+    ) -> Self {
+        let compute = Mutex::new(compute);
+        Self {
+            pool,
+            compute: Arc::new(move |file| (compute.lock().unwrap())(file)),
+        }
     }
 
-    /// Loads and diffs `file` again into an existing `resource`.
+    /// Starts reading and diffing `file`.
+    pub fn compute(&self, file: File) -> Resource<Arc<DiffContent>> {
+        let compute = Arc::clone(&self.compute);
+        self.pool.compute(move || compute(&file).map(Arc::new))
+    }
+
+    /// Computes `file`'s diff again into an existing `resource`.
     ///
     /// Keeps the current `Arc<DiffContent>` untouched when the text on both
     /// sides is unchanged so downstream syntax spans stay valid.
     pub fn refresh(&self, file: File, resource: &Resource<Arc<DiffContent>>) {
-        self.pending_jobs.fetch_add(1, Ordering::SeqCst);
-        self.requests
-            .send((file, resource.writer()))
-            .expect("the diff thread is running");
-    }
-
-    /// Whether the `"diff"` thread still has work queued or running.
-    pub fn is_busy(&self) -> bool {
-        self.pending_jobs.load(Ordering::SeqCst) > 0
-    }
-}
-
-fn worker(
-    mut load: impl FnMut(&File) -> Result<DiffContent, String>,
-    requests: Receiver<(File, Writer<Arc<DiffContent>>)>,
-    redraw: &Arc<dyn Fn() + Send + Sync>,
-    pending_jobs: &AtomicUsize,
-) {
-    for (file, out) in requests {
-        out.update(|| load(&file).map(Arc::new), |old, new| same_text(old, new));
-        redraw();
-        pending_jobs.fetch_sub(1, Ordering::SeqCst);
+        let compute = Arc::clone(&self.compute);
+        self.pool.refresh(
+            resource,
+            move || compute(&file).map(Arc::new),
+            |old, new| !same_text(old, new),
+        );
     }
 }
 
@@ -106,34 +74,30 @@ fn same_text(old: &DiffContent, new: &DiffContent) -> bool {
         }
 }
 
-fn repository<'a>(
-    cached: &'a mut Option<(PathBuf, Repository)>,
-    root: &Path,
-) -> anyhow::Result<&'a mut Repository> {
-    let matches_cached = cached
-        .as_ref()
-        .is_some_and(|(cached_root, _)| cached_root == root);
-    if !matches_cached {
-        let opened = Repository::open(root).context("opening a repository")?;
-        *cached = Some((root.to_path_buf(), opened));
-    }
-    Ok(&mut cached.as_mut().expect("just populated").1)
-}
-
-fn load_file(
-    cached: &mut Option<(PathBuf, Repository)>,
+fn compute_file_diff(
+    repos: &Mutex<Vec<Repository>>,
+    repo_root: &Path,
     file: &File,
     settings: Settings,
 ) -> Result<DiffContent, String> {
     let path = file.path().as_str().to_owned();
-    let repo = repository(cached, file.path().root()).map_err(|why| format!("{path}: {why:#}"))?;
-    let original = repo
-        .get_file_content(file, DiffVersion::Original)
-        .context("reading the before side")
-        .map_err(|why| format!("{path}: {why:#}"))?;
-    let modified = repo
-        .get_file_content(file, DiffVersion::Modified)
-        .context("reading the after side")
-        .map_err(|why| format!("{path}: {why:#}"))?;
+    let mut repo = match repos.lock().unwrap().pop() {
+        Some(cached) => cached,
+        None => Repository::open(repo_root)
+            .context("opening a repository")
+            .map_err(|why| format!("{path}: {why:#}"))?,
+    };
+    let read_pair = (|| {
+        let original = repo
+            .get_file_content(file, DiffVersion::Original)
+            .context("reading the before side")?;
+        let modified = repo
+            .get_file_content(file, DiffVersion::Modified)
+            .context("reading the after side")?;
+        Ok((original, modified))
+    })()
+    .map_err(|why: anyhow::Error| format!("{path}: {why:#}"));
+    repos.lock().unwrap().push(repo);
+    let (original, modified) = read_pair?;
     DiffContent::new(file.clone(), &original, &modified, settings).map_err(|why| format!("{why:#}"))
 }

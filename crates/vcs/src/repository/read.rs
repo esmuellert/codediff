@@ -2,9 +2,10 @@
 
 use file_types::{DiffVersion, File, FileContent, RepoPath};
 
+use crate::error::Error;
 use crate::git;
 
-use super::Repository;
+use super::{Repository, Source};
 
 impl Repository {
     /// Reads one side of a file, including the old path of a rename.
@@ -13,12 +14,19 @@ impl Repository {
         file: &File,
         version: DiffVersion,
     ) -> crate::Result<FileContent> {
+        let Source::Git { blobs, .. } = &mut self.source else {
+            return Err(Error::Fake(format!("cannot read {}", file.path())));
+        };
         tracing::info!(path = %file.path(), ?version, "reading file");
-        if self.blobs.is_none() {
-            self.blobs = Some(crate::git::cat_file::Batch::open(&self.repo)?);
+        if blobs.is_none() {
+            *blobs = Some(crate::git::cat_file::Batch::open(&self.repo)?);
         }
-        let blobs = self.blobs.as_mut().expect("just opened");
-        git::read(&self.repo, blobs, file, version)
+        git::read(
+            &self.repo,
+            blobs.as_mut().expect("just opened"),
+            file,
+            version,
+        )
     }
 
     /// Reads raw bytes at a revision for verification.
@@ -29,9 +37,12 @@ impl Repository {
         rev: &str,
         path: &RepoPath,
     ) -> crate::Result<Option<Vec<u8>>> {
-        if self.blobs.is_none() {
-            self.blobs = Some(crate::git::cat_file::Batch::open(&self.repo)?);
+        let Source::Git { blobs, .. } = &mut self.source else {
+            return Ok(None);
+        };
+        if blobs.is_none() {
+            *blobs = Some(crate::git::cat_file::Batch::open(&self.repo)?);
         }
-        self.blobs.as_mut().expect("just opened").read(rev, path)
+        blobs.as_mut().expect("just opened").read(rev, path)
     }
 }
