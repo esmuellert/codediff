@@ -7,7 +7,7 @@ use loom::{Layout, Node, Row, RowProps, Scope, component, rsx};
 use ui::Theme;
 use ui::components::diff_viewer::{DiffViewer, DiffViewerProps};
 use ui::components::{Context, Explorer, Ui, UiProps};
-use ui::services::watcher::WatcherService;
+use ui::services::WatcherService;
 use ui::services::{DiffService, WorkPool};
 
 use crate::fake_services::{fake_diff, wait_pool};

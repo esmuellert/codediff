@@ -1,10 +1,10 @@
 //! Bridges between components and worker threads.
 
-pub mod diff;
-pub mod pool;
-pub mod syntax;
-pub mod vcs;
-pub mod watcher;
+mod diff;
+mod pool;
+mod syntax;
+mod vcs;
+mod watcher;
 
 pub use self::diff::DiffService;
 pub use self::pool::WorkPool;

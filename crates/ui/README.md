@@ -26,6 +26,7 @@ App
 - `VcsService` lists changed files, lists commits, searches history, and stages or unstages paths on the shared `WorkPool`, preserving synchronous Frame-0 cache reads for prefetched commits and refs.
 - `DiffService` reads file contents and computes aligned diffs on the shared `WorkPool`, delivering into `loom::Resolver`.
 - `SyntaxService` highlights diffed files in chunks on the shared `WorkPool` into `loom::Observer<(DiffVersion, Vec<Vec<Span>>)>`.
+- Each service (`vcs`, `diff`, `syntax`, `watcher`) splits its `Send + Sync` worker-thread backend (`mod.rs`) from its single-threaded Loom UI hooks (`hooks.rs`).
 - `WatcherService` multicasts `watcher::Refresh` values directly from the filesystem watcher thread into subscribed `loom::Observer<Refresh>` handles.
 
 The UI thread never runs Git or computes a diff while painting. Background threads deliver directly into `loom` promises and observables, waking `loom::run` natively and marking only the target component's scope dirty. Selecting another file or directory invalidates the previous effect's liveness flag so worker threads skip superseded work immediately.
