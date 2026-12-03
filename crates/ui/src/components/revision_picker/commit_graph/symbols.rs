@@ -22,6 +22,15 @@ pub enum SymbolSet {
     BranchDrawing,
 }
 
+impl SymbolSet {
+    pub fn fade_glyph(self) -> &'static str {
+        match self {
+            Self::BranchDrawing => "\u{f5d2}",
+            Self::BoxDrawing => "┈",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphCell {
     pub node: &'static str,
@@ -151,10 +160,7 @@ impl CommitGraph {
         }
 
         let pipe_limit = max_cells - 1;
-        let fade_glyph = match symbol_set {
-            SymbolSet::BranchDrawing => "\u{f5d2}",
-            SymbolSet::BoxDrawing => "┈",
-        };
+        let fade_glyph = symbol_set.fade_glyph();
         let is_merge = commits
             .get(index)
             .is_some_and(|commit| commit.parents.len() > 1);
