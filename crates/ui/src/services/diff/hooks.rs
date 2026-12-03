@@ -4,10 +4,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use diff::DiffContent;
-use file_types::{DiffVersion, File};
+use file_types::File;
 use loom::{Scope, promise, use_effect, use_ref, use_state};
 
-use super::{DiffKey, DiffService, refresh_affects_sides};
+use super::{DiffKey, DiffService};
 use crate::services::WatcherService;
 
 impl DiffService {
@@ -23,7 +23,7 @@ impl DiffService {
         let selected_file = use_ref(scope, || None::<Rc<File>>);
         selected_file.current().clone_from(&selected);
 
-        let key = selected.as_deref().map(DiffKey::of);
+        let key = selected.as_deref().map(DiffKey::from);
         let (loaded, set_loaded) =
             use_state(
                 scope,
@@ -92,12 +92,7 @@ impl DiffService {
 }
 
 fn refresh_affects_file(refresh: watcher::Refresh, file: &File) -> bool {
-    refresh_affects_sides(
-        file.path_of_version(DiffVersion::Original).is_some(),
-        file.path_of_version(DiffVersion::Modified).is_some(),
-        &file.revs(),
-        refresh,
-    )
+    DiffKey::from(file).matches_refresh(refresh)
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ mod hooks;
 
 pub use self::hooks::SideSpans;
 
-/// Lines highlighted synchronously on the diff worker before the first frame.
+/// Lines highlighted synchronously on Frame 0 before background chunking.
 const INITIAL_PREFIX_LINES: usize = 250;
 
 /// Lines highlighted before the interface is told.
@@ -62,9 +62,23 @@ impl SyntaxService {
         }
     }
 
-    /// Highlights up to [`INITIAL_PREFIX_LINES`] per side synchronously and stores
-    /// the result in `self.cache`.
-    pub(super) fn warm_prefix(&self, content: &Arc<DiffContent>) {
+    fn cached_or_prefix(&self, content: &Arc<DiffContent>) -> ([Vec<Vec<Span>>; 2], bool) {
+        let key = ContentKey(Arc::clone(content));
+        if let Some(entry) = self.cache.lock().unwrap().get(&key) {
+            return (entry.spans.clone(), entry.complete);
+        }
+        let (spans, complete) = self.highlight_prefix(content);
+        self.cache.lock().unwrap().insert(
+            key,
+            CachedSpans {
+                spans: spans.clone(),
+                complete,
+            },
+        );
+        (spans, complete)
+    }
+
+    fn highlight_prefix(&self, content: &DiffContent) -> ([Vec<Vec<Span>>; 2], bool) {
         let mut spans = [Vec::new(), Vec::new()];
         let mut complete = true;
 
@@ -101,19 +115,7 @@ impl SyntaxService {
             }
         }
 
-        self.cache.lock().unwrap().insert(
-            ContentKey(Arc::clone(content)),
-            CachedSpans { spans, complete },
-        );
-    }
-
-    fn cached_spans(&self, content: &Arc<DiffContent>) -> Option<([Vec<Vec<Span>>; 2], bool)> {
-        let key = ContentKey(Arc::clone(content));
-        self.cache
-            .lock()
-            .unwrap()
-            .get(&key)
-            .map(|entry| (entry.spans.clone(), entry.complete))
+        (spans, complete)
     }
 
     fn highlight(
@@ -134,15 +136,17 @@ impl SyntaxService {
                 let Some((path, text)) = side_text(&content, side) else {
                     continue;
                 };
-                if !highlight_side(
-                    &engine,
-                    &palette,
+                let highlighter = Highlighter {
+                    engine: &engine,
+                    palette: &palette,
+                };
+                if !highlighter.highlight_side(
+                    side,
                     path,
                     &text,
                     skip_lines[side as usize],
                     &mut full[side as usize],
-                    || observer.is_wanted(),
-                    |lines| observer.next((side, lines)),
+                    &observer,
                 ) {
                     return;
                 }
@@ -169,48 +173,53 @@ fn side_text(content: &DiffContent, side: DiffVersion) -> Option<(&str, Arc<Vec<
     Some((path.as_str(), text))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn highlight_side(
-    engine: &Engine,
-    palette: &Palette,
-    path: &str,
-    text: &[String],
-    mut skip: usize,
-    full_out: &mut Vec<Vec<Span>>,
-    mut is_alive: impl FnMut() -> bool,
-    mut deliver: impl FnMut(Vec<Vec<Span>>) -> bool,
-) -> bool {
-    let Some(last_line) = (text.len() as u32).checked_sub(1) else {
-        return true;
-    };
-    let clues = Clues::new(path, text.first().map(String::as_str));
-    let Some(grammar) = engine.find(clues, text.len()) else {
-        return true;
-    };
-    let mut reading = Highlighted::new(engine, grammar, palette, text);
-    while !reading.finished() {
-        if !is_alive() {
-            return false;
-        }
-        let from = reading.get_lines_coloured();
-        let to = from.saturating_add(CHUNK_LINES - 1).min(last_line);
-        let mut lines = Vec::new();
-        reading.read_colours_to_line(engine, palette, to, text, &mut lines);
-        if lines.is_empty() {
+struct Highlighter<'a> {
+    engine: &'a Engine,
+    palette: &'a Palette,
+}
+
+impl Highlighter<'_> {
+    fn highlight_side(
+        &self,
+        side: DiffVersion,
+        path: &str,
+        text: &[String],
+        mut skip: usize,
+        full_out: &mut Vec<Vec<Span>>,
+        observer: &Observer<(DiffVersion, Vec<Vec<Span>>)>,
+    ) -> bool {
+        let Some(last_line) = (text.len() as u32).checked_sub(1) else {
             return true;
-        }
-        full_out.extend(lines.iter().cloned());
-        if skip > 0 {
-            if lines.len() <= skip {
-                skip -= lines.len();
-                continue;
+        };
+        let clues = Clues::new(path, text.first().map(String::as_str));
+        let Some(grammar) = self.engine.find(clues, text.len()) else {
+            return true;
+        };
+        let mut reading = Highlighted::new(self.engine, grammar, self.palette, text);
+        while !reading.finished() {
+            if !observer.is_wanted() {
+                return false;
             }
-            lines = lines.split_off(skip);
-            skip = 0;
+            let from = reading.get_lines_coloured();
+            let to = from.saturating_add(CHUNK_LINES - 1).min(last_line);
+            let mut lines = Vec::new();
+            reading.read_colours_to_line(self.engine, self.palette, to, text, &mut lines);
+            if lines.is_empty() {
+                return true;
+            }
+            full_out.extend(lines.iter().cloned());
+            if skip > 0 {
+                if lines.len() <= skip {
+                    skip -= lines.len();
+                    continue;
+                }
+                lines = lines.split_off(skip);
+                skip = 0;
+            }
+            if !observer.next((side, lines)) {
+                return false;
+            }
         }
-        if !deliver(lines) {
-            return false;
-        }
+        true
     }
-    true
 }
