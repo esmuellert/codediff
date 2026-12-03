@@ -4,6 +4,8 @@
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use ratatui::layout::Rect;
 
@@ -12,6 +14,63 @@ use crate::frame::FrameNode;
 use crate::hook::{EffectRun, Hooks};
 use crate::node::{NodeHandle, Part};
 use crate::scope::{Mounted, ScopeId, Scopes};
+
+pub(crate) type Delivery = Box<dyn FnOnce() + Send>;
+
+type WakeFn = Box<dyn Fn() + Send + Sync>;
+
+struct InboxInner {
+    queue: Vec<Delivery>,
+    waker: Option<WakeFn>,
+}
+
+/// Cross-thread delivery queue with coalesced wakeup notifications.
+pub(crate) struct Inbox {
+    pending: AtomicBool,
+    inner: Mutex<InboxInner>,
+}
+
+impl Inbox {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            pending: AtomicBool::new(false),
+            inner: Mutex::new(InboxInner {
+                queue: Vec::new(),
+                waker: None,
+            }),
+        })
+    }
+
+    pub fn send(&self, delivery: Delivery) -> bool {
+        let mut inner = self.inner.lock().expect("inbox mutex");
+        inner.queue.push(delivery);
+        if !self.pending.swap(true, Ordering::AcqRel)
+            && let Some(waker) = inner.waker.as_ref()
+        {
+            waker();
+        }
+        true
+    }
+
+    pub fn is_nonempty(&self) -> bool {
+        !self.inner.lock().expect("inbox mutex").queue.is_empty()
+    }
+
+    pub fn take(&self) -> Vec<Delivery> {
+        self.pending.store(false, Ordering::Release);
+        std::mem::take(&mut self.inner.lock().expect("inbox mutex").queue)
+    }
+
+    pub fn set_waker(&self, waker: Option<WakeFn>) {
+        let mut inner = self.inner.lock().expect("inbox mutex");
+        inner.waker = waker;
+        if self.pending.load(Ordering::Acquire)
+            && let Some(waker) = inner.waker.as_ref()
+        {
+            waker();
+        }
+    }
+}
 
 pub(crate) struct Runtime {
     pub scopes: Scopes,
@@ -34,8 +93,13 @@ pub(crate) struct Runtime {
     /// Effects waiting for layout to finish, run before paint.
     pub layout_effects: Vec<EffectRun>,
     /// Which effect slot is open, so `promise` and `observable` know their
-    /// address. `None` outside an effect body.
-    pub running_effect: Option<(ScopeId, u16, u64)>,
+    /// address and liveness flag. `None` outside an effect body.
+    pub running_effect: Option<(ScopeId, u16, u64, Arc<AtomicBool>)>,
+    /// Cross-thread delivery queue for `Resolver` and `Observer`.
+    pub inbox: Arc<Inbox>,
+    /// Registered worker reply callbacks owned by active effect runs.
+    pub receivers: HashMap<u64, Box<dyn std::any::Any>>,
+    pub next_receiver_id: u64,
     /// How many component functions ran during the last frame.
     pub renders: usize,
     /// How many times a component of each name has run, for tests.
@@ -70,6 +134,9 @@ impl Runtime {
             effects: Vec::new(),
             layout_effects: Vec::new(),
             running_effect: None,
+            inbox: Inbox::new(),
+            receivers: HashMap::new(),
+            next_receiver_id: 0,
             renders: 0,
             renders_by_name: HashMap::new(),
             rounds: 0,
@@ -88,8 +155,9 @@ impl Runtime {
             props: part.props,
             render: part.render,
             props_equal: part.props_equal,
-            produced: Vec::new(),
+            produced: Rc::new(Vec::new()),
             dirty: true,
+            child_dirty: false,
             renders: 0,
             reads: Vec::new(),
         });
@@ -135,8 +203,16 @@ impl Runtime {
             self.unmount_subtree(child);
         }
 
+        let mut cleanups = Vec::new();
+        let mut stale_receivers = Vec::new();
         if let Some(hooks) = self.hooks.remove(&id) {
-            hooks.cleanup();
+            hooks.retire(&mut cleanups, &mut stale_receivers);
+        }
+        for receiver_id in stale_receivers {
+            self.receivers.remove(&receiver_id);
+        }
+        for undo in cleanups {
+            undo();
         }
         self.offers.remove(&id);
         self.dirty.retain(|&d| d != id);
@@ -159,21 +235,23 @@ impl Runtime {
         self.scopes.is_alive(id)
     }
 
-    /// Marks a scope and its ancestors for the next frame.
+    /// Marks `id` dirty and sets `child_dirty` along its clean ancestors so
+    /// reconciliation walks straight down to `id` without re-running parents or
+    /// clean siblings.
     pub fn mark(&mut self, id: ScopeId) {
-        if !self.scopes.is_alive(id) {
+        let Some(target) = self.scopes.get_mut(id) else {
             return;
-        }
-        let mut at = Some(id);
+        };
+        target.dirty = true;
+        let mut at = target.parent;
         while let Some(scope) = at {
             let Some(mounted) = self.scopes.get_mut(scope) else {
                 break;
             };
-            if mounted.dirty && scope != id {
-                // Everything above is marked already.
+            if mounted.child_dirty {
                 break;
             }
-            mounted.dirty = true;
+            mounted.child_dirty = true;
             at = mounted.parent;
         }
         if !self.dirty.contains(&id) {
@@ -201,7 +279,7 @@ impl Runtime {
     }
 
     pub fn needs_draw(&self) -> bool {
-        !self.dirty.is_empty()
+        !self.dirty.is_empty() || self.inbox.is_nonempty()
     }
 
     pub fn area_of(&self, node: NodeHandle) -> Rect {
@@ -269,5 +347,58 @@ impl Runtime {
             .iter()
             .find(|p| p.scope == node.scope && p.nth == node.nth)
             .map(|p| &p.listeners)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn rapid_background_deliveries_coalesce_wakeups_until_next_frame() {
+        let inbox = Inbox::new();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_for_cb = Arc::clone(&wakes);
+        inbox.set_waker(Some(Box::new(move || {
+            wakes_for_cb.fetch_add(1, Ordering::SeqCst);
+        })));
+
+        let worker = Arc::clone(&inbox);
+        let sender = Arc::clone(&inbox);
+        thread::spawn(move || {
+            for _ in 0..50 {
+                assert!(worker.send(Box::new(|| {})));
+            }
+        })
+        .join()
+        .unwrap();
+
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            1,
+            "50 deliveries before a frame must coalesce into a single wakeup"
+        );
+        assert!(inbox.is_nonempty());
+        assert_eq!(inbox.take().len(), 50);
+        assert!(!inbox.is_nonempty());
+
+        // After draining the frame, the next background delivery wakes again once.
+        thread::spawn(move || {
+            for _ in 0..10 {
+                assert!(sender.send(Box::new(|| {})));
+            }
+        })
+        .join()
+        .unwrap();
+
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            2,
+            "deliveries after a frame must trigger a fresh coalesced wakeup"
+        );
+        assert_eq!(inbox.take().len(), 10);
     }
 }

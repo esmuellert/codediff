@@ -1,22 +1,20 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx, use_ref};
-use syntax::Span;
 use ui::Theme;
 use ui::components::diff_viewer::{DiffViewerContainer, DiffViewerContainerProps, ScrollPosition};
 use ui::components::{Context, Ui};
 
-use crate::fake_services::highlighted;
+use crate::fake_services::wait_pool;
 
 #[component]
 fn SingleFile(
     scope: &mut Scope,
     content: Arc<diff::DiffContent>,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
     wrap: bool,
     compact: bool,
 ) -> Node {
@@ -42,7 +40,6 @@ fn SingleFile(
     rsx! {
         DiffViewerContainer {
             content: Some(Arc::clone(content)),
-            colours: colours.clone(),
             viewer_mode: file_types::ViewerMode::Single,
             scroll_position: active_state,
             wrap: *wrap,
@@ -66,12 +63,12 @@ fn named_file(path: &str, deleted: bool) -> file_types::File {
     }
 }
 
-fn harness_with_colours(
+fn harness_with_syntax(
     lines: Vec<String>,
     deleted: bool,
     width: u16,
     height: u16,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
+    syntax: Option<Rc<ui::services::SyntaxService>>,
 ) -> Harness {
     let file = file(deleted);
     let content = Arc::new(diff::DiffContent::SingleFile(diff::SingleFile {
@@ -80,7 +77,6 @@ fn harness_with_colours(
     }));
     Harness::new::<SingleFile>(
         SingleFileProps {
-            colours,
             content,
             wrap: true,
             compact: false,
@@ -90,12 +86,13 @@ fn harness_with_colours(
     )
     .provide::<Ui>(Context {
         theme: Rc::new(Theme::DARK),
+        syntax,
         ..Context::default()
     })
 }
 
 fn harness(lines: Vec<String>, deleted: bool, width: u16, height: u16) -> Harness {
-    harness_with_colours(lines, deleted, width, height, Arc::default())
+    harness_with_syntax(lines, deleted, width, height, None)
 }
 
 fn harness_unwrapped(lines: Vec<String>, deleted: bool, width: u16, height: u16) -> Harness {
@@ -106,7 +103,6 @@ fn harness_unwrapped(lines: Vec<String>, deleted: bool, width: u16, height: u16)
     }));
     let mut harness = Harness::new::<SingleFile>(
         SingleFileProps {
-            colours: Arc::default(),
             content,
             wrap: false,
             compact: false,
@@ -171,7 +167,6 @@ fn toggling_wrap_preserves_the_current_terminal_line() {
     }));
     let mut harness = Harness::new::<SingleFile>(
         SingleFileProps {
-            colours: Arc::default(),
             content: Arc::clone(&content),
             wrap: true,
             compact: false,
@@ -190,7 +185,6 @@ fn toggling_wrap_preserves_the_current_terminal_line() {
         .force_draw();
 
     harness.set_props::<SingleFile>(SingleFileProps {
-        colours: Arc::default(),
         content,
         wrap: false,
         compact: false,
@@ -248,12 +242,10 @@ fn added_and_deleted_files_have_no_diff_background() {
 
 #[test]
 fn syntax_service_colours_the_present_side() {
-    let colours = highlighted(diff::DiffContent::SingleFile(diff::SingleFile {
-        file: file(false),
-        lines: Arc::new(vec!["fn main() {}".into()]),
-    }));
-    let mut harness = harness_with_colours(vec!["fn main() {}".into()], false, 30, 2, colours);
-    harness.force_draw().force_draw();
+    let pool = ui::services::WorkPool::new();
+    let syntax = Rc::new(ui::services::SyntaxService::new(pool.clone()));
+    let mut harness = harness_with_syntax(vec!["fn main() {}".into()], false, 30, 2, Some(syntax));
+    wait_pool(&pool, &mut harness);
 
     assert_ne!(harness.style_at(4, 0).fg, Theme::DARK.normal.fg);
     assert_eq!(harness.style_at(4, 0).bg, Theme::DARK.normal.bg);
@@ -308,7 +300,6 @@ fn each_file_restores_its_position() {
     }));
     let mut harness = Harness::new::<SingleFile>(
         SingleFileProps {
-            colours: Arc::default(),
             content: first.clone(),
             wrap: true,
             compact: false,
@@ -327,7 +318,6 @@ fn each_file_restores_its_position() {
     assert!(harness.screen_line(0).contains("first 04"));
 
     harness.set_props::<SingleFile>(SingleFileProps {
-        colours: Arc::default(),
         content: second.clone(),
         wrap: true,
         compact: false,
@@ -337,7 +327,6 @@ fn each_file_restores_its_position() {
     harness.press(crokey::key!(j)).force_draw();
 
     harness.set_props::<SingleFile>(SingleFileProps {
-        colours: Arc::default(),
         content: first,
         wrap: true,
         compact: false,

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use file_types::File;
 use loom::{
     Bubble, Column, ColumnProps, Layout, Listeners, Node, Row, RowProps, Scope, component,
-    crokey::key, rsx, use_exit, use_memo, use_state,
+    crokey::key, rsx, use_effect, use_exit, use_memo, use_state,
 };
 
 use super::border::{Border, BorderProps};
@@ -51,6 +51,10 @@ pub fn App(
         configured_theme(&theme_name)
     });
     let branch_drawing = *use_memo(scope, (), cached_branch_drawing);
+    let vcs_for_prefetch = Rc::clone(vcs);
+    use_effect(scope, (), move || {
+        vcs_for_prefetch.prefetch_commits();
+    });
 
     let exit = use_exit(scope);
     let explorer_width = config.ui.explorer_width;
@@ -58,6 +62,12 @@ pub fn App(
     let range_for_keys = revision_range.clone();
 
     let keys = Listeners::new().on_key(move |k| {
+        #[cfg(debug_assertions)]
+        if k == key!(f5) {
+            crate::request_rebuild();
+            exit();
+            return Bubble::Stop;
+        }
         if picking.is_some() && (k == key!(esc) || keybindings_for_keys.matches(Action::Quit, k)) {
             set_picking.set(None);
             return Bubble::Stop;

@@ -9,8 +9,8 @@ use std::rc::Rc;
 use file_types::{File, RepoPath, Rev, Revs};
 use loom::{
     Bubble, Column, ColumnProps, Layout, Listeners, Node as LoomNode, Scope, Scroll, ScrollOffset,
-    ScrollProps, Text, TextProps, component, rsx, use_context, use_effect, use_exit, use_measure,
-    use_memo, use_ref, use_scroll, use_state,
+    ScrollProps, Text, TextProps, component, promise, rsx, use_context, use_effect, use_exit,
+    use_measure, use_memo, use_ref, use_scroll, use_state,
 };
 
 use self::build::{Node, grouped_list, grouped_tree};
@@ -32,68 +32,46 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
     let (list_error, set_list_error) = use_state(scope, || None::<String>);
     let revision_range = ctx.revision_range.clone();
     let vcs = ctx.vcs.as_ref().map(Rc::clone);
-    let watcher = ctx.watcher.as_ref().map(Rc::clone);
     // A change on disk lists the files again; the previous list is dropped.
-    let (refreshes, set_refreshes) = use_state(scope, || 0u32);
     let revision_range_for_watcher = revision_range.clone();
-    use_effect(scope, revision_range_for_watcher.clone(), move || {
-        let Some(watcher) = watcher else {
-            return;
-        };
-        watcher.subscribe(move |refresh: watcher::Refresh| {
-            if refresh_affects_listing(refresh, &revision_range_for_watcher) {
-                set_refreshes.update(|refreshes| *refreshes += 1);
-            }
-        });
-    });
+    let refreshes = crate::services::WatcherService::use_refresh(
+        scope,
+        ctx.watcher.as_ref(),
+        revision_range.clone(),
+        move |refresh| refresh_affects_listing(refresh, &revision_range_for_watcher),
+    );
     let revision_range_to_list = revision_range.clone();
     let vcs_for_list = vcs.clone();
-    let listing = use_memo(scope, (revision_range.clone(), refreshes), move || {
-        vcs_for_list.map(|vcs| vcs.list_files(revision_range_to_list))
-    });
-    let listing_ready = listing
-        .as_ref()
-        .as_ref()
-        .is_some_and(crate::services::Resource::is_ready);
-    use_effect(
-        scope,
-        (revision_range, refreshes, listing_ready),
-        move || {
-            let Some(result) = listing
-                .as_ref()
-                .as_ref()
-                .and_then(crate::services::Resource::take)
-            else {
-                return;
-            };
-            match result {
-                Ok(listed) => {
-                    set_list_error.set(None);
-                    let matching_files = Rc::new(listed);
-                    if let Some(set_file) = set_file {
-                        let files_for_selection = Rc::clone(&matching_files);
-                        set_file.update(|selected| {
-                            *selected =
-                                matching_selected_file(selected.take(), &files_for_selection);
-                        });
-                    }
-                    if let Some(set_directory) = set_directory {
-                        let files_for_selection = Rc::clone(&matching_files);
-                        set_directory.update(|selected| {
-                            *selected = matching_selected_directory(
-                                selected.as_ref(),
-                                &files_for_selection,
-                            );
-                        });
-                    }
-                    set_files.set(matching_files);
+    use_effect(scope, (revision_range, refreshes), move || {
+        let Some(vcs) = vcs_for_list else {
+            return;
+        };
+        let (resolver, reply) = promise::<Result<Vec<File>, String>>();
+        reply.then(move |result| match result {
+            Ok(listed) => {
+                set_list_error.set(None);
+                let matching_files = Rc::new(listed);
+                if let Some(set_file) = set_file {
+                    let files_for_selection = Rc::clone(&matching_files);
+                    set_file.update(|selected| {
+                        *selected = matching_selected_file(selected.take(), &files_for_selection);
+                    });
                 }
-                Err(error) => {
-                    set_list_error.set(Some(error));
+                if let Some(set_directory) = set_directory {
+                    let files_for_selection = Rc::clone(&matching_files);
+                    set_directory.update(|selected| {
+                        *selected =
+                            matching_selected_directory(selected.as_ref(), &files_for_selection);
+                    });
                 }
+                set_files.set(matching_files);
             }
-        },
-    );
+            Err(error) => {
+                set_list_error.set(Some(error));
+            }
+        });
+        vcs.list_files(revision_range_to_list, resolver);
+    });
 
     let (selected_line, set_selected_line) = use_state(scope, || 0u32);
     let (folded, set_folded) = use_state(scope, HashSet::<String>::new);

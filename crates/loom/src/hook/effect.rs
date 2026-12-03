@@ -1,6 +1,8 @@
 //! Work to do after the frame, and work to do after layout but before paint.
 
 use std::any::Any;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{Slot, use_hook};
 use crate::scope::{Scope, ScopeId};
@@ -14,6 +16,12 @@ pub(crate) struct EffectSlot {
     /// Bumped each time the effect runs, so a reply from the previous run is
     /// refused.
     pub generation: u64,
+    /// Shared liveness flag for the current run of this effect. Flipped to
+    /// `false` as soon as the effect re-queues or its scope unmounts so worker
+    /// threads can abort early without acquiring a lock.
+    pub active: Arc<AtomicBool>,
+    /// Worker reply slots registered during the current effect run.
+    pub receivers: Vec<u64>,
 }
 
 /// One effect the frame has queued but not yet run.
@@ -21,6 +29,7 @@ pub(crate) struct EffectRun {
     pub scope: ScopeId,
     pub slot: u16,
     pub generation: u64,
+    pub active: Arc<AtomicBool>,
     pub run: EffectFn,
 }
 
@@ -96,7 +105,7 @@ where
     };
     let deps_cell = std::cell::Cell::new(Some(deps));
 
-    let generation = use_hook(
+    let scheduled = use_hook(
         scope,
         kind,
         || {
@@ -105,6 +114,8 @@ where
                 deps: Box::new(deps),
                 cleanup: None,
                 generation: 0,
+                active: Arc::new(AtomicBool::new(false)),
+                receivers: Vec::new(),
             };
             if before_paint {
                 Slot::LayoutEffect(slot)
@@ -122,7 +133,9 @@ where
                 // and the effect runs.
                 None => {
                     effect.generation += 1;
-                    Some(effect.generation)
+                    let active = Arc::new(AtomicBool::new(true));
+                    effect.active = Arc::clone(&active);
+                    Some((effect.generation, active))
                 }
                 Some(next) => {
                     let same = effect
@@ -134,19 +147,25 @@ where
                     } else {
                         effect.deps = Box::new(next);
                         effect.generation += 1;
-                        Some(effect.generation)
+                        effect.active.store(false, Ordering::Release);
+                        let active = Arc::new(AtomicBool::new(true));
+                        effect.active = Arc::clone(&active);
+                        Some((effect.generation, active))
                     }
                 }
             }
         },
     );
 
-    let Some(generation) = generation else { return };
+    let Some((generation, active)) = scheduled else {
+        return;
+    };
 
     let queued = EffectRun {
         scope: id,
         slot: index,
         generation,
+        active,
         run: Box::new(move || run().into_cleanup()),
     };
 

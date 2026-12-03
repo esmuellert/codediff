@@ -2,17 +2,18 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use ratatui::buffer::Buffer as Cells;
 use ratatui::layout::Rect;
 
 use crate::component::Component;
 use crate::node::Part;
-use crate::runtime::Runtime;
+use crate::runtime::{Inbox, Runtime};
 use crate::scope::ScopeId;
 
-/// The runtime the application owns. Single-threaded by construction: every
-/// handle into it holds an `Rc` or reaches it through a thread-local.
+/// The runtime the application owns. Single-threaded on the UI side, with a
+/// cross-thread inbox that `Resolver` and `Observer` deliver into.
 pub struct Tree {
     runtime: Rc<RefCell<Runtime>>,
     area: Rect,
@@ -62,6 +63,13 @@ impl Tree {
         });
     }
 
+    /// Drains pending cross-thread `Resolver` and `Observer` deliveries on the
+    /// UI thread without painting a frame.
+    pub fn flush(&mut self) {
+        let runtime = Rc::clone(&self.runtime);
+        crate::current::enter(&runtime, || crate::frame::flush_inbox(&runtime));
+    }
+
     /// Reconciles, lays out, paints, and runs effects.
     pub fn draw(&mut self, cells: &mut Cells, area: Rect) {
         if area != self.area {
@@ -76,15 +84,22 @@ impl Tree {
     /// listener stopped it.
     pub fn press(&mut self, key: crokey::KeyCombination) -> bool {
         let runtime = Rc::clone(&self.runtime);
-        crate::current::enter(&runtime, || crate::event::route_key(&runtime, key))
+        crate::current::enter(&runtime, || {
+            crate::frame::flush_inbox(&runtime);
+            crate::event::route_key(&runtime, key)
+        })
     }
 
     pub fn mouse(&mut self, event: crossterm::event::MouseEvent) -> bool {
         let runtime = Rc::clone(&self.runtime);
-        crate::current::enter(&runtime, || crate::event::route_mouse(&runtime, event))
+        crate::current::enter(&runtime, || {
+            crate::frame::flush_inbox(&runtime);
+            crate::event::route_mouse(&runtime, event)
+        })
     }
 
-    /// Whether anything has been marked for redraw since the last `draw`.
+    /// Whether anything has been marked for redraw or queued in the inbox since
+    /// the last `draw`.
     pub fn needs_draw(&self) -> bool {
         self.runtime.borrow().needs_draw()
     }
@@ -108,6 +123,10 @@ impl Tree {
 
     pub fn focused_scope(&self) -> Option<ScopeId> {
         self.runtime.borrow().focused.map(|node| node.scope)
+    }
+
+    pub(crate) fn inbox(&self) -> Arc<Inbox> {
+        Arc::clone(&self.runtime.borrow().inbox)
     }
 
     pub(crate) fn runtime(&self) -> &Rc<RefCell<Runtime>> {

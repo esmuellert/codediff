@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use diff::DiffContent;
 use file_types::ViewerMode;
@@ -10,7 +10,6 @@ use loom::{
     Basis, Bubble, Column, ColumnProps, Layout, Listeners, Node, Row, RowProps, Scope, Text,
     TextProps, component, rsx, use_context, use_measure, use_memo, use_scroll,
 };
-use syntax::Span;
 
 use super::container::{DiffGeometry, DiffVisibleRange, diff_geometry};
 use super::inline::{Inline, InlineProps, inline_geometry};
@@ -19,6 +18,7 @@ use super::single_file::{SingleFile, SingleFileProps, single_file_geometry};
 use crate::components::border::{Border, BorderProps};
 use crate::components::context::Ui;
 use crate::keybindings::Action;
+use crate::services::SyntaxService;
 
 pub(super) fn card_height(
     content: &DiffContent,
@@ -89,13 +89,14 @@ fn horizontal_listeners(scope: &mut Scope, scroll: loom::ScrollHandle) -> Listen
 pub fn DiffCard(
     scope: &mut Scope,
     content: Arc<DiffContent>,
-    colours: Arc<Mutex<[Vec<Vec<Span>>; 2]>>,
     viewer_mode: ViewerMode,
     wrap: bool,
     height: Option<u16>,
     auto_focus: bool,
 ) -> Node {
-    let theme = *use_context::<Ui>(scope).theme;
+    let ctx = use_context::<Ui>(scope);
+    let theme = *ctx.theme;
+    let colours = SyntaxService::use_spans(scope, ctx.syntax.as_ref(), Some(content));
     let viewer_mode = *viewer_mode;
     let wrap = *wrap;
     let (node_ref, size) = use_measure(scope);
@@ -132,7 +133,7 @@ pub fn DiffCard(
             Inline {
                 key: content_id,
                 content: Arc::clone(content),
-                colours: Arc::clone(colours),
+                colours: Rc::clone(&colours),
                 geometry: Rc::clone(geometry),
                 viewport: visible_range,
                 auto_focus: *auto_focus,
@@ -142,7 +143,7 @@ pub fn DiffCard(
             SideBySide {
                 key: content_id,
                 content: Arc::clone(content),
-                colours: Arc::clone(colours),
+                colours: Rc::clone(&colours),
                 geometry: Rc::clone(geometry),
                 viewport: visible_range,
                 auto_focus: *auto_focus,
@@ -152,7 +153,7 @@ pub fn DiffCard(
             SingleFile {
                 key: content_id,
                 content: Arc::clone(content),
-                colours: Arc::clone(colours),
+                colours: Rc::clone(&colours),
                 geometry: Rc::clone(geometry),
                 viewport: visible_range,
                 auto_focus: *auto_focus,

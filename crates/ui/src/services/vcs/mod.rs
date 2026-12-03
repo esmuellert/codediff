@@ -1,13 +1,15 @@
 //! Runs repository queries and staging on the shared [`WorkPool`].
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use file_types::{File, RepoPath, Rev, Revs};
+use loom::Resolver;
 use vcs::{Commit, CommitOrder, CommitScope, Repository, RevisionRange, find_commit};
 
-use super::{Resource, WorkPool};
+use super::WorkPool;
+
+mod hooks;
 
 const PREFETCH_COMMIT_LIMIT: usize = 501;
 
@@ -66,12 +68,12 @@ struct StageQueue {
 }
 
 /// Lists changed files, lists commits, searches history, and toggles staging on a [`WorkPool`].
+#[derive(Clone)]
 pub struct VcsService {
     pool: WorkPool,
     repo: Arc<Repository>,
     cache: Arc<Mutex<CommitCache>>,
     stage_queue: Arc<Mutex<StageQueue>>,
-    search_gen: Arc<AtomicU64>,
 }
 
 impl VcsService {
@@ -82,7 +84,6 @@ impl VcsService {
             repo: Arc::new(repo),
             cache: Arc::new(Mutex::new(CommitCache::default())),
             stage_queue: Arc::new(Mutex::new(StageQueue::default())),
-            search_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -95,119 +96,162 @@ impl VcsService {
         Self::new(pool, Repository::fake(list_files, list_commits))
     }
 
-    pub fn list_files(&self, range: RevisionRange) -> Resource<Vec<File>> {
-        let repo = Arc::clone(&self.repo);
-        self.pool.compute(move || {
-            tracing::info!("listing files");
-            let files = repo.get_changed_files(&range, &[]).map_err(|e| match e {
-                vcs::Error::Fake(msg) => msg,
-                other => format!(
-                    "{:#}",
-                    anyhow::Error::new(other).context("listing changed files and line counts")
-                ),
-            })?;
-            tracing::info!(count = files.len(), "listed files");
-            Ok(files)
-        })
+    fn cached_commits(&self, scope: CommitScope, skip: usize, limit: usize) -> Option<Vec<Commit>> {
+        (skip == 0)
+            .then(|| self.cache.lock().unwrap().read_page(scope, limit))
+            .flatten()
     }
 
+    /// Reads prefetched repository refs synchronously on Frame 0 when cached.
+    fn cached_refs(&self) -> Option<Vec<Commit>> {
+        self.cache.lock().unwrap().refs.clone()
+    }
+
+    /// Resolves `revs` synchronously on Frame 0 when every revision is already cached.
+    fn cached_resolved_commits(&self, revs: &[String]) -> Option<Vec<Commit>> {
+        self.cache.lock().unwrap().resolve(revs)
+    }
+
+    fn spawn_query<T: Send + 'static>(
+        &self,
+        resolver: Resolver<Result<T, String>>,
+        compute: impl FnOnce(&Repository) -> Result<T, String> + Send + 'static,
+    ) {
+        let repo = Arc::clone(&self.repo);
+        self.pool.spawn(move || {
+            if !resolver.is_wanted() {
+                return;
+            }
+            let _ = resolver.resolve(compute(&repo));
+        });
+    }
+
+    fn spawn_prefetch<T: Send + 'static>(
+        &self,
+        epoch: u64,
+        compute: impl FnOnce(&Repository) -> vcs::Result<T> + Send + 'static,
+        store: impl FnOnce(&mut CommitCache, T) + Send + 'static,
+    ) {
+        let repo = Arc::clone(&self.repo);
+        let cache = Arc::clone(&self.cache);
+        self.pool.spawn_background(move || {
+            if let Ok(value) = compute(&repo) {
+                let mut guard = cache.lock().unwrap();
+                if guard.epoch == epoch {
+                    store(&mut guard, value);
+                }
+            }
+        });
+    }
+
+    /// Lists changed files on the normal queue and delivers into `resolver`.
+    pub fn list_files(&self, range: RevisionRange, resolver: Resolver<Result<Vec<File>, String>>) {
+        self.spawn_query(resolver, move |repo| {
+            tracing::info!("listing files");
+            repo.get_changed_files(&range, &[])
+                .map_err(|e| match e {
+                    vcs::Error::Fake(msg) => msg,
+                    other => format!(
+                        "{:#}",
+                        anyhow::Error::new(other).context("listing changed files and line counts")
+                    ),
+                })
+                .inspect(|files| tracing::info!(count = files.len(), "listed files"))
+        });
+    }
+
+    /// Lists commits on the normal queue and delivers into `resolver`.
     pub fn list_commits(
         &self,
         scope: CommitScope,
         skip: usize,
         limit: usize,
-    ) -> Resource<Vec<Commit>> {
-        let epoch = {
-            let guard = self.cache.lock().unwrap();
-            if skip == 0
-                && let Some(page) = guard.read_page(scope, limit)
-            {
-                return Resource::ready(Ok(page));
-            }
-            guard.epoch
-        };
-        let repo = Arc::clone(&self.repo);
+        resolver: Resolver<Result<Vec<Commit>, String>>,
+    ) {
+        if let Some(page) = self.cached_commits(scope, skip, limit) {
+            let _ = resolver.resolve(Ok(page));
+            return;
+        }
+        let epoch = self.cache.lock().unwrap().epoch;
         let cache = Arc::clone(&self.cache);
-        self.pool.compute(move || {
-            let commits = repo
+        self.spawn_query(resolver, move |repo| {
+            let result = repo
                 .list_commits(CommitOrder::Topological, scope, skip, limit)
-                .map_err(|e| format!("{e:#}"))?;
-            if skip == 0 {
+                .map_err(|e| format!("{e:#}"));
+            if skip == 0
+                && let Ok(commits) = &result
+            {
                 let mut guard = cache.lock().unwrap();
                 if guard.epoch == epoch {
-                    guard.store_page(scope, limit, &commits);
+                    guard.store_page(scope, limit, commits);
                 }
             }
-            Ok(commits)
-        })
+            result
+        });
     }
 
-    pub fn list_refs(&self) -> Resource<Vec<Commit>> {
-        let epoch = {
-            let guard = self.cache.lock().unwrap();
-            if let Some(refs) = guard.refs.clone() {
-                return Resource::ready(Ok(refs));
-            }
-            guard.epoch
-        };
-        let repo = Arc::clone(&self.repo);
+    /// Lists repository refs on the normal queue and delivers into `resolver`.
+    pub fn list_refs(&self, resolver: Resolver<Result<Vec<Commit>, String>>) {
+        if let Some(refs) = self.cached_refs() {
+            let _ = resolver.resolve(Ok(refs));
+            return;
+        }
+        let epoch = self.cache.lock().unwrap().epoch;
         let cache = Arc::clone(&self.cache);
-        self.pool.compute(move || {
-            let refs = repo.list_refs().map_err(|e| format!("{e:#}"))?;
-            let mut guard = cache.lock().unwrap();
-            if guard.epoch == epoch {
-                guard.refs = Some(refs.clone());
+        self.spawn_query(resolver, move |repo| {
+            let result = repo.list_refs().map_err(|e| format!("{e:#}"));
+            if let Ok(refs) = &result {
+                let mut guard = cache.lock().unwrap();
+                if guard.epoch == epoch {
+                    guard.refs = Some(refs.clone());
+                }
             }
-            Ok(refs)
-        })
+            result
+        });
     }
 
-    pub fn search_commits(&self, query: String, limit: usize) -> Resource<Vec<Commit>> {
-        let generation = self.search_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    /// Searches commits on the normal queue and delivers into `resolver`.
+    pub fn search_commits(
+        &self,
+        query: String,
+        limit: usize,
+        resolver: Resolver<Result<Vec<Commit>, String>>,
+    ) {
         let trimmed = query.trim();
         if limit == 0 || trimmed.is_empty() {
-            return Resource::ready(Ok(Vec::new()));
+            let _ = resolver.resolve(Ok(Vec::new()));
+            return;
         }
         let query = trimmed.to_owned();
-        let repo = Arc::clone(&self.repo);
-        let search_gen = Arc::clone(&self.search_gen);
-        self.pool.compute(move || {
-            if search_gen.load(Ordering::SeqCst) != generation {
-                return Ok(Vec::new());
-            }
+        self.spawn_query(resolver, move |repo| {
             repo.search_commits(&query, limit)
                 .map_err(|e| format!("{e:#}"))
-        })
+        });
     }
 
     pub fn prefetch_commits(&self) {
         let epoch = self.cache.lock().unwrap().epoch;
-        let repo = Arc::clone(&self.repo);
-        let cache = Arc::clone(&self.cache);
-        self.pool.spawn_background(move || {
-            if let Ok(commits) = repo.list_commits(
-                CommitOrder::Topological,
-                CommitScope::Smart,
-                0,
-                PREFETCH_COMMIT_LIMIT,
-            ) {
-                let mut guard = cache.lock().unwrap();
-                if guard.epoch == epoch {
-                    guard.store_page(CommitScope::Smart, PREFETCH_COMMIT_LIMIT, &commits);
-                }
-            }
-        });
-
-        let repo = Arc::clone(&self.repo);
-        let cache = Arc::clone(&self.cache);
-        self.pool.spawn_background(move || {
-            if let Ok(refs) = repo.list_refs() {
-                let mut guard = cache.lock().unwrap();
-                if guard.epoch == epoch {
-                    guard.refs = Some(refs);
-                }
-            }
-        });
+        self.spawn_prefetch(
+            epoch,
+            |repo| {
+                repo.list_commits(
+                    CommitOrder::Topological,
+                    CommitScope::Smart,
+                    0,
+                    PREFETCH_COMMIT_LIMIT,
+                )
+            },
+            |guard, commits| {
+                guard.store_page(CommitScope::Smart, PREFETCH_COMMIT_LIMIT, &commits);
+            },
+        );
+        self.spawn_prefetch(
+            epoch,
+            |repo| repo.list_refs(),
+            |guard, refs| {
+                guard.refs = Some(refs);
+            },
+        );
     }
 
     pub fn invalidate_commits(&self) {
@@ -219,13 +263,19 @@ impl VcsService {
         guard.refs = None;
     }
 
-    pub fn resolve_commits(&self, revs: Vec<String>) -> Resource<Vec<Commit>> {
-        if let Some(resolved) = self.cache.lock().unwrap().resolve(&revs) {
-            return Resource::ready(Ok(resolved));
+    /// Resolves `revs` on the normal queue and delivers into `resolver`.
+    pub fn resolve_commits(
+        &self,
+        revs: Vec<String>,
+        resolver: Resolver<Result<Vec<Commit>, String>>,
+    ) {
+        if let Some(resolved) = self.cached_resolved_commits(&revs) {
+            let _ = resolver.resolve(Ok(resolved));
+            return;
         }
-        let repo = Arc::clone(&self.repo);
-        self.pool
-            .compute(move || repo.resolve_commits(&revs).map_err(|e| format!("{e:#}")))
+        self.spawn_query(resolver, move |repo| {
+            repo.resolve_commits(&revs).map_err(|e| format!("{e:#}"))
+        });
     }
 
     pub fn toggle_stage(&self, path: &RepoPath, revs: &Revs) {

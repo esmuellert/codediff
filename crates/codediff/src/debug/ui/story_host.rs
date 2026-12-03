@@ -2,16 +2,16 @@
 
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use file_types::{CommitHash, File, RepoPath, Revs};
+use loom::Tree;
 use loom::crokey::KeyCombination;
 use loom::ratatui::buffer::Buffer;
 use loom::ratatui::layout::Rect;
 use loom::testing::Harness;
-use loom::{Flow, Tree, deliver_input};
 use ui::Theme;
 use ui::components::Context as UiContext;
 use ui::services::{DiffService, SyntaxService, VcsService, WorkPool};
@@ -20,13 +20,6 @@ use ui::services::{DiffService, SyntaxService, VcsService, WorkPool};
 use super::catalog;
 use super::definition::{LiveRepo, StoryDefinition, StoryFixture};
 use super::preview::{PreviewAction, StoryPreview, StoryPreviewProps};
-
-enum StoryEvent {
-    Terminal(ui::crossterm::event::Event),
-    #[cfg(unix)]
-    Signal(i32),
-    Redraw,
-}
 
 pub(super) struct StoryServices {
     pub pool: WorkPool,
@@ -43,10 +36,9 @@ impl StoryServices {
 pub(super) fn story_props(
     definition: &'static StoryDefinition,
     fixture: StoryFixture,
-    redraw: impl Fn() + Send + Sync + 'static,
     navigate: Option<Rc<dyn Fn(PreviewAction)>>,
 ) -> (StoryServices, StoryPreviewProps, Option<LiveRepo>) {
-    let pool = WorkPool::new(redraw);
+    let pool = WorkPool::new();
     if let StoryFixture::Repository {
         repo,
         revision_range,
@@ -78,6 +70,7 @@ pub(super) fn story_props(
                 syntax: Some(syntax),
                 ..UiContext::default()
             },
+            content: None,
             files: Rc::new(Vec::new()),
             navigate,
         };
@@ -136,11 +129,11 @@ pub(super) fn story_props(
             true,
         ),
     };
-    let opened: Vec<_> = if open {
-        contents
-            .iter()
-            .map(|content| content.file().clone())
-            .collect()
+    let content = open
+        .then(|| contents.first().cloned().map(Arc::new))
+        .flatten();
+    let files: Vec<File> = if open {
+        contents.iter().map(|c| c.file().clone()).collect()
     } else {
         Vec::new()
     };
@@ -157,7 +150,6 @@ pub(super) fn story_props(
             .ok_or_else(|| format!("the story has no diff for {}", file.path()))
     }));
     let syntax = Rc::new(SyntaxService::new(pool.clone()));
-    let files = opened.into_iter().map(|file| diff.compute(file)).collect();
     let props = StoryPreviewProps {
         definition,
         base_context: UiContext {
@@ -170,6 +162,7 @@ pub(super) fn story_props(
             syntax: Some(syntax),
             ..UiContext::default()
         },
+        content,
         files: Rc::new(files),
         navigate,
     };
@@ -179,8 +172,6 @@ pub(super) fn story_props(
 
 struct StoryHost {
     definition: &'static StoryDefinition,
-    events_tx: Sender<StoryEvent>,
-    events_rx: Receiver<StoryEvent>,
     services: StoryServices,
     _repo: Option<LiveRepo>,
 }
@@ -188,20 +179,9 @@ struct StoryHost {
 impl StoryHost {
     fn new(definition: &'static StoryDefinition) -> Result<(Self, StoryPreviewProps)> {
         let fixture = definition.create_fixture()?;
-        let (events_tx, events_rx) = mpsc::channel();
-        let redraw = events_tx.clone();
-        let (services, props, repo) = story_props(
-            definition,
-            fixture,
-            move || {
-                let _ = redraw.send(StoryEvent::Redraw);
-            },
-            None,
-        );
+        let (services, props, repo) = story_props(definition, fixture, None);
         let host = Self {
             definition,
-            events_tx,
-            events_rx,
             services,
             _repo: repo,
         };
@@ -221,17 +201,14 @@ impl StoryHost {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let idle = !self.services.is_busy();
-            while self.events_rx.try_recv().is_ok() {}
             draw(None);
-            // A job asks for a redraw before it stops counting as busy, so
-            // work that finished during the drawing has left a request behind.
-            if idle && !self.services.is_busy() && self.events_rx.try_recv().is_err() {
+            if idle && !self.services.is_busy() {
                 return Ok(());
             }
             if Instant::now() > deadline {
                 bail!("{} never finished loading", self.definition.id);
             }
-            let _ = self.events_rx.recv_timeout(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 }
@@ -253,7 +230,6 @@ fn story_harness(definition: &'static StoryDefinition, width: u16, height: u16) 
         if let Some(key) = key {
             harness.press(key);
         }
-        harness.redraw_all();
         settle_harness(&mut harness);
     })?;
     Ok(harness)
@@ -266,31 +242,9 @@ pub fn run(definition: &'static StoryDefinition) -> Result<()> {
         if let Some(key) = key {
             tree.press(key);
         }
-        tree.redraw_all();
         settle_story_tree(&mut tree);
     })?;
-
-    #[cfg(unix)]
-    ui::spawn_signals(host.events_tx.clone(), StoryEvent::Signal);
-
-    loom::run(
-        &mut tree,
-        host.events_rx,
-        host.events_tx,
-        StoryEvent::Terminal,
-        move |event, tree| {
-            match event {
-                StoryEvent::Terminal(event) => deliver_input(tree, &event),
-                #[cfg(unix)]
-                StoryEvent::Signal(signal) => {
-                    loom::restore();
-                    std::process::exit(128 + signal);
-                }
-                StoryEvent::Redraw => tree.redraw_all(),
-            }
-            Flow::Continue
-        },
-    )?;
+    loom::run(&mut tree)?;
     Ok(())
 }
 
