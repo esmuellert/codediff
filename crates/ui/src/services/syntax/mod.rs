@@ -1,6 +1,6 @@
 //! Highlights diffed files in chunks on the shared [`WorkPool`].
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use diff::DiffContent;
 use file_types::DiffVersion;
@@ -8,6 +8,7 @@ use loom::Observer;
 use syntax::{Clues, Engine, Highlighted, Palette, Span};
 
 use super::WorkPool;
+use super::lru::Lru;
 
 mod hooks;
 
@@ -19,14 +20,32 @@ const INITIAL_PREFIX_LINES: usize = 250;
 /// Lines highlighted before the interface is told.
 const CHUNK_LINES: u32 = 2_000;
 
-pub(super) type OnComplete = Box<dyn FnOnce([Vec<Vec<Span>>; 2]) + Send>;
+const SPAN_CACHE_CAPACITY: usize = 64;
 
-/// Highlights [`DiffContent`] lines on a [`WorkPool`].
+#[derive(Clone)]
+struct ContentKey(Arc<DiffContent>);
+
+impl PartialEq for ContentKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ContentKey {}
+
+#[derive(Clone)]
+struct CachedSpans {
+    spans: [Vec<Vec<Span>>; 2],
+    complete: bool,
+}
+
+/// Highlights and caches [`DiffContent`] syntax spans on a [`WorkPool`].
 #[derive(Clone)]
 pub struct SyntaxService {
     pool: WorkPool,
     engine: Arc<Engine>,
     palette: Arc<Palette>,
+    cache: Arc<Mutex<Lru<ContentKey, CachedSpans>>>,
 }
 
 impl SyntaxService {
@@ -39,14 +58,13 @@ impl SyntaxService {
             pool,
             engine: Arc::clone(engine),
             palette: Arc::clone(palette),
+            cache: Arc::new(Mutex::new(Lru::new(SPAN_CACHE_CAPACITY))),
         }
     }
 
-    /// Highlights up to [`INITIAL_PREFIX_LINES`] per side synchronously.
-    ///
-    /// Returns the prefix spans and whether all worth-highlighting lines fit
-    /// within the prefix.
-    pub(super) fn highlight_prefix(&self, content: &DiffContent) -> ([Vec<Vec<Span>>; 2], bool) {
+    /// Highlights up to [`INITIAL_PREFIX_LINES`] per side synchronously and stores
+    /// the result in `self.cache`.
+    pub(super) fn warm_prefix(&self, content: &Arc<DiffContent>) {
         let mut spans = [Vec::new(), Vec::new()];
         let mut complete = true;
 
@@ -83,7 +101,19 @@ impl SyntaxService {
             }
         }
 
-        (spans, complete)
+        self.cache.lock().unwrap().insert(
+            ContentKey(Arc::clone(content)),
+            CachedSpans { spans, complete },
+        );
+    }
+
+    fn cached_spans(&self, content: &Arc<DiffContent>) -> Option<([Vec<Vec<Span>>; 2], bool)> {
+        let key = ContentKey(Arc::clone(content));
+        self.cache
+            .lock()
+            .unwrap()
+            .get(&key)
+            .map(|entry| (entry.spans.clone(), entry.complete))
     }
 
     fn highlight(
@@ -91,12 +121,12 @@ impl SyntaxService {
         content: Arc<DiffContent>,
         skip_lines: [usize; 2],
         observer: Observer<(DiffVersion, Vec<Vec<Span>>)>,
-        on_complete: Option<OnComplete>,
     ) {
         let engine = Arc::clone(&self.engine);
         let palette = Arc::clone(&self.palette);
+        let cache = Arc::clone(&self.cache);
         self.pool.spawn(move || {
-            let mut full = on_complete.as_ref().map(|_| [Vec::new(), Vec::new()]);
+            let mut full = [Vec::new(), Vec::new()];
             for side in [DiffVersion::Original, DiffVersion::Modified] {
                 if !observer.is_wanted() {
                     return;
@@ -104,26 +134,26 @@ impl SyntaxService {
                 let Some((path, text)) = side_text(&content, side) else {
                     continue;
                 };
-                let skip = skip_lines[side as usize];
-                if text.len() <= skip && full.is_none() {
-                    continue;
-                }
                 if !highlight_side(
                     &engine,
                     &palette,
                     path,
                     &text,
-                    skip,
-                    full.as_mut().map(|f| &mut f[side as usize]),
+                    skip_lines[side as usize],
+                    &mut full[side as usize],
                     || observer.is_wanted(),
                     |lines| observer.next((side, lines)),
                 ) {
                     return;
                 }
             }
-            if let (Some(done), Some(full_spans)) = (on_complete, full) {
-                done(full_spans);
-            }
+            cache.lock().unwrap().insert(
+                ContentKey(Arc::clone(&content)),
+                CachedSpans {
+                    spans: full,
+                    complete: true,
+                },
+            );
             observer.complete();
         });
     }
@@ -146,7 +176,7 @@ fn highlight_side(
     path: &str,
     text: &[String],
     mut skip: usize,
-    mut full_out: Option<&mut Vec<Vec<Span>>>,
+    full_out: &mut Vec<Vec<Span>>,
     mut is_alive: impl FnMut() -> bool,
     mut deliver: impl FnMut(Vec<Vec<Span>>) -> bool,
 ) -> bool {
@@ -169,9 +199,7 @@ fn highlight_side(
         if lines.is_empty() {
             return true;
         }
-        if let Some(out) = full_out.as_deref_mut() {
-            out.extend(lines.iter().cloned());
-        }
+        full_out.extend(lines.iter().cloned());
         if skip > 0 {
             if lines.len() <= skip {
                 skip -= lines.len();

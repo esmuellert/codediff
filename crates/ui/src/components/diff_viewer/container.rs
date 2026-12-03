@@ -138,12 +138,7 @@ pub fn DiffViewerContainer(
     let scroll_position = *scroll_position;
     let ctx = use_context::<Ui>(scope);
     let theme = &ctx.theme;
-    let colours = SyntaxService::use_spans(
-        scope,
-        ctx.syntax.as_ref(),
-        ctx.diff.as_ref(),
-        content.as_ref(),
-    );
+    let colours = SyntaxService::use_spans(scope, ctx.syntax.as_ref(), content.as_ref());
     let (node_ref, size) = use_measure(scope);
     let content_id = content
         .as_ref()

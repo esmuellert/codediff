@@ -1,6 +1,5 @@
 //! Computes and caches file diffs with initial syntax spans on the shared [`WorkPool`].
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -8,9 +7,9 @@ use anyhow::Context;
 use diff::{DiffContent, Settings};
 use file_types::{DiffVersion, File, RepoPath, Rev, Revs};
 use loom::Resolver;
-use syntax::Span;
 use vcs::Repository;
 
+use super::lru::Lru;
 use super::{SyntaxService, WorkPool};
 
 mod hooks;
@@ -63,76 +62,13 @@ pub(super) fn refresh_affects_sides(
         })
 }
 
-#[derive(Clone)]
-struct CachedDiff {
-    content: Arc<DiffContent>,
-    spans: [Vec<Vec<Span>>; 2],
-    complete: bool,
-}
-
-struct DiffCache {
-    entries: VecDeque<(DiffKey, CachedDiff)>,
-}
-
-impl DiffCache {
-    fn new() -> Self {
-        Self {
-            entries: VecDeque::with_capacity(DIFF_CACHE_CAPACITY),
-        }
-    }
-
-    fn contains(&self, key: &DiffKey) -> bool {
-        self.entries.iter().any(|(k, _)| k == key)
-    }
-
-    fn get(&mut self, key: &DiffKey) -> Option<CachedDiff> {
-        let index = self.entries.iter().position(|(k, _)| k == key)?;
-        let entry = self.entries.remove(index).expect("found index");
-        let cached = entry.1.clone();
-        self.entries.push_back(entry);
-        Some(cached)
-    }
-
-    fn insert(&mut self, key: DiffKey, cached: CachedDiff) {
-        if let Some(index) = self.entries.iter().position(|(k, _)| k == &key) {
-            self.entries.remove(index);
-        } else if self.entries.len() >= DIFF_CACHE_CAPACITY {
-            self.entries.pop_front();
-        }
-        self.entries.push_back((key, cached));
-    }
-
-    fn spans_for(&self, content: &Arc<DiffContent>) -> Option<([Vec<Vec<Span>>; 2], bool)> {
-        self.entries
-            .iter()
-            .find(|(_, entry)| Arc::ptr_eq(&entry.content, content))
-            .map(|(_, entry)| (entry.spans.clone(), entry.complete))
-    }
-
-    fn update_spans(&mut self, content: &Arc<DiffContent>, spans: [Vec<Vec<Span>>; 2]) {
-        if let Some((_, entry)) = self
-            .entries
-            .iter_mut()
-            .find(|(_, entry)| Arc::ptr_eq(&entry.content, content))
-        {
-            entry.spans = spans;
-            entry.complete = true;
-        }
-    }
-
-    fn invalidate(&mut self, refresh: watcher::Refresh) {
-        self.entries
-            .retain(|(key, _)| !key.matches_refresh(refresh));
-    }
-}
-
-/// Reads file contents, computes diffs, and caches diffs with syntax prefixes on a [`WorkPool`].
+/// Reads file contents, computes diffs, and caches diffs on a [`WorkPool`].
 #[derive(Clone)]
 pub struct DiffService {
     pool: WorkPool,
     compute: ComputeFn,
     syntax: SyntaxService,
-    cache: Arc<Mutex<DiffCache>>,
+    cache: Arc<Mutex<Lru<DiffKey, Arc<DiffContent>>>>,
 }
 
 impl DiffService {
@@ -148,7 +84,7 @@ impl DiffService {
             pool,
             compute: Arc::new(move |file| compute_file_diff(&repos, &repo_root, file, settings)),
             syntax,
-            cache: Arc::new(Mutex::new(DiffCache::new())),
+            cache: Arc::new(Mutex::new(Lru::new(DIFF_CACHE_CAPACITY))),
         }
     }
 
@@ -158,44 +94,34 @@ impl DiffService {
         compute: impl Fn(&File) -> Result<DiffContent, String> + Send + Sync + 'static,
     ) -> Self {
         let syntax = SyntaxService::new(pool.clone());
+        Self::fake_with_syntax(pool, syntax, compute)
+    }
+
+    /// Creates a [`DiffService`] sharing `pool` and `syntax` with a custom diff computation.
+    pub fn fake_with_syntax(
+        pool: WorkPool,
+        syntax: SyntaxService,
+        compute: impl Fn(&File) -> Result<DiffContent, String> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             pool,
             compute: Arc::new(compute),
             syntax,
-            cache: Arc::new(Mutex::new(DiffCache::new())),
+            cache: Arc::new(Mutex::new(Lru::new(DIFF_CACHE_CAPACITY))),
         }
     }
 
     /// Returns a cached diff synchronously on Frame 0 if present.
     pub(crate) fn get_cached(&self, file: &File) -> Option<Arc<DiffContent>> {
         let key = DiffKey::of(file);
-        self.cache
-            .lock()
-            .unwrap()
-            .get(&key)
-            .map(|entry| entry.content)
-    }
-
-    pub(crate) fn cached_spans(
-        &self,
-        content: &Arc<DiffContent>,
-    ) -> Option<([Vec<Vec<Span>>; 2], bool)> {
-        self.cache.lock().unwrap().spans_for(content)
-    }
-
-    pub(crate) fn update_cached_spans(
-        &self,
-        content: &Arc<DiffContent>,
-        spans: [Vec<Vec<Span>>; 2],
-    ) {
-        self.cache.lock().unwrap().update_spans(content, spans);
+        self.cache.lock().unwrap().get(&key).cloned()
     }
 
     /// Reads and diffs `file` on the normal queue, delivering into `resolver`.
     pub fn compute(&self, file: File, resolver: Resolver<Result<Arc<DiffContent>, String>>) {
         let key = DiffKey::of(&file);
-        if let Some(hit) = self.cache.lock().unwrap().get(&key) {
-            let _ = resolver.resolve(Ok(hit.content));
+        if let Some(hit) = self.cache.lock().unwrap().get(&key).cloned() {
+            let _ = resolver.resolve(Ok(hit));
             return;
         }
         let compute = Arc::clone(&self.compute);
@@ -205,23 +131,12 @@ impl DiffService {
             if !resolver.is_wanted() {
                 return;
             }
-            if let Some(hit) = cache.lock().unwrap().get(&key) {
-                let _ = resolver.resolve(Ok(hit.content));
+            if let Some(hit) = cache.lock().unwrap().get(&key).cloned() {
+                let _ = resolver.resolve(Ok(hit));
                 return;
             }
-            let result = compute(&file).map(|diff_content| {
-                let content = Arc::new(diff_content);
-                let (spans, complete) = syntax.highlight_prefix(&content);
-                cache.lock().unwrap().insert(
-                    key,
-                    CachedDiff {
-                        content: Arc::clone(&content),
-                        spans,
-                        complete,
-                    },
-                );
-                content
-            });
+            let result =
+                compute(&file).map(|diff_content| store_diff(&cache, &syntax, key, diff_content));
             let _ = resolver.resolve(result);
         });
     }
@@ -240,16 +155,7 @@ impl DiffService {
                 return;
             }
             if let Ok(diff_content) = compute(&file) {
-                let content = Arc::new(diff_content);
-                let (spans, complete) = syntax.highlight_prefix(&content);
-                cache.lock().unwrap().insert(
-                    key,
-                    CachedDiff {
-                        content,
-                        spans,
-                        complete,
-                    },
-                );
+                store_diff(&cache, &syntax, key, diff_content);
             }
         });
     }
@@ -257,7 +163,10 @@ impl DiffService {
     /// Evicts cached entries whose mutable side matches `refresh`.
     pub fn invalidate(&self, refresh: watcher::Refresh) {
         if refresh.worktree || refresh.index {
-            self.cache.lock().unwrap().invalidate(refresh);
+            self.cache
+                .lock()
+                .unwrap()
+                .retain(|key, _| !key.matches_refresh(refresh));
         }
     }
 
@@ -286,24 +195,24 @@ impl DiffService {
             }
             let result = match compute(&file) {
                 Ok(new) if same_text(&current, &new) => Ok(current),
-                Ok(new) => {
-                    let content = Arc::new(new);
-                    let (spans, complete) = syntax.highlight_prefix(&content);
-                    cache.lock().unwrap().insert(
-                        key,
-                        CachedDiff {
-                            content: Arc::clone(&content),
-                            spans,
-                            complete,
-                        },
-                    );
-                    Ok(content)
-                }
+                Ok(new) => Ok(store_diff(&cache, &syntax, key, new)),
                 Err(err) => Err(err),
             };
             let _ = resolver.resolve(result);
         });
     }
+}
+
+fn store_diff(
+    cache: &Mutex<Lru<DiffKey, Arc<DiffContent>>>,
+    syntax: &SyntaxService,
+    key: DiffKey,
+    diff_content: DiffContent,
+) -> Arc<DiffContent> {
+    let content = Arc::new(diff_content);
+    syntax.warm_prefix(&content);
+    cache.lock().unwrap().insert(key, Arc::clone(&content));
+    content
 }
 
 /// Whether two diffs are of the same file with the same text on each side.
