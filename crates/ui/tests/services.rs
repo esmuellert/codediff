@@ -129,7 +129,7 @@ fn collect_highlight(
         content: Arc<DiffContent>,
         out: Rc<RefCell<ui::services::SideSpans>>,
     ) -> Node {
-        let spans = SyntaxService::use_spans(scope, Some(syntax), None, Some(content));
+        let spans = SyntaxService::use_spans(scope, Some(syntax), Some(content));
         *out.borrow_mut() = spans;
         rsx! { Column {} }
     }
@@ -1305,9 +1305,11 @@ fn large_file_populates_viewport_syntax_prefix_synchronously_on_frame_zero() {
 
     let pool = WorkPool::new();
     let syntax = Rc::new(SyntaxService::new(pool.clone()));
-    let diff = Rc::new(DiffService::fake(pool.clone(), move |_| {
-        Ok(big_diff.clone())
-    }));
+    let diff = Rc::new(DiffService::fake_with_syntax(
+        pool.clone(),
+        (*syntax).clone(),
+        move |_| Ok(big_diff.clone()),
+    ));
 
     let loaded = eval_promise(&pool, {
         let d = Rc::clone(&diff);
@@ -1320,11 +1322,10 @@ fn large_file_populates_viewport_syntax_prefix_synchronously_on_frame_zero() {
     fn CachedSpansHost(
         scope: &mut Scope,
         syntax: Rc<SyntaxService>,
-        diff: Rc<DiffService>,
         content: Arc<DiffContent>,
         out: Rc<RefCell<ui::services::SideSpans>>,
     ) -> Node {
-        let spans = SyntaxService::use_spans(scope, Some(syntax), Some(diff), Some(content));
+        let spans = SyntaxService::use_spans(scope, Some(syntax), Some(content));
         *out.borrow_mut() = spans;
         rsx! { Column {} }
     }
@@ -1336,7 +1337,6 @@ fn large_file_populates_viewport_syntax_prefix_synchronously_on_frame_zero() {
     let mut h = Harness::new::<CachedSpansHost>(
         CachedSpansHostProps {
             syntax: Rc::clone(&syntax),
-            diff: Rc::clone(&diff),
             content: Arc::clone(&loaded),
             out: Rc::clone(&out),
         },

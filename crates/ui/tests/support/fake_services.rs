@@ -40,19 +40,22 @@ pub fn fake_services(lists: Vec<Vec<File>>, diffs: Vec<DiffContent>) -> FakeServ
         |_, _| Ok(Vec::new()),
     ));
 
-    let diff = Rc::new(DiffService::fake(pool.clone(), move |file| {
-        let mut diffs = diffs.lock().unwrap();
-        let matching: Vec<usize> = (0..diffs.len())
-            .filter(|&index| diffs[index].file() == file)
-            .collect();
-        match matching.as_slice() {
-            [] => Err(format!("cannot read {}", file.path())),
-            [only] => Ok(diffs[*only].clone()),
-            [first, ..] => Ok(diffs.remove(*first)),
-        }
-    }));
-
     let syntax = Rc::new(SyntaxService::new(pool.clone()));
+    let diff = Rc::new(DiffService::fake_with_syntax(
+        pool.clone(),
+        (*syntax).clone(),
+        move |file| {
+            let mut diffs = diffs.lock().unwrap();
+            let matching: Vec<usize> = (0..diffs.len())
+                .filter(|&index| diffs[index].file() == file)
+                .collect();
+            match matching.as_slice() {
+                [] => Err(format!("cannot read {}", file.path())),
+                [only] => Ok(diffs[*only].clone()),
+                [first, ..] => Ok(diffs.remove(*first)),
+            }
+        },
+    ));
 
     FakeServices {
         pool,

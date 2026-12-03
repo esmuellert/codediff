@@ -8,42 +8,45 @@ use loom::Resolver;
 use vcs::{Commit, CommitOrder, CommitScope, Repository, RevisionRange, find_commit};
 
 use super::WorkPool;
+use super::lru::Lru;
 
 mod hooks;
 
 const PREFETCH_COMMIT_LIMIT: usize = 501;
 const FILE_LIST_CACHE_CAPACITY: usize = 8;
 
-#[derive(Default)]
 struct CommitCache {
     epoch: u64,
     smart: Option<(usize, Vec<Commit>)>,
     all: Option<(usize, Vec<Commit>)>,
     refs: Option<Vec<Commit>>,
-    files: VecDeque<(RevisionRange, Vec<File>)>,
+    files: Lru<RevisionRange, Vec<File>>,
+}
+
+impl Default for CommitCache {
+    fn default() -> Self {
+        Self {
+            epoch: 0,
+            smart: None,
+            all: None,
+            refs: None,
+            files: Lru::new(FILE_LIST_CACHE_CAPACITY),
+        }
+    }
 }
 
 impl CommitCache {
     fn store_files(&mut self, range: RevisionRange, listed: &[File]) {
-        if let Some(index) = self.files.iter().position(|(cached, _)| cached == &range) {
-            self.files.remove(index);
-        } else if self.files.len() >= FILE_LIST_CACHE_CAPACITY {
-            self.files.pop_front();
-        }
-        self.files.push_back((range, listed.to_vec()));
+        self.files.insert(range, listed.to_vec());
     }
 
     fn read_files(&mut self, range: &RevisionRange) -> Option<Vec<File>> {
-        let index = self.files.iter().position(|(cached, _)| cached == range)?;
-        let entry = self.files.remove(index).expect("found index");
-        let files = entry.1.clone();
-        self.files.push_back(entry);
-        Some(files)
+        self.files.get(range).cloned()
     }
 
     fn invalidate_files(&mut self, refresh: watcher::Refresh) {
         self.files
-            .retain(|(range, _)| !range_matches_refresh(range, refresh));
+            .retain(|range, _| !range_matches_refresh(range, refresh));
     }
 
     fn store_page(&mut self, scope: CommitScope, limit: usize, commits: &[Commit]) {
@@ -373,7 +376,7 @@ impl VcsService {
     }
 }
 
-fn range_matches_refresh(range: &RevisionRange, refresh: watcher::Refresh) -> bool {
+pub(super) fn range_matches_refresh(range: &RevisionRange, refresh: watcher::Refresh) -> bool {
     match range {
         RevisionRange::Worktree => !refresh.is_empty(),
         RevisionRange::Against(_) => refresh.worktree || refresh.head || refresh.refs,
