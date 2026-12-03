@@ -8,10 +8,13 @@ use loom::{
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
-use super::commit_graph::{GraphCell, HIGHLIGHT_COLOR};
+use super::build::ListItem;
+use super::commit_graph::{CommitGraph, GraphCell, HIGHLIGHT_COLOR, Spotlight, SymbolSet};
 use crate::Commit;
 use crate::components::context::Ui;
-use crate::theme::Theme;
+use crate::theme::{Rgb, Theme, blend};
+
+const SPOTLIGHT_DIM_ALPHA: u32 = 30;
 
 fn cell_width(text: &str) -> u16 {
     line_index::LineIndex::new(text, 1).width().0 as u16
@@ -37,7 +40,20 @@ fn fill_entry_background(paint: &mut Paint<'_>, area: Rect, style: Style) {
     }
 }
 
-fn pipe_style(theme: &Theme, base: Style, color_index: u8) -> Style {
+fn fg_style(base: Style, fg: Color, dimmed: bool) -> Style {
+    if !dimmed {
+        return base.fg(fg);
+    }
+    match (fg, base.bg) {
+        (Color::Rgb(fr, fg_g, fb), Some(Color::Rgb(br, bg_g, bb))) => {
+            let blended = blend(Rgb(fr, fg_g, fb), Rgb(br, bg_g, bb), SPOTLIGHT_DIM_ALPHA);
+            base.fg(Color::from(blended))
+        }
+        _ => base.fg(fg).add_modifier(Modifier::DIM),
+    }
+}
+
+fn pipe_style(theme: &Theme, base: Style, color_index: u8, dimmed: bool) -> Style {
     if color_index == HIGHLIGHT_COLOR {
         return base
             .fg(theme.line_number_current.fg.unwrap_or(theme.tree.name))
@@ -51,10 +67,11 @@ fn pipe_style(theme: &Theme, base: Style, color_index: u8) -> Style {
         theme.code.property,
         theme.change.untracked,
     ];
-    base.fg(palette
+    let fg = palette
         .get(usize::from(color_index))
         .copied()
-        .unwrap_or(theme.tree.marker))
+        .unwrap_or(theme.tree.marker);
+    fg_style(base, fg, dimmed)
 }
 
 fn short_author(author: &str) -> &str {
@@ -127,6 +144,59 @@ fn entry_columns(area: Rect, graph_end: u16, has_graph: bool) -> (u16, u16, [(u1
     (text_x, right.saturating_sub(text_x), [author, date, hash])
 }
 
+fn max_graph_width_for_pane(width: u16) -> u16 {
+    if width >= 18 {
+        width / 3
+    } else {
+        6.min(width.saturating_sub(1))
+    }
+}
+
+pub(super) fn hovered_graph_lane(
+    local_x: u16,
+    pane_width: u16,
+    symbol_set: SymbolSet,
+    item: Option<&ListItem>,
+    graph: &CommitGraph,
+    commits: &[Commit],
+) -> Option<usize> {
+    let Some(ListItem::Commit {
+        graph_index: Some(graph_idx),
+        ..
+    }) = item
+    else {
+        return None;
+    };
+    if local_x < 1 {
+        return None;
+    }
+    let max_graph_width = max_graph_width_for_pane(pane_width);
+    let right = 1u16.saturating_add(max_graph_width);
+    if local_x >= right {
+        return None;
+    }
+    let cells = graph.clipped_cells(
+        *graph_idx,
+        commits,
+        pane_width,
+        None,
+        &Spotlight::NONE,
+        symbol_set,
+    );
+    let offset = local_x - 1;
+    let lane = usize::from(offset / 2);
+    let cell = cells.get(lane)?;
+    if cell.node == symbol_set.fade_glyph() {
+        return graph.commit_lane(*graph_idx).filter(|&cl| cl >= lane);
+    }
+    let on_glyph = if offset.is_multiple_of(2) {
+        cell.node != " "
+    } else {
+        cell.link != " "
+    };
+    on_glyph.then_some(lane)
+}
+
 fn paint_git_graph(
     paint: &mut Paint<'_>,
     area: Rect,
@@ -134,11 +204,7 @@ fn paint_git_graph(
     theme: &Theme,
     base: Style,
 ) -> u16 {
-    let max_graph_width = if area.width >= 18 {
-        area.width / 3
-    } else {
-        6.min(area.width.saturating_sub(1))
-    };
+    let max_graph_width = max_graph_width_for_pane(area.width);
     let start_x = area.x.saturating_add(1);
     let right = start_x.saturating_add(max_graph_width).min(area.right());
     let mut last_drawn_end = start_x;
@@ -152,7 +218,7 @@ fn paint_git_graph(
                 x,
                 area.y,
                 cell.node,
-                pipe_style(theme, base, cell.node_color),
+                pipe_style(theme, base, cell.node_color, cell.node_dimmed),
             );
             last_drawn_end = x.saturating_add(1);
         }
@@ -161,7 +227,7 @@ fn paint_git_graph(
                 x + 1,
                 area.y,
                 cell.link,
-                pipe_style(theme, base, cell.link_color),
+                pipe_style(theme, base, cell.link_color, cell.link_dimmed),
             );
             last_drawn_end = x.saturating_add(2);
         }
@@ -171,13 +237,13 @@ fn paint_git_graph(
 
 fn paint_refs_and_subject(
     paint: &mut Paint<'_>,
-    y: u16,
-    x: u16,
-    budget: u16,
+    area: Rect,
     commit: &Commit,
     theme: &Theme,
     base: Style,
+    dimmed: bool,
 ) {
+    let (x, y, budget) = (area.x, area.y, area.width);
     if budget == 0 {
         return;
     }
@@ -187,7 +253,7 @@ fn paint_refs_and_subject(
             x,
             y,
             &truncate(&commit.subject, budget),
-            base.fg(theme.tree.name),
+            fg_style(base, theme.tree.name, dimmed),
         );
         return;
     }
@@ -207,8 +273,9 @@ fn paint_refs_and_subject(
             .min(u32::from(budget - 10)) as u16
     };
 
-    let mut at = x;
+    let mut col = x;
     let mut used = 0u16;
+    let sep_style = fg_style(base, theme.tree.count, dimmed);
     for (index, (label, color)) in labels.iter().enumerate() {
         let remaining = refs_budget.saturating_sub(used);
         if remaining == 0 {
@@ -216,21 +283,21 @@ fn paint_refs_and_subject(
         }
         if index > 0 {
             if remaining <= 3 {
-                used += paint.write(
-                    at,
-                    y,
-                    &truncate(" · ", remaining),
-                    base.fg(theme.tree.count),
-                );
+                used += paint.write(col, y, &truncate(" · ", remaining), sep_style);
                 break;
             }
-            let written = paint.write(at, y, " · ", base.fg(theme.tree.count));
-            at += written;
+            let written = paint.write(col, y, " · ", sep_style);
+            col += written;
             used += written;
         }
         let remaining = refs_budget.saturating_sub(used);
-        let written = paint.write(at, y, &truncate(label, remaining), base.fg(*color));
-        at += written;
+        let written = paint.write(
+            col,
+            y,
+            &truncate(label, remaining),
+            fg_style(base, *color, dimmed),
+        );
+        col += written;
         used += written;
         if cell_width(label) > remaining {
             break;
@@ -239,12 +306,12 @@ fn paint_refs_and_subject(
 
     let after_refs = budget.saturating_sub(used);
     if after_refs > 2 && !commit.subject.is_empty() {
-        at += paint.write(at, y, "  ", base);
+        col += paint.write(col, y, "  ", base);
         paint.write(
-            at,
+            col,
             y,
             &truncate(&commit.subject, after_refs - 2),
-            base.fg(theme.tree.name),
+            fg_style(base, theme.tree.name, dimmed),
         );
     }
 }
@@ -282,6 +349,7 @@ fn paint_entry(
     cells: &[GraphCell],
     theme: &Theme,
     base: Style,
+    dimmed: bool,
 ) {
     let area = paint.area();
     if area.width == 0 || area.height == 0 {
@@ -294,7 +362,14 @@ fn paint_entry(
 
     let graph_end = paint_git_graph(paint, area, cells, theme, base);
     let (text_x, text_width, fields) = entry_columns(area, graph_end, !cells.is_empty());
-    paint_refs_and_subject(paint, area.y, text_x, text_width, commit, theme, base);
+    paint_refs_and_subject(
+        paint,
+        Rect::new(text_x, area.y, text_width, 1),
+        commit,
+        theme,
+        base,
+        dimmed,
+    );
 
     let texts = [
         short_author(&commit.author),
@@ -309,7 +384,7 @@ fn paint_entry(
                 field_x,
                 area.y,
                 &truncate(texts[index], field_width),
-                base.fg(colors[index]),
+                fg_style(base, colors[index], dimmed),
             );
         }
     }
@@ -321,6 +396,7 @@ pub(super) fn Entry(
     commit: Commit,
     cells: Rc<[GraphCell]>,
     selected: bool,
+    dimmed: bool,
 ) -> LoomNode {
     let theme = use_context::<Ui>(scope).theme;
     let base = if *selected {
@@ -328,6 +404,7 @@ pub(super) fn Entry(
     } else {
         theme.normal
     };
+    let dimmed = *dimmed && !*selected;
     let commit = commit.clone();
     let cells = Rc::clone(cells);
     rsx! {
@@ -339,7 +416,7 @@ pub(super) fn Entry(
                 ..Default::default()
             },
             paint: Rc::new(move |paint: &mut Paint<'_>| {
-                paint_entry(paint, &commit, &cells, &theme, base);
+                paint_entry(paint, &commit, &cells, &theme, base, dimmed);
             }),
             ..
         }
