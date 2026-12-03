@@ -3,10 +3,8 @@
 
 mod build;
 pub mod commit_graph;
-mod commits;
 mod entry;
 mod header;
-mod search;
 mod worktree;
 mod worktree_summary;
 
@@ -24,18 +22,18 @@ use loom::{
 
 use self::build::{ListItem, PickerPool, RevisionList, build_list};
 use self::commit_graph::{CommitGraph, DEFAULT_MAX_EDGE_SPAN, SymbolSet};
-use self::commits::{BATCH_SIZE, PREFETCH_MARGIN, use_commits};
 use self::entry::{ContinuationEntry, ContinuationEntryProps, Entry, EntryProps};
 use self::header::header;
-use self::search::{use_refs, use_search_commits};
 use self::worktree::{WorktreeEntry, WorktreeEntryProps};
 use self::worktree_summary::use_worktree_summary;
 use super::context::Ui;
 use super::revisions::{RevisionSide, apply_picked_revision, initial_for_side};
 use crate::CommitScope;
 use crate::keybindings::Action;
+use crate::services::VcsService;
 
 const SCROLLOFF: u32 = 3;
+const PREFETCH_MARGIN: usize = 100;
 
 fn toggle_commit_scope(scope: CommitScope) -> CommitScope {
     match scope {
@@ -218,11 +216,15 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     }
 
     let (commits, load_more, commits_loading) =
-        use_commits(scope, picker.scope, ctx.vcs.as_ref(), ctx.watcher.as_ref());
+        VcsService::use_commits(scope, ctx.vcs.as_ref(), ctx.watcher.as_ref(), picker.scope);
     let commits = &commits;
-    let refs = use_refs(scope, ctx.vcs.as_ref(), ctx.watcher.as_ref());
-    let (searched_commits, searched_exact) =
-        use_search_commits(scope, &picker.query, ctx.vcs.as_ref(), ctx.watcher.as_ref());
+    let refs = VcsService::use_refs(scope, ctx.vcs.as_ref(), ctx.watcher.as_ref());
+    let (searched_commits, searched_exact) = VcsService::use_search_commits(
+        scope,
+        ctx.vcs.as_ref(),
+        ctx.watcher.as_ref(),
+        &picker.query,
+    );
     let show_worktree = ctx.picking != Some(RevisionSide::Left);
     let loaded_summary =
         use_worktree_summary(scope, show_worktree, ctx.vcs.as_ref(), ctx.watcher.as_ref());
@@ -290,7 +292,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     let reach = selected_item.max(viewport_bottom);
     let should_prefetch = !filtering
         && load_more.is_some()
-        && commits.len() >= BATCH_SIZE
+        && commits.len() >= VcsService::COMMIT_BATCH_SIZE
         && reach >= commits.len().saturating_sub(PREFETCH_MARGIN);
     use_effect(scope, (should_prefetch, commits.len()), move || {
         if let (true, Some(load_more)) = (should_prefetch, load_more) {

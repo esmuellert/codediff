@@ -12,7 +12,7 @@ use ratatui::style::{Color, Modifier, Style};
 use super::context::Ui;
 use super::revisions::{RevisionSide, find_commit, head_commit, range_revs, swap_revision_range};
 use crate::Commit;
-use crate::services::{VcsService, WatcherService};
+use crate::services::VcsService;
 use crate::theme::Theme;
 
 const ICON_BRANCH: &str = "\u{f418}";
@@ -340,34 +340,17 @@ fn meta_part(
     }
 }
 
-fn use_range_commits(
-    scope: &mut Scope,
-    revision_range: &RevisionRange,
-    vcs: Option<&Rc<VcsService>>,
-    watcher: Option<&Rc<WatcherService>>,
-) -> Rc<Vec<Commit>> {
-    super::vcs_query::use_vcs_commits(
-        scope,
-        range_revs(revision_range),
-        vcs,
-        watcher,
-        |vcs, revs| vcs.cached_resolved_commits(revs),
-        |vcs, revs, resolver| vcs.resolve_commits(revs.clone(), resolver),
-    )
-    .0
-}
-
 #[component]
 pub fn RevisionHeader(scope: &mut Scope) -> Node {
     let ctx = use_context::<Ui>(scope);
     let theme = &ctx.theme;
     let (node_ref, size) = use_measure(scope);
 
-    let commits = use_range_commits(
+    let commits = VcsService::use_resolved_commits(
         scope,
-        &ctx.revision_range,
         ctx.vcs.as_ref(),
         ctx.watcher.as_ref(),
+        range_revs(&ctx.revision_range),
     );
     let commits = &commits;
     let (left, right, merge_base, can_swap) = match &ctx.revision_range {

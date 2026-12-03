@@ -18,6 +18,7 @@ use super::single_file::{SingleFile, SingleFileProps, single_file_geometry};
 use crate::components::border::{Border, BorderProps};
 use crate::components::context::Ui;
 use crate::keybindings::Action;
+use crate::services::SyntaxService;
 
 pub(super) fn card_height(
     content: &DiffContent,
@@ -95,7 +96,7 @@ pub fn DiffCard(
 ) -> Node {
     let ctx = use_context::<Ui>(scope);
     let theme = *ctx.theme;
-    let colours = super::use_syntax_colours(scope, ctx.syntax.as_ref(), Some(content));
+    let colours = SyntaxService::use_spans(scope, ctx.syntax.as_ref(), Some(content));
     let viewer_mode = *viewer_mode;
     let wrap = *wrap;
     let (node_ref, size) = use_measure(scope);

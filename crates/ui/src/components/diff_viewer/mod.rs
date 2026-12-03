@@ -31,148 +31,21 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use diff::DiffContent;
-use file_types::{DiffVersion, File, Rev, ViewerMode};
+use file_types::ViewerMode;
 use loom::{
     Bubble, Column, ColumnProps, Layout, Listeners, Node, Ref, Scope, SetState, Stack, StackProps,
-    Text, TextProps, component, observable, promise, rsx, use_context, use_effect, use_ref,
-    use_state,
+    Text, TextProps, component, rsx, use_context, use_ref, use_state,
 };
-use syntax::Span;
 
-use super::context::{Context, Ui, directory_key};
+use super::context::{Ui, directory_key};
 use crate::keybindings::Action;
-use crate::services::SyntaxService;
-
-pub(crate) type SideSpans = Rc<[Rc<Vec<Vec<Span>>>; 2]>;
-
-pub(super) fn empty_spans() -> SideSpans {
-    Rc::new([Rc::new(Vec::new()), Rc::new(Vec::new())])
-}
-
-/// Streams syntax chunks for `content` via [`SyntaxService::highlight`].
-pub(super) fn use_syntax_colours(
-    scope: &mut Scope,
-    syntax: Option<&Rc<SyntaxService>>,
-    content: Option<&Arc<DiffContent>>,
-) -> SideSpans {
-    let content_key = content.map(|c| Arc::as_ptr(c) as usize);
-    let (state, set_state) = use_state(scope, || (None::<usize>, empty_spans()));
-
-    let syntax_for_effect = syntax.map(Rc::clone);
-    let content_for_effect = content.map(Arc::clone);
-    use_effect(scope, content_key, move || {
-        let (Some(syntax), Some(content), Some(key)) =
-            (syntax_for_effect, content_for_effect, content_key)
-        else {
-            set_state.set((None, empty_spans()));
-            return;
-        };
-        set_state.update(|current| {
-            if current.0 != Some(key) {
-                *current = (Some(key), empty_spans());
-            }
-        });
-        let (observer, chunks) = observable();
-        chunks.subscribe(move |(side, lines)| {
-            set_state.update(|(active_key, spans)| {
-                let mut sides = if *active_key == Some(key) {
-                    (**spans).clone()
-                } else {
-                    [Rc::new(Vec::new()), Rc::new(Vec::new())]
-                };
-                Rc::make_mut(&mut sides[side as usize]).extend(lines);
-                *active_key = Some(key);
-                *spans = Rc::new(sides);
-            });
-        });
-        syntax.highlight(content, observer);
-    });
-
-    if state.0 == content_key && content_key.is_some() {
-        Rc::clone(&state.1)
-    } else {
-        empty_spans()
-    }
-}
+use crate::services::DiffService;
 
 /// The semantic screen position shared by a file's layouts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScrollPosition {
     pub(crate) first_terminal_line: Option<TerminalLine>,
     pub first_cell: u32,
-}
-
-type PathAndRevs = (file_types::RepoPath, file_types::Revs);
-
-/// Loads the selected file and refreshes it in place when disk state changes.
-fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<Result<Arc<DiffContent>, String>> {
-    let selected = if ctx.directory.is_some() {
-        None
-    } else {
-        ctx.file.clone()
-    };
-
-    let selected_file = use_ref(scope, || None::<Rc<File>>);
-    selected_file.current().clone_from(&selected);
-
-    let path_and_revs: Option<PathAndRevs> = selected
-        .as_deref()
-        .map(|file| (file.path().clone(), file.revs()));
-    let (loaded, set_loaded) = use_state(scope, || {
-        None::<(PathAndRevs, Result<Arc<DiffContent>, String>)>
-    });
-    let (refreshes, set_refreshes) = use_state(scope, || 0u32);
-
-    let watcher = ctx.watcher.clone();
-    use_effect(scope, path_and_revs.clone(), move || {
-        let Some(watcher) = watcher else {
-            return;
-        };
-        watcher.subscribe(move |refresh| {
-            let Some(current_file) = selected_file.current().clone() else {
-                return;
-            };
-            if refresh_affects_file(refresh, &current_file) {
-                set_refreshes.update(|n| *n += 1);
-            }
-        });
-    });
-
-    let current_content = match (&loaded, &path_and_revs) {
-        (Some((loaded_key, Ok(current))), Some(key)) if loaded_key == key => {
-            Some(Arc::clone(current))
-        }
-        _ => None,
-    };
-
-    let diff = ctx.diff.clone();
-    let key_for_effect = path_and_revs.clone();
-    use_effect(scope, (key_for_effect.clone(), refreshes), move || {
-        let (Some(key), Some(file), Some(diff)) = (key_for_effect, selected, diff) else {
-            set_loaded.set(None);
-            return;
-        };
-        let (resolver, reply) = promise();
-        let prev_arc = current_content.clone();
-        reply.then(move |result| {
-            if let (Some(prev), Ok(next)) = (&prev_arc, &result)
-                && Arc::ptr_eq(prev, next)
-            {
-                return;
-            }
-            set_loaded.set(Some((key, result)));
-        });
-        match current_content {
-            Some(current) => diff.refresh((*file).clone(), current, resolver),
-            None => diff.compute((*file).clone(), resolver),
-        }
-    });
-
-    let key = path_and_revs?;
-    match &loaded {
-        Some((loaded_key, result)) if *loaded_key == key => Some(result.clone()),
-        _ => None,
-    }
 }
 
 fn sync_active_scroll_position(
@@ -230,7 +103,12 @@ fn viewer_mode_listener(
 #[component]
 pub fn DiffViewer(scope: &mut Scope) -> Node {
     let ctx = use_context::<Ui>(scope);
-    let loaded = use_selected_file(scope, &ctx);
+    let loaded = DiffService::use_file_diff(
+        scope,
+        ctx.diff.as_ref(),
+        ctx.watcher.as_ref(),
+        ctx.file.as_ref().filter(|_| ctx.directory.is_none()),
+    );
     let content = loaded
         .as_ref()
         .and_then(|result| result.as_ref().ok())
@@ -337,70 +215,5 @@ pub fn DiffViewer(scope: &mut Scope) -> Node {
             }
             { menu }
         }
-    }
-}
-
-fn refresh_affects_file(refresh: watcher::Refresh, file: &File) -> bool {
-    [DiffVersion::Original, DiffVersion::Modified]
-        .into_iter()
-        .any(|version| {
-            file.path_of_version(version).is_some()
-                && match file.rev(version) {
-                    Rev::Worktree => refresh.worktree,
-                    Rev::Index | Rev::Conflict(_) => refresh.index,
-                    Rev::Commit(_) => false,
-                }
-        })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use file_types::{CommitHash, RepoPath, Revs};
-
-    use super::*;
-
-    fn file(revs: Revs) -> File {
-        File::unchanged_path(RepoPath::new("selected.rs", Path::new("/repo")), revs)
-    }
-
-    #[test]
-    fn only_changes_to_a_present_mutable_side_refresh() {
-        let worktree = file(Revs::worktree_against(CommitHash::new("abc")));
-        let staged = file(Revs::new(Rev::Commit(CommitHash::new("abc")), Rev::Index));
-        let deleted = File::deleted(
-            RepoPath::new("selected.rs", Path::new("/repo")),
-            Revs::worktree_against(CommitHash::new("abc")),
-        );
-
-        assert!(refresh_affects_file(
-            watcher::Refresh {
-                worktree: true,
-                ..watcher::Refresh::default()
-            },
-            &worktree
-        ));
-        assert!(refresh_affects_file(
-            watcher::Refresh {
-                index: true,
-                ..watcher::Refresh::default()
-            },
-            &staged
-        ));
-        assert!(!refresh_affects_file(
-            watcher::Refresh {
-                worktree: true,
-                ..watcher::Refresh::default()
-            },
-            &staged
-        ));
-        assert!(!refresh_affects_file(
-            watcher::Refresh {
-                worktree: true,
-                ..watcher::Refresh::default()
-            },
-            &deleted
-        ));
     }
 }

@@ -32,20 +32,14 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
     let (list_error, set_list_error) = use_state(scope, || None::<String>);
     let revision_range = ctx.revision_range.clone();
     let vcs = ctx.vcs.as_ref().map(Rc::clone);
-    let watcher = ctx.watcher.as_ref().map(Rc::clone);
     // A change on disk lists the files again; the previous list is dropped.
-    let (refreshes, set_refreshes) = use_state(scope, || 0u32);
     let revision_range_for_watcher = revision_range.clone();
-    use_effect(scope, revision_range_for_watcher.clone(), move || {
-        let Some(watcher) = watcher else {
-            return;
-        };
-        watcher.subscribe(move |refresh: watcher::Refresh| {
-            if refresh_affects_listing(refresh, &revision_range_for_watcher) {
-                set_refreshes.update(|refreshes| *refreshes += 1);
-            }
-        });
-    });
+    let refreshes = crate::services::WatcherService::use_refresh(
+        scope,
+        ctx.watcher.as_ref(),
+        revision_range.clone(),
+        move |refresh| refresh_affects_listing(refresh, &revision_range_for_watcher),
+    );
     let revision_range_to_list = revision_range.clone();
     let vcs_for_list = vcs.clone();
     use_effect(scope, (revision_range, refreshes), move || {

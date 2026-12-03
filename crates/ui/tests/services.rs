@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use diff::{Diff, DiffContent, Settings, SingleFile};
 use file_types::{ChangeType, CommitHash, DiffVersion, File, RepoPath, Rev, Revs, Stats};
 use loom::testing::Harness;
-use loom::{Column, Node, Resolver, Scope, component, observable, promise, rsx, use_effect};
+use loom::{Column, Node, Resolver, Scope, component, promise, rsx, use_effect};
 use syntax::Span;
 use ui::Theme;
 use ui::components::diff_viewer::DiffViewer;
@@ -122,18 +122,34 @@ fn collect_highlight(
     syntax: &Rc<SyntaxService>,
     content: Arc<DiffContent>,
 ) -> [Vec<Vec<Span>>; 2] {
-    let syntax = Rc::clone(syntax);
-    let out = Rc::new(RefCell::new([Vec::new(), Vec::new()]));
-    let out_for_effect = Rc::clone(&out);
-    let mut h = mount_effect(move || {
-        let (observer, chunks) = observable();
-        chunks.subscribe(move |(side, lines)| {
-            out_for_effect.borrow_mut()[side as usize].extend(lines);
-        });
-        syntax.highlight(content, observer);
-    });
+    #[component]
+    fn HighlightHost(
+        scope: &mut Scope,
+        syntax: Rc<SyntaxService>,
+        content: Arc<DiffContent>,
+        out: Rc<RefCell<ui::services::SideSpans>>,
+    ) -> Node {
+        let spans = SyntaxService::use_spans(scope, Some(syntax), Some(content));
+        *out.borrow_mut() = spans;
+        rsx! { Column {} }
+    }
+
+    let out = Rc::new(RefCell::new(Rc::new([
+        Rc::new(Vec::new()),
+        Rc::new(Vec::new()),
+    ])));
+    let mut h = Harness::new::<HighlightHost>(
+        HighlightHostProps {
+            syntax: Rc::clone(syntax),
+            content,
+            out: Rc::clone(&out),
+        },
+        1,
+        1,
+    );
     wait_harness(pool, &mut h);
-    out.take()
+    let spans = out.borrow();
+    [(*spans[0]).clone(), (*spans[1]).clone()]
 }
 
 fn occupy_workers(blockers: Vec<Rc<VcsService>>) -> Harness {
@@ -328,16 +344,43 @@ fn refreshing_a_file_whose_text_is_the_same_keeps_its_arc_identity_and_syntax() 
         Ok(text.clone())
     }));
 
-    let d1 = Rc::clone(&diff);
-    let diff_before = eval_promise(&pool, move |r| d1.compute(file("a.rs"), r))
-        .unwrap()
-        .unwrap();
-    let before_for_refresh = Arc::clone(&diff_before);
-    let diff_after = eval_promise(&pool, move |r| {
-        diff.refresh(file("a.rs"), before_for_refresh, r)
-    })
-    .unwrap()
-    .unwrap();
+    #[component]
+    fn FileDiffHost(
+        scope: &mut Scope,
+        file: Rc<File>,
+        diff: Rc<DiffService>,
+        watcher: Rc<WatcherService>,
+        out: Rc<RefCell<Option<Arc<DiffContent>>>>,
+    ) -> Node {
+        if let Some(Ok(content)) =
+            DiffService::use_file_diff(scope, Some(diff), Some(watcher), Some(file))
+        {
+            *out.borrow_mut() = Some(content);
+        }
+        rsx! { Column {} }
+    }
+
+    let watcher = Rc::new(WatcherService::fake());
+    let out = Rc::new(RefCell::new(None));
+    let mut h = Harness::new::<FileDiffHost>(
+        FileDiffHostProps {
+            file: Rc::new(file("a.rs")),
+            diff,
+            watcher: Rc::clone(&watcher),
+            out: Rc::clone(&out),
+        },
+        1,
+        1,
+    );
+    wait_harness(&pool, &mut h);
+    let diff_before = out.borrow().clone().expect("initial diff loaded");
+
+    watcher.notify(watcher::Refresh {
+        worktree: true,
+        ..watcher::Refresh::default()
+    });
+    wait_harness(&pool, &mut h);
+    let diff_after = out.borrow().clone().expect("refreshed diff loaded");
 
     assert_eq!(reads.load(Ordering::SeqCst), 2);
     assert!(
@@ -762,10 +805,30 @@ fn real_vcs_service_preloads_refs_and_coalesces_debounced_search_queries() {
     vcs.prefetch_commits();
     wait_until_idle(&pool);
 
-    let refs = vcs
-        .cached_refs()
-        .expect("expected prefetched refs cache hit");
-    assert_eq!(refs.len(), 3);
+    #[component]
+    fn RefsHost(
+        scope: &mut Scope,
+        vcs: Rc<VcsService>,
+        out: Rc<RefCell<Rc<Vec<vcs::Commit>>>>,
+    ) -> Node {
+        *out.borrow_mut() = VcsService::use_refs(scope, Some(vcs), None);
+        rsx! { Column {} }
+    }
+    let refs_out = Rc::new(RefCell::new(Rc::new(Vec::new())));
+    let mut refs_h = Harness::new::<RefsHost>(
+        RefsHostProps {
+            vcs: Rc::clone(&vcs),
+            out: Rc::clone(&refs_out),
+        },
+        1,
+        1,
+    );
+    refs_h.force_draw();
+    assert_eq!(
+        refs_out.borrow().len(),
+        3,
+        "expected prefetched refs cache hit on Frame 0"
+    );
 
     #[component]
     fn SearchHost(
@@ -946,8 +1009,29 @@ fn invalidate_commits_discards_stale_in_flight_prefetch_commits() {
     wait_until_idle(&pool);
 
     version.store(2, Ordering::SeqCst);
+    #[component]
+    fn CommitsFrame0Host(
+        scope: &mut Scope,
+        vcs: Rc<VcsService>,
+        out: Rc<RefCell<Rc<Vec<vcs::Commit>>>>,
+    ) -> Node {
+        let (commits, _, _) =
+            VcsService::use_commits(scope, Some(vcs), None, vcs::CommitScope::Smart);
+        *out.borrow_mut() = commits;
+        rsx! { Column {} }
+    }
+    let commits_out = Rc::new(RefCell::new(Rc::new(Vec::new())));
+    let mut commits_h = Harness::new::<CommitsFrame0Host>(
+        CommitsFrame0HostProps {
+            vcs: Rc::clone(&vcs),
+            out: Rc::clone(&commits_out),
+        },
+        1,
+        1,
+    );
+    commits_h.force_draw();
     assert!(
-        vcs.cached_commits(vcs::CommitScope::Smart, 0, 10).is_none(),
+        commits_out.borrow().is_empty(),
         "stale prefetch_commits from an older epoch must not populate cache"
     );
     let listed = eval_promise(&pool, move |r| {
