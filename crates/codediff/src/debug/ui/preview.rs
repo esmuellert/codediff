@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use diff::DiffContent;
+use file_types::File;
 use loom::{
     Bubble, Column, ColumnProps, Layout, Listeners, Node, Row, RowProps, Scope, component, rsx,
     use_exit, use_ref, use_state,
@@ -34,7 +35,8 @@ pub(super) fn StoryPreview(
     scope: &mut Scope,
     definition: &'static StoryDefinition,
     base_context: Context,
-    files: Rc<Vec<Result<Arc<DiffContent>, String>>>,
+    content: Option<Arc<DiffContent>>,
+    files: Rc<Vec<File>>,
     navigate: Option<Rc<dyn Fn(PreviewAction)>>,
 ) -> Node {
     let (selected_file, set_selected_file) = use_state(scope, || None);
@@ -79,7 +81,7 @@ pub(super) fn StoryPreview(
         Bubble::Stop
     });
     let theme = *context.theme;
-    let content = files.first().and_then(|res| res.as_ref().ok().cloned());
+    let content = content.as_ref().cloned();
     let colours = use_syntax_colours(scope, context.syntax.as_ref(), content.as_ref());
     let scroll_position = use_ref(scope, ScrollPosition::default);
     let shortcuts = if navigate.is_some() {
@@ -181,8 +183,6 @@ pub(super) fn StoryPreview(
         StoryComponent::Cards => rsx! {
             DiffCards {
                 files: Rc::clone(files),
-                more_files: false,
-                open_next: Rc::new(|| {}) as Rc<dyn Fn()>,
                 viewer_mode: file_types::ViewerMode::Inline,
                 wrap: false,
             }

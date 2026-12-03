@@ -13,87 +13,73 @@ use ui::Theme;
 use ui::components::{Context, DiffCards, DiffCardsProps, Ui};
 
 #[component]
-fn Cards(
-    _scope: &mut Scope,
-    files: Rc<Vec<Result<Arc<DiffContent>, String>>>,
-    viewer_mode: ViewerMode,
-    wrap: bool,
-) -> Node {
+fn Cards(_scope: &mut Scope, files: Rc<Vec<File>>, viewer_mode: ViewerMode, wrap: bool) -> Node {
     rsx! {
         DiffCards {
             files: Rc::clone(files),
-            more_files: false,
-            open_next: Rc::new(|| {}) as Rc<dyn Fn()>,
             viewer_mode: *viewer_mode,
             wrap: *wrap,
         }
     }
 }
 
-fn files() -> Rc<Vec<Result<Arc<DiffContent>, String>>> {
-    Rc::new(fake_services::loaded(
-        (0..3)
-            .map(|file| {
-                let original: Vec<_> = (1..=36)
-                    .map(|line| {
-                        format!("OLD_{file}_{line:03} a_long_identifier_with_a_wrapped_tail")
-                    })
-                    .collect();
-                let modified: Vec<_> = (1..=36)
-                    .map(|line| {
-                        format!("NEW_{file}_{line:03} another_identifier_with_a_wrapped_tail")
-                    })
-                    .collect();
-                let original: Vec<_> = original.iter().map(String::as_str).collect();
-                let modified: Vec<_> = modified.iter().map(String::as_str).collect();
-                let changes =
-                    diff::compute(&original, &modified, diff::Settings::default()).unwrap();
-                let alignment = diff::align(changes, &original, &modified).unwrap();
-                DiffContent::Diff(diff::Diff {
-                    file: File::unchanged_path(
-                        RepoPath::new(format!("src/card_{file}.rs"), Path::new("/repo")),
-                        Revs::worktree_against(CommitHash::new("base")),
-                    ),
-                    alignment,
-                })
+fn contents() -> Vec<DiffContent> {
+    (0..3)
+        .map(|file| {
+            let original: Vec<_> = (1..=36)
+                .map(|line| format!("OLD_{file}_{line:03} a_long_identifier_with_a_wrapped_tail"))
+                .collect();
+            let modified: Vec<_> = (1..=36)
+                .map(|line| format!("NEW_{file}_{line:03} another_identifier_with_a_wrapped_tail"))
+                .collect();
+            let original: Vec<_> = original.iter().map(String::as_str).collect();
+            let modified: Vec<_> = modified.iter().map(String::as_str).collect();
+            let changes = diff::compute(&original, &modified, diff::Settings::default()).unwrap();
+            let alignment = diff::align(changes, &original, &modified).unwrap();
+            DiffContent::Diff(diff::Diff {
+                file: File::unchanged_path(
+                    RepoPath::new(format!("src/card_{file}.rs"), Path::new("/repo")),
+                    Revs::worktree_against(CommitHash::new("base")),
+                ),
+                alignment,
             })
-            .chain([
-                DiffContent::SingleFile(diff::SingleFile {
-                    file: File::added(
-                        RepoPath::new("src/empty.rs", Path::new("/repo")),
-                        Revs::worktree_against(CommitHash::new("base")),
-                    ),
-                    lines: Arc::new(Vec::new()),
-                }),
-                DiffContent::SingleFile(diff::SingleFile {
-                    file: File::added(
-                        RepoPath::new("src/added.rs", Path::new("/repo")),
-                        Revs::worktree_against(CommitHash::new("base")),
-                    ),
-                    lines: Arc::new(
-                        (1..=12)
-                            .map(|line| {
-                                format!(
-                                    "ADDED_{line:03} single_file_identifier_with_a_wrapped_tail"
-                                )
-                            })
-                            .collect(),
-                    ),
-                }),
-            ])
-            .collect(),
-    ))
+        })
+        .chain([
+            DiffContent::SingleFile(diff::SingleFile {
+                file: File::added(
+                    RepoPath::new("src/empty.rs", Path::new("/repo")),
+                    Revs::worktree_against(CommitHash::new("base")),
+                ),
+                lines: Arc::new(Vec::new()),
+            }),
+            DiffContent::SingleFile(diff::SingleFile {
+                file: File::added(
+                    RepoPath::new("src/added.rs", Path::new("/repo")),
+                    Revs::worktree_against(CommitHash::new("base")),
+                ),
+                lines: Arc::new(
+                    (1..=12)
+                        .map(|line| {
+                            format!("ADDED_{line:03} single_file_identifier_with_a_wrapped_tail")
+                        })
+                        .collect(),
+                ),
+            }),
+        ])
+        .collect()
 }
 
 fn harness(
-    files: &Rc<Vec<Result<Arc<DiffContent>, String>>>,
+    contents: &[DiffContent],
     layout: ViewerMode,
     wrap: bool,
     height: u16,
-) -> Harness {
-    Harness::new::<Cards>(
+) -> (Harness, ui::services::WorkPool) {
+    let files = Rc::new(contents.iter().map(|c| c.file().clone()).collect());
+    let (diff, pool) = fake_services::fake_diff(contents.to_vec());
+    let mut h = Harness::new::<Cards>(
         CardsProps {
-            files: Rc::clone(files),
+            files,
             viewer_mode: layout,
             wrap,
         },
@@ -102,28 +88,19 @@ fn harness(
     )
     .provide::<Ui>(Context {
         theme: Rc::new(Theme::DARK),
+        diff: Some(diff),
         ..Context::default()
-    })
-}
-
-fn settle(h: &mut Harness) {
-    h.force_draw();
-    for _ in 0..8 {
-        if !h.needs_draw() {
-            return;
-        }
-        h.force_draw();
-    }
-    assert!(!h.needs_draw(), "cards did not settle");
+    });
+    fake_services::wait_pool(&pool, &mut h);
+    (h, pool)
 }
 
 #[test]
 fn every_three_line_scroll_matches_the_complete_card_content() {
-    let files = files();
+    let files = contents();
     for layout in [ViewerMode::Inline, ViewerMode::SideBySide] {
         for wrap in [false, true] {
-            let mut full = harness(&files, layout, wrap, 2000);
-            settle(&mut full);
+            let (mut full, _full_pool) = harness(&files, layout, wrap, 2000);
             let reference = full.screen();
             let content_height = reference
                 .iter()
@@ -162,15 +139,16 @@ fn every_three_line_scroll_matches_the_complete_card_content() {
                     .collect();
                 (lines, cell_ys)
             };
-            let mut h = harness(&files, layout, wrap, 12);
-            settle(&mut h);
+            let (mut h, pool) = harness(&files, layout, wrap, 2000);
+            h.resize(72, 12);
+            fake_services::wait_pool(&pool, &mut h);
             let max_top = content_height - 12;
             let mut top = 0;
             for direction in [1, -1] {
                 loop {
                     if top == 15 {
                         h.resize(72, 18);
-                        settle(&mut h);
+                        fake_services::wait_pool(&pool, &mut h);
                         let (expected_18, _) = expected_slice(top, 18);
                         assert_eq!(
                             h.screen(),
@@ -178,7 +156,7 @@ fn every_three_line_scroll_matches_the_complete_card_content() {
                             "resized while scrolling: layout={layout:?} wrap={wrap}"
                         );
                         h.resize(72, 12);
-                        settle(&mut h);
+                        fake_services::wait_pool(&pool, &mut h);
                     }
                     let (expected_12, cell_ys) = expected_slice(top, 12);
                     let actual = h.screen();
@@ -204,7 +182,7 @@ fn every_three_line_scroll_matches_the_complete_card_content() {
                         top.saturating_sub(3)
                     };
                     h.wheel(50, 6, direction);
-                    settle(&mut h);
+                    fake_services::wait_pool(&pool, &mut h);
                 }
             }
         }

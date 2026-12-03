@@ -121,11 +121,6 @@ pub fn wait_pool(pool: &WorkPool, harness: &mut Harness) {
     wait_while(|| pool.is_busy(), harness);
 }
 
-/// Pre-computed diff results for `DiffCards` tests.
-pub fn loaded(contents: Vec<DiffContent>) -> Vec<Result<Arc<DiffContent>, String>> {
-    contents.into_iter().map(|c| Ok(Arc::new(c))).collect()
-}
-
 /// The spans `SyntaxService` produces for `content`.
 pub fn highlighted(content: DiffContent) -> Rc<[Rc<Vec<Vec<Span>>>; 2]> {
     #[component]

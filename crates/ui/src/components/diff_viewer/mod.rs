@@ -188,101 +188,6 @@ fn use_selected_file(scope: &mut Scope, ctx: &Context) -> Option<Result<Arc<Diff
     }
 }
 
-#[derive(Clone)]
-struct DirectoryLoad {
-    key: String,
-    version: u64,
-    entries: Rc<Vec<Result<Arc<DiffContent>, String>>>,
-    in_flight: Option<usize>,
-}
-
-impl PartialEq for DirectoryLoad {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.version == other.version && self.in_flight == other.in_flight
-    }
-}
-
-type DirectoryCardsModel = (
-    String,
-    Rc<Vec<Result<Arc<DiffContent>, String>>>,
-    bool,
-    Rc<dyn Fn()>,
-);
-
-fn use_directory_cards(scope: &mut Scope, ctx: &Context) -> Option<DirectoryCardsModel> {
-    let dir = ctx.directory.clone();
-    let dir_id = dir
-        .as_ref()
-        .map(|d| (directory_key(&d.path, &d.revs), Rc::clone(&d.files)));
-    let (state, set_state) = use_state(scope, || None::<DirectoryLoad>);
-
-    let current_key = dir_id.as_ref().map(|(k, _)| k.clone());
-    let active_in_flight = match (&state, &current_key) {
-        (Some(s), Some(k)) if &s.key == k => s.in_flight,
-        _ => None,
-    };
-
-    let diff_for_effect = ctx.diff.clone();
-    let dir_for_effect = dir_id.clone();
-    use_effect(scope, (current_key.clone(), active_in_flight), move || {
-        let (Some((key, files)), Some(index), Some(diff)) =
-            (dir_for_effect, active_in_flight, diff_for_effect)
-        else {
-            return;
-        };
-        let Some(file) = files.get(index).cloned() else {
-            return;
-        };
-        let (resolver, reply) = promise();
-        reply.then(move |result| {
-            set_state.update(|slot| {
-                let Some(load) = slot else {
-                    return;
-                };
-                if load.key != key || load.in_flight != Some(index) {
-                    return;
-                }
-                load.in_flight = None;
-                if load.entries.len() == index {
-                    Rc::make_mut(&mut load.entries).push(result);
-                    load.version += 1;
-                }
-            });
-        });
-        diff.compute(file, resolver);
-    });
-
-    let (key, files) = dir_id?;
-    let (entries, in_flight) = match &state {
-        Some(s) if s.key == key => (Rc::clone(&s.entries), s.in_flight),
-        _ => (Rc::new(Vec::new()), None),
-    };
-    let total = files.len();
-    let more_files = in_flight.is_some() || entries.len() < total;
-    let key_for_open = key.clone();
-    let open_next = Rc::new(move || {
-        set_state.update(|slot| {
-            let load = match slot {
-                Some(existing) if existing.key == key_for_open => existing,
-                _ => {
-                    *slot = Some(DirectoryLoad {
-                        key: key_for_open.clone(),
-                        version: 0,
-                        entries: Rc::new(Vec::new()),
-                        in_flight: None,
-                    });
-                    slot.as_mut().unwrap()
-                }
-            };
-            if load.in_flight.is_none() && load.entries.len() < total {
-                load.in_flight = Some(load.entries.len());
-            }
-        });
-    }) as Rc<dyn Fn()>;
-
-    Some((key, entries, more_files, open_next))
-}
-
 fn sync_active_scroll_position(
     positions: Ref<HashMap<String, ScrollPosition>>,
     active_position: Ref<ScrollPosition>,
@@ -344,7 +249,6 @@ pub fn DiffViewer(scope: &mut Scope) -> Node {
         .and_then(|result| result.as_ref().ok())
         .map(Arc::clone);
     let colours = use_syntax_colours(scope, ctx.syntax.as_ref(), content.as_ref());
-    let directory_cards = use_directory_cards(scope, &ctx);
     let (viewer_mode, set_viewer_mode) = use_state(scope, || match ctx.config.ui.viewer_mode {
         config::ViewerMode::SideBySide => ViewerMode::SideBySide,
         config::ViewerMode::Inline => ViewerMode::Inline,
@@ -388,16 +292,12 @@ pub fn DiffViewer(scope: &mut Scope) -> Node {
             }
         }
     };
-    let view = if let (Some((dir_key, files, more_files, open_next)), true) =
-        (directory_cards, ctx.diff.is_some())
-    {
+    let view = if let (Some(dir), true) = (ctx.directory.as_ref(), ctx.diff.is_some()) {
         rsx! {
             DiffCards {
                 // The same directory listed again keeps its cards.
-                key: dir_key,
-                files,
-                more_files,
-                open_next,
+                key: directory_key(&dir.path, &dir.revs),
+                files: Rc::clone(&dir.files),
                 viewer_mode,
                 wrap,
             }
