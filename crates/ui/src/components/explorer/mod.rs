@@ -141,74 +141,77 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
     let diff_for_stage = diff;
     let exit = use_exit(scope);
 
-    let listeners = Listeners::new()
-        .on_key(move |k| match k {
-            k if keybindings.matches(Action::MoveDown, k) => {
-                set_selected_line.update(|selected_line| {
-                    let next = selected_line
-                        .saturating_add(1)
-                        .min(catalog_line_count.saturating_sub(1));
-                    scroll.keep_y_visible(next, SCROLLOFF);
-                    if let Some(node) = nodes_for_keys.get(next as usize) {
-                        select_node(node, &files_for_keys, set_file, set_directory);
-                    }
-                    *selected_line = next;
-                });
-                Bubble::Stop
-            }
-            k if keybindings.matches(Action::MoveUp, k) => {
-                set_selected_line.update(|selected_line| {
-                    let next = selected_line.saturating_sub(1);
-                    scroll.keep_y_visible(next, SCROLLOFF);
-                    if let Some(node) = nodes_for_keys.get(next as usize) {
-                        select_node(node, &files_for_keys, set_file, set_directory);
-                    }
-                    *selected_line = next;
-                });
-                Bubble::Stop
-            }
-            k if keybindings.matches(Action::Open, k) => {
-                if let Some(node) = nodes_for_keys.get(selected_line as usize) {
-                    activate_node(node, set_folded, set_file, set_directory);
+    let listeners = Listeners::new().on_key(move |k| match k {
+        k if keybindings.matches(Action::MoveDown, k) => {
+            set_selected_line.update(|selected_line| {
+                let next = selected_line
+                    .saturating_add(1)
+                    .min(catalog_line_count.saturating_sub(1));
+                scroll.keep_y_visible(next, SCROLLOFF);
+                if let Some(node) = nodes_for_keys.get(next as usize) {
+                    select_node(node, &files_for_keys, set_file, set_directory);
                 }
-                Bubble::Stop
-            }
-            k if keybindings.matches(Action::Quit, k) => {
-                exit();
-                Bubble::Stop
-            }
-            k if keybindings.matches(Action::ToggleExplorerMode, k) => {
-                set_tree_mode.update(|mode| *mode = !*mode);
-                Bubble::Stop
-            }
-            k if keybindings.matches(Action::Stage, k) => {
-                if matches!(revision_range_for_keys, RevisionRange::Worktree)
-                    && let Some(node) = nodes_for_keys.get(selected_line as usize)
-                {
-                    toggle_stage(node, vcs_for_stage.as_deref(), diff_for_stage.as_deref());
+                *selected_line = next;
+            });
+            Bubble::Stop
+        }
+        k if keybindings.matches(Action::MoveUp, k) => {
+            set_selected_line.update(|selected_line| {
+                let next = selected_line.saturating_sub(1);
+                scroll.keep_y_visible(next, SCROLLOFF);
+                if let Some(node) = nodes_for_keys.get(next as usize) {
+                    select_node(node, &files_for_keys, set_file, set_directory);
                 }
-                Bubble::Stop
-            }
-            k if keybindings.matches(Action::FocusNext, k) => {
-                loom::focus_next();
-                Bubble::Stop
-            }
-            _ => Bubble::Continue,
-        })
-        .on_mouse_down(move |mouse| {
-            let line =
-                (top_line + u32::from(mouse.local.y)).min(catalog_line_count.saturating_sub(1));
-            let already_selected = line == selected_line;
-            set_selected_line.set(line);
-            if let Some(node) = nodes.get(line as usize) {
-                if already_selected && matches!(node, Node::Directory { .. }) {
-                    activate_node(node, set_folded, set_file, set_directory);
-                } else {
-                    select_node(node, &effective_files, set_file, set_directory);
-                }
+                *selected_line = next;
+            });
+            Bubble::Stop
+        }
+        k if keybindings.matches(Action::Open, k) => {
+            if let Some(node) = nodes_for_keys.get(selected_line as usize) {
+                activate_node(node, set_folded, set_file, set_directory);
             }
             Bubble::Stop
-        });
+        }
+        k if keybindings.matches(Action::Quit, k) => {
+            exit();
+            Bubble::Stop
+        }
+        k if keybindings.matches(Action::ToggleExplorerMode, k) => {
+            set_tree_mode.update(|mode| *mode = !*mode);
+            Bubble::Stop
+        }
+        k if keybindings.matches(Action::Stage, k) => {
+            if matches!(revision_range_for_keys, RevisionRange::Worktree)
+                && let Some(node) = nodes_for_keys.get(selected_line as usize)
+            {
+                toggle_stage(node, vcs_for_stage.as_deref(), diff_for_stage.as_deref());
+            }
+            Bubble::Stop
+        }
+        k if keybindings.matches(Action::FocusNext, k) => {
+            loom::focus_next();
+            Bubble::Stop
+        }
+        _ => Bubble::Continue,
+    });
+
+    let mouse_listeners = Listeners::new().on_mouse_down(move |mouse| {
+        if mouse.button != Some(loom::crossterm::event::MouseButton::Left) {
+            return Bubble::Continue;
+        }
+        let line = top_line + u32::from(mouse.local.y);
+        let Some(node) = nodes.get(line as usize) else {
+            return Bubble::Stop;
+        };
+        let already_selected = line == selected_line;
+        set_selected_line.set(line);
+        if already_selected && matches!(node, Node::Directory { .. }) {
+            activate_node(node, set_folded, set_file, set_directory);
+        } else {
+            select_node(node, &effective_files, set_file, set_directory);
+        }
+        Bubble::Stop
+    });
 
     let list_error = list_error.map_or(LoomNode::Empty, |error| {
         rsx! {
@@ -230,20 +233,25 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
             layout: Layout { grow: 1, min_width: 8, fill: Some(base), ..Default::default() },
             ..,
             { list_error }
-            Scroll {
-                view,
-                handle: Some(scroll),
-                horizontal: false,
-                vertical: true,
-                wheel_step: 3,
-                content_height: Some(catalog_line_count),
-                content_offset: ScrollOffset { x: 0, y: visible_start },
-                layout: Layout { grow: 1, fill: Some(base), ..Default::default() },
+            Column {
+                listeners: mouse_listeners,
+                layout: Layout { grow: 1, ..Default::default() },
                 ..,
-                Column {
-                    layout: Layout { fill: Some(base), ..Default::default() },
+                Scroll {
+                    view,
+                    handle: Some(scroll),
+                    horizontal: false,
+                    vertical: true,
+                    wheel_step: 3,
+                    content_height: Some(catalog_line_count),
+                    content_offset: ScrollOffset { x: 0, y: visible_start },
+                    layout: Layout { grow: 1, fill: Some(base), ..Default::default() },
                     ..,
-                    { entries }
+                    Column {
+                        layout: Layout { fill: Some(base), ..Default::default() },
+                        ..,
+                        { entries }
+                    }
                 }
             }
         }
