@@ -78,7 +78,7 @@ fn clicking_a_changed_file_opens_its_diff() {
     let before = output.lock().expect("output lock").bytes.len();
     // SGR mouse press/release at the first changed-file line in the Explorer.
     writer
-        .write_all(b"\x1b[<0;10;5M\x1b[<0;10;5m")
+        .write_all(b"\x1b[<0;10;4M\x1b[<0;10;4m")
         .expect("sending the Explorer click");
     writer.flush().expect("flushing the Explorer click");
     drawn_after(&output, before);

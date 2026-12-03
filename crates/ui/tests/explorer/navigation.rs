@@ -159,6 +159,124 @@ fn a_directory_toggles_only_when_clicked_while_selected() {
 }
 
 #[test]
+fn clicking_blank_area_below_items_leaves_selection_diff_and_folders_unchanged() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use loom::testing::Harness;
+    use loom::{Node, Scope, component, rsx, use_state};
+    use ui::Theme;
+    use ui::components::{Context, DirectorySelection, Explorer, Ui, UiProps};
+
+    #[component]
+    fn Tracker(
+        scope: &mut Scope,
+        vcs: Rc<ui::services::VcsService>,
+        selected_file: Rc<RefCell<Option<String>>>,
+        selected_dir: Rc<RefCell<Option<String>>>,
+    ) -> Node {
+        let (file, set_file) = use_state(scope, || None::<Rc<file_types::File>>);
+        let (directory, set_directory) = use_state(scope, || None::<Rc<DirectorySelection>>);
+        *selected_file.borrow_mut() = file.as_ref().map(|f| f.path().as_str().to_string());
+        *selected_dir.borrow_mut() = directory.as_ref().map(|d| d.path.as_str().to_string());
+        rsx! {
+            Ui {
+                value: Context {
+                    theme: Rc::new(Theme::DARK),
+                    vcs: Some(Rc::clone(vcs)),
+                    set_file: Some(set_file),
+                    file: file.as_ref().map(Rc::clone),
+                    set_directory: Some(set_directory),
+                    directory: directory.as_ref().map(Rc::clone),
+                    ..Default::default()
+                },
+                Explorer {}
+            }
+        }
+    }
+
+    // 1. When the last item is a folded directory, clicking twice in the blank area must not unfold it.
+    let (vcs, pool) = fake_vcs(vec![vec![file("z/b.rs")]]);
+    let selected_file = Rc::new(RefCell::new(None));
+    let selected_dir = Rc::new(RefCell::new(None));
+    let mut h = Harness::new::<Tracker>(
+        TrackerProps {
+            vcs: Rc::clone(&vcs),
+            selected_file: Rc::clone(&selected_file),
+            selected_dir: Rc::clone(&selected_dir),
+        },
+        40,
+        10,
+    );
+    h.force_draw();
+    wait_pool(&pool, &mut h);
+    for _ in 0..4 {
+        h.force_draw();
+    }
+
+    // Rows: 0=Changes, 1=z, 2=b.rs. Click row 1 twice to fold z.
+    h.click(0, 1).force_draw();
+    h.click(0, 1).force_draw();
+    assert!(
+        !h.screen().join("\n").contains("b.rs"),
+        "z should be folded"
+    );
+
+    // Clicking twice in the blank area below z must not unfold z.
+    h.click(0, 8).force_draw();
+    h.click(0, 8).force_draw();
+    assert!(
+        !h.screen().join("\n").contains("b.rs"),
+        "blank click must not unfold z"
+    );
+    assert_eq!(selected_dir.borrow().as_deref(), Some("z"));
+    assert_eq!(selected_file.borrow().as_deref(), None);
+
+    // 2. When another item is selected, clicking in the blank area must not jump selection to the last item.
+    let (vcs, pool) = fake_vcs(vec![vec![file("a.rs"), file("z/b.rs")]]);
+    let selected_file = Rc::new(RefCell::new(None));
+    let selected_dir = Rc::new(RefCell::new(None));
+    let mut h = Harness::new::<Tracker>(
+        TrackerProps {
+            vcs: Rc::clone(&vcs),
+            selected_file: Rc::clone(&selected_file),
+            selected_dir: Rc::clone(&selected_dir),
+        },
+        40,
+        10,
+    );
+    h.force_draw();
+    wait_pool(&pool, &mut h);
+    for _ in 0..4 {
+        h.force_draw();
+    }
+
+    // Rows: 0=Changes, 1=z, 2=b.rs, 3=a.rs. Select z at row 1.
+    h.click(0, 1).force_draw();
+    assert_eq!(selected_dir.borrow().as_deref(), Some("z"));
+    assert_eq!(selected_file.borrow().as_deref(), None);
+    let selected_bg = h.style_at(0, 1).bg;
+    let last_bg = h.style_at(0, 3).bg;
+    assert_ne!(selected_bg, last_bg, "z should be highlighted, not a.rs");
+
+    h.click(0, 8).force_draw();
+    h.click(0, 8).force_draw();
+
+    assert_eq!(h.style_at(0, 1).bg, selected_bg, "z must remain selected");
+    assert_eq!(
+        h.style_at(0, 3).bg,
+        last_bg,
+        "a.rs must not become selected"
+    );
+    assert_eq!(selected_dir.borrow().as_deref(), Some("z"));
+    assert_eq!(selected_file.borrow().as_deref(), None);
+    assert!(
+        h.screen().join("\n").contains("b.rs"),
+        "z must remain unfolded"
+    );
+}
+
+#[test]
 fn the_selected_line_has_a_different_background() {
     let files: Vec<File> = ["src/app.rs", "notes.txt"]
         .iter()
