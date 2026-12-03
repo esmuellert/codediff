@@ -39,9 +39,12 @@ pub(crate) struct Mounted {
     pub render: RenderFn,
     pub props_equal: Option<PropsEqualFn>,
     /// The hosts this scope produced last frame, handed back when it is clean.
-    pub produced: Vec<crate::reconcile::Fiber>,
-    /// Set when something asked for this scope to run again.
+    pub produced: std::rc::Rc<Vec<crate::reconcile::Produced>>,
+    /// Set when this scope's own state, props, or context changed.
     pub dirty: bool,
+    /// Set when a descendant scope needs reconciliation while this scope itself
+    /// is clean.
+    pub child_dirty: bool,
     /// How many times this scope's function has run.
     pub renders: usize,
     /// Which contexts this scope read last render, and at what version.

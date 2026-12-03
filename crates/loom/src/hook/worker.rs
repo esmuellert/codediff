@@ -1,15 +1,13 @@
-//! Addresses a worker answers to.
+//! Cross-thread addresses a worker delivers into.
 
-use std::cell::RefCell;
-use std::rc::{Rc, Weak};
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, RuntimeSender};
 use crate::scope::ScopeId;
 
-type PromiseSlot<T> = Rc<RefCell<Option<Box<dyn FnOnce(T)>>>>;
-type ObservableSlot<T> = Rc<RefCell<Option<Box<dyn FnMut(T)>>>>;
-
-/// The address an answer is delivered to: which scope, which effect slot, and
+/// The address a reply is delivered to: which scope, which effect slot, and
 /// which run of that effect.
 #[derive(Clone, Copy)]
 struct Address {
@@ -20,13 +18,7 @@ struct Address {
 
 impl Address {
     /// Whether the effect that opened this address is still the current one.
-    fn matches_current_effect(self, runtime: &Weak<RefCell<Runtime>>) -> bool {
-        let Some(runtime) = runtime.upgrade() else {
-            return false;
-        };
-        let Ok(rt) = runtime.try_borrow() else {
-            return false;
-        };
+    fn matches(self, rt: &Runtime) -> bool {
         let Some(hooks) = rt.hooks.get(&self.scope) else {
             return false;
         };
@@ -39,152 +31,220 @@ impl Address {
     }
 }
 
-/// The answer to one request, arriving later.
-#[must_use = "a promise with no `then` throws its answer away"]
-pub struct Promise<T: 'static> {
-    shared: PromiseSlot<T>,
+/// The reply to one request, arriving later.
+#[must_use = "a promise with no `then` throws its reply away"]
+pub struct Promise<T: Send + 'static> {
+    receiver_id: u64,
+    _marker: PhantomData<fn(T)>,
 }
 
-impl<T: 'static> Promise<T> {
-    /// Runs `take` when the answer arrives, with the owning scope entered.
+impl<T: Send + 'static> Promise<T> {
+    /// Runs `take` on the UI thread when the reply arrives.
     pub fn then(self, take: impl FnOnce(T) + 'static) {
-        *self.shared.borrow_mut() = Some(Box::new(take));
+        let callback: Box<dyn FnOnce(T)> = Box::new(take);
+        crate::current::with_mut(|rt| {
+            rt.receivers.insert(self.receiver_id, Box::new(callback));
+        });
     }
 }
 
-/// The answering end, kept by whoever sent the request.
+/// The delivering end of a [`Promise`], safe to move across threads.
 ///
-/// Carries the effect generation so stale answers are ignored.
-pub struct Resolver<T: 'static> {
+/// Carries the effect generation and an atomic liveness flag so stale replies
+/// are ignored and worker threads can abort early.
+pub struct Resolver<T: Send + 'static> {
     address: Address,
-    runtime: Weak<RefCell<Runtime>>,
-    shared: PromiseSlot<T>,
+    effect_active: Arc<AtomicBool>,
+    sender: RuntimeSender,
+    receiver_id: u64,
+    _marker: PhantomData<fn(T)>,
 }
 
-impl<T: 'static> Resolver<T> {
-    /// Delivers. Returns whether it was taken.
+impl<T: Send + 'static> Resolver<T> {
+    /// Delivers `value` to the UI thread and wakes `loom::run`.
     pub fn resolve(self, value: T) -> bool {
         if !self.is_wanted() {
             return false;
         }
-        let Some(take) = self.shared.borrow_mut().take() else {
-            return false;
-        };
-        let Some(runtime) = self.runtime.upgrade() else {
-            return false;
-        };
-        crate::current::enter(&runtime, || take(value));
-        true
+        let address = self.address;
+        let receiver_id = self.receiver_id;
+        let effect_active = Arc::clone(&self.effect_active);
+        let mut value = Some(value);
+        self.sender.send(Box::new(move || {
+            let taken = crate::current::with_mut(|rt| {
+                let boxed = rt.receivers.remove(&receiver_id)?;
+                (effect_active.load(Ordering::Acquire) && address.matches(rt)).then_some(boxed)
+            })
+            .flatten();
+            if let Some(boxed) = taken
+                && let Ok(take) = boxed.downcast::<Box<dyn FnOnce(T)>>()
+                && let Some(value) = value.take()
+            {
+                take(value);
+            }
+        }))
     }
 
     pub fn is_wanted(&self) -> bool {
-        self.address.matches_current_effect(&self.runtime)
+        self.effect_active.load(Ordering::Acquire)
     }
 }
 
-/// Answers that keep coming, for a worker that replies in pieces.
-#[must_use = "an observable with no `subscribe` throws its answers away"]
-pub struct Observable<T: 'static> {
-    shared: ObservableSlot<T>,
+/// Replies that keep coming, for a worker or watcher that delivers in pieces.
+#[must_use = "an observable with no `subscribe` throws its replies away"]
+pub struct Observable<T: Send + 'static> {
+    receiver_id: u64,
+    _marker: PhantomData<fn(T)>,
 }
 
-impl<T: 'static> Observable<T> {
-    /// Runs `take` on every piece.
+impl<T: Send + 'static> Observable<T> {
+    /// Runs `take` on the UI thread for every delivered piece.
     pub fn subscribe(self, take: impl FnMut(T) + 'static) {
-        *self.shared.borrow_mut() = Some(Box::new(take));
+        let callback: Box<dyn FnMut(T)> = Box::new(take);
+        crate::current::with_mut(|rt| {
+            rt.receivers.insert(self.receiver_id, Box::new(callback));
+        });
     }
 }
 
-/// The delivering end of an `Observable`.
-pub struct Observer<T: 'static> {
+/// The delivering end of an [`Observable`], safe to clone and share across threads.
+pub struct Observer<T: Send + 'static> {
     address: Address,
-    runtime: Weak<RefCell<Runtime>>,
-    shared: ObservableSlot<T>,
+    effect_active: Arc<AtomicBool>,
+    open: Arc<AtomicBool>,
+    sender: RuntimeSender,
+    receiver_id: u64,
+    _marker: PhantomData<fn(T)>,
 }
 
-impl<T: 'static> Clone for Observer<T> {
+impl<T: Send + 'static> Clone for Observer<T> {
     fn clone(&self) -> Self {
         Self {
             address: self.address,
-            runtime: self.runtime.clone(),
-            shared: Rc::clone(&self.shared),
+            effect_active: Arc::clone(&self.effect_active),
+            open: Arc::clone(&self.open),
+            sender: self.sender.clone(),
+            receiver_id: self.receiver_id,
+            _marker: PhantomData,
         }
     }
 }
 
-impl<T: 'static> Observer<T> {
-    /// Delivers one piece. Returns whether it was taken.
+impl<T: Send + 'static> Observer<T> {
+    /// Delivers `value` to the UI thread and wakes `loom::run`.
     pub fn next(&self, value: T) -> bool {
         if !self.is_wanted() {
             return false;
         }
-        let Some(runtime) = self.runtime.upgrade() else {
-            return false;
-        };
-        let mut held = self.shared.borrow_mut();
-        let Some(take) = held.as_mut() else {
-            return false;
-        };
-        crate::current::enter(&runtime, || take(value));
-        true
+        let address = self.address;
+        let receiver_id = self.receiver_id;
+        let effect_active = Arc::clone(&self.effect_active);
+        let mut value = Some(value);
+        self.sender.send(Box::new(move || {
+            let boxed = crate::current::with_mut(|rt| {
+                if !effect_active.load(Ordering::Acquire) || !address.matches(rt) {
+                    rt.receivers.remove(&receiver_id);
+                    return None;
+                }
+                rt.receivers.remove(&receiver_id)
+            })
+            .flatten();
+            let Some(mut boxed) = boxed else {
+                return;
+            };
+            if let Some(take) = boxed.downcast_mut::<Box<dyn FnMut(T)>>()
+                && let Some(value) = value.take()
+            {
+                take(value);
+            }
+            crate::current::with_mut(|rt| {
+                if effect_active.load(Ordering::Acquire) && address.matches(rt) {
+                    rt.receivers.insert(receiver_id, boxed);
+                }
+            });
+        }))
     }
 
     pub fn is_wanted(&self) -> bool {
-        self.address.matches_current_effect(&self.runtime)
+        self.effect_active.load(Ordering::Acquire) && self.open.load(Ordering::Acquire)
     }
 
-    /// No more pieces, for every clone of this observer.
+    /// Stops future deliveries for every clone of this observer.
     pub fn complete(self) {
-        *self.shared.borrow_mut() = None;
+        self.open.store(false, Ordering::Release);
+        let receiver_id = self.receiver_id;
+        let _ = self.sender.send(Box::new(move || {
+            crate::current::with_mut(|rt| {
+                rt.receivers.remove(&receiver_id);
+            });
+        }));
     }
 }
 
-/// Opens a one-shot address: the resolver the answerer keeps, and the promise
-/// the requester attaches a handler to.
-///
-/// Legal inside an effect body, where the runtime knows which slot is asking.
-pub fn promise<T: 'static>() -> (Resolver<T>, Promise<T>) {
-    let (address, runtime) = open();
-    let shared = Rc::new(RefCell::new(None));
+/// Opens a one-shot cross-thread address inside the currently running effect.
+pub fn promise<T: Send + 'static>() -> (Resolver<T>, Promise<T>) {
+    let (address, effect_active, sender, receiver_id) = open();
     (
         Resolver {
             address,
-            runtime,
-            shared: Rc::clone(&shared),
+            effect_active,
+            sender,
+            receiver_id,
+            _marker: PhantomData,
         },
-        Promise { shared },
+        Promise {
+            receiver_id,
+            _marker: PhantomData,
+        },
     )
 }
 
-/// Opens a many-shot address. Same pair, same rule.
-pub fn observable<T: 'static>() -> (Observer<T>, Observable<T>) {
-    let (address, runtime) = open();
-    let shared = Rc::new(RefCell::new(None));
+/// Opens a multi-shot cross-thread address inside the currently running effect.
+pub fn observable<T: Send + 'static>() -> (Observer<T>, Observable<T>) {
+    let (address, effect_active, sender, receiver_id) = open();
     (
         Observer {
             address,
-            runtime,
-            shared: Rc::clone(&shared),
+            effect_active,
+            open: Arc::new(AtomicBool::new(true)),
+            sender,
+            receiver_id,
+            _marker: PhantomData,
         },
-        Observable { shared },
+        Observable {
+            receiver_id,
+            _marker: PhantomData,
+        },
     )
 }
 
-/// Captures the current effect and runtime for async replies.
-fn open() -> (Address, Weak<RefCell<Runtime>>) {
-    let running = crate::current::with(|rt| rt.running_effect).flatten();
-    let Some((scope, slot, generation)) = running else {
-        panic!(
-            "promise and observable open an address for the effect that is running, and no effect is"
-        );
-    };
-    let runtime = crate::current::handle().expect("an effect runs inside a runtime");
-    (
-        Address {
-            scope,
-            slot,
-            generation,
-        },
-        runtime,
-    )
+/// Allocates a receiver slot bound to the currently running effect.
+fn open() -> (Address, Arc<AtomicBool>, RuntimeSender, u64) {
+    crate::current::with_mut(|rt| {
+        let Some((scope, slot, generation, ref effect_active)) = rt.running_effect else {
+            panic!(
+                "promise and observable open an address for the effect that is running, and no effect is"
+            );
+        };
+        let effect_active = Arc::clone(effect_active);
+        let receiver_id = rt.next_receiver_id;
+        rt.next_receiver_id += 1;
+        if let Some(hooks) = rt.hooks.get_mut(&scope)
+            && let Some(crate::hook::Slot::Effect(e) | crate::hook::Slot::LayoutEffect(e)) =
+                hooks.slots.get_mut(slot as usize)
+        {
+            e.receivers.push(receiver_id);
+        }
+        (
+            Address {
+                scope,
+                slot,
+                generation,
+            },
+            effect_active,
+            rt.sender.clone(),
+            receiver_id,
+        )
+    })
+    .expect("an effect runs inside a runtime")
 }

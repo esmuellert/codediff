@@ -1,4 +1,4 @@
-//! Terminal UI framework with components, hooks, layout, and painting.
+#![doc = include_str!("../README.md")]
 
 mod component;
 mod current;
@@ -14,6 +14,7 @@ mod runtime;
 mod scope;
 mod screen;
 mod scroll;
+mod signals;
 pub mod testing;
 mod tree;
 
@@ -38,7 +39,7 @@ pub use paint::{
     Canvas, CanvasProps, Column, ColumnProps, Divider, DividerProps, Gap, GapProps, Paint, Row,
     RowProps, Scroll, ScrollProps, Stack, StackProps, Text, TextProps,
 };
-pub use run::{Flow, deliver_input, run};
+pub use run::{Flow, Receiver, Sender, channel, run, run_with};
 pub use scope::{Scope, ScopeId};
 pub use screen::{Screen, restore};
 pub use scroll::{ScrollHandle, ScrollMetrics, ScrollOffset, ScrollView, use_scroll};

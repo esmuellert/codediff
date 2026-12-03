@@ -49,6 +49,7 @@ fn every_subscriber_receives_a_change() {
         worktree: true,
         ..watcher::Refresh::default()
     });
+    harness.draw();
 
     assert_eq!(first.get(), 1);
     assert_eq!(second.get(), 1);

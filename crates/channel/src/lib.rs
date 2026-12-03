@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::Sender;
 
-/// A typed sender that maps results into the app's event type.
+/// A typed sender that maps results into a destination channel or callback.
 ///
 /// The worker holds this and calls `send(result)`. It never imports the event
 /// enum — the mapping is provided once at construction.
@@ -17,8 +17,13 @@ impl<T: Send + 'static> Emitter<T> {
         E: Send + 'static,
         F: Fn(T) -> E + Send + 'static,
     {
+        Self::from_fn(move |value| tx.send(wrap(value)).is_ok())
+    }
+
+    /// Creates an emitter backed directly by `send`.
+    pub fn from_fn(send: impl Fn(T) -> bool + Send + 'static) -> Self {
         Self {
-            send: Box::new(move |value| tx.send(wrap(value)).is_ok()),
+            send: Box::new(send),
         }
     }
 

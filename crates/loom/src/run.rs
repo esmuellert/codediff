@@ -1,11 +1,13 @@
 //! Mounting a component onto the terminal and keeping it there.
 
 use std::io;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
+use std::sync::mpsc;
 use std::thread;
 
 use crossterm::event::{self, Event};
 
+use crate::runtime::Wake;
 use crate::screen::Screen;
 use crate::tree::Tree;
 
@@ -20,19 +22,102 @@ pub enum Flow {
     Quit,
 }
 
+pub(crate) enum LoopEvent<E> {
+    Wake,
+    Input(Event),
+    #[cfg(unix)]
+    Signal(i32),
+    App(E),
+}
+
+/// Sender into a [`run_with`] loop's event channel.
+pub struct Sender<E> {
+    tx: mpsc::Sender<LoopEvent<E>>,
+}
+
+impl<E> Clone for Sender<E> {
+    fn clone(&self) -> Self {
+        Self {
+            tx: self.tx.clone(),
+        }
+    }
+}
+
+impl<E: Send + 'static> Sender<E> {
+    /// Queues an application event onto the terminal loop.
+    pub fn send(&self, event: E) -> Result<(), mpsc::SendError<E>> {
+        self.tx
+            .send(LoopEvent::App(event))
+            .map_err(|err| match err.0 {
+                LoopEvent::App(event) => mpsc::SendError(event),
+                _ => unreachable!("LoopEvent::App wraps the caller event"),
+            })
+    }
+}
+
+/// Receiver consumed by [`run_with`].
+pub struct Receiver<E> {
+    rx: mpsc::Receiver<LoopEvent<E>>,
+    tx: mpsc::Sender<LoopEvent<E>>,
+}
+
+/// Creates a channel pair for [`run_with`].
+pub fn channel<E>() -> (Sender<E>, Receiver<E>) {
+    let (tx, rx) = mpsc::channel();
+    (Sender { tx: tx.clone() }, Receiver { rx, tx })
+}
+
+struct WakeGuard(Arc<Wake>);
+
+impl WakeGuard {
+    fn attach<E: Send + 'static>(tree: &Tree, tx: &mpsc::Sender<LoopEvent<E>>) -> Self {
+        let wake = tree.wake();
+        let wake_tx = tx.clone();
+        wake.set_callback(Some(Box::new(move || {
+            let _ = wake_tx.send(LoopEvent::Wake);
+        })));
+        Self(wake)
+    }
+
+    fn sync<E: Send + 'static>(&mut self, tree: &Tree, tx: &mpsc::Sender<LoopEvent<E>>) {
+        let current = tree.wake();
+        if !Arc::ptr_eq(&self.0, &current) {
+            self.0.set_callback(None);
+            *self = Self::attach(tree, tx);
+        }
+    }
+}
+
+impl Drop for WakeGuard {
+    fn drop(&mut self) {
+        self.0.set_callback(None);
+    }
+}
+
+/// Takes the terminal, mounts `tree`, and draws it until a component calls
+/// [`crate::use_exit`] or a termination signal arrives.
+pub fn run(tree: &mut Tree) -> io::Result<()> {
+    enum Never {}
+    let (_tx, rx) = channel::<Never>();
+    run_with(tree, rx, |never, _| match never {})
+}
+
 /// Takes the terminal, mounts `tree`, and draws it until something stops it.
 ///
-/// Returns the `Flow` that stopped it — `Quit` or `Rebuild`.
-pub fn run<E: Send + 'static>(
+/// Terminal input, Unix termination signals, and cross-thread `Resolver` /
+/// `Observer` wakeups are routed internally; `respond` handles application
+/// events sent through [`Sender`].
+pub fn run_with<E: Send + 'static>(
     tree: &mut Tree,
     events: Receiver<E>,
-    to_events: Sender<E>,
-    wrap_input: fn(Event) -> E,
     mut respond: impl FnMut(E, &mut Tree) -> Flow,
 ) -> io::Result<()> {
     let mut screen = Screen::open()?;
+    let mut wake_guard = WakeGuard::attach(tree, &events.tx);
 
-    spawn_input(to_events, wrap_input);
+    spawn_input(events.tx.clone());
+    #[cfg(unix)]
+    crate::signals::spawn(events.tx.clone());
 
     loop {
         screen.draw(|cells, area| tree.draw(cells, area))?;
@@ -45,32 +130,43 @@ pub fn run<E: Send + 'static>(
             return Ok(());
         }
 
-        let Ok(event) = events.recv() else {
+        let Ok(first) = events.rx.recv() else {
             return Ok(());
         };
 
-        // Drain queued events before drawing the next frame.
-        let mut next = Some(event);
-        while let Some(event) = next.take() {
-            match respond(event, tree) {
-                Flow::Quit => return Ok(()),
-                Flow::Suspend => {
-                    #[cfg(unix)]
-                    screen.suspend()?;
-                    tree.redraw_all();
+        // Drain queued events and cross-thread deliveries before painting the next frame.
+        let mut next = Some(first);
+        while let Some(item) = next.take() {
+            match item {
+                LoopEvent::Wake => tree.flush(),
+                LoopEvent::Input(input) => deliver_input(tree, &input),
+                #[cfg(unix)]
+                LoopEvent::Signal(signal) => {
+                    crate::restore();
+                    std::process::exit(128 + signal);
                 }
-                Flow::Continue => {}
+                LoopEvent::App(event) => {
+                    match respond(event, tree) {
+                        Flow::Quit => return Ok(()),
+                        Flow::Suspend => {
+                            #[cfg(unix)]
+                            screen.suspend()?;
+                            tree.redraw_all();
+                        }
+                        Flow::Continue => {}
+                    }
+                    wake_guard.sync(tree, &events.tx);
+                }
             }
             if tree.exiting() {
                 return Ok(());
             }
-            next = events.try_recv().ok();
+            next = events.rx.try_recv().ok();
         }
     }
 }
 
-/// Routes one terminal event into the tree.
-pub fn deliver_input(tree: &mut Tree, event: &Event) {
+fn deliver_input(tree: &mut Tree, event: &Event) {
     match event {
         Event::Key(_) => {
             if let Some(key) = press(event) {
@@ -85,12 +181,12 @@ pub fn deliver_input(tree: &mut Tree, event: &Event) {
     }
 }
 
-fn spawn_input<E: Send + 'static>(to_events: Sender<E>, wrap: fn(Event) -> E) {
+fn spawn_input<E: Send + 'static>(to_events: mpsc::Sender<LoopEvent<E>>) {
     thread::Builder::new()
         .name("input".to_owned())
         .spawn(move || {
             while let Ok(event) = event::read() {
-                if to_events.send(wrap(event)).is_err() {
+                if to_events.send(LoopEvent::Input(event)).is_err() {
                     break;
                 }
             }

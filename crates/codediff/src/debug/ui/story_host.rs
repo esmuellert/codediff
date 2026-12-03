@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -11,7 +11,7 @@ use loom::crokey::KeyCombination;
 use loom::ratatui::buffer::Buffer;
 use loom::ratatui::layout::Rect;
 use loom::testing::Harness;
-use loom::{Flow, Tree, deliver_input};
+use loom::{Flow, Tree};
 use ui::Theme;
 use ui::components::Context as UiContext;
 use ui::services::{DiffService, SyntaxService, VcsService, WorkPool};
@@ -22,9 +22,6 @@ use super::definition::{LiveRepo, StoryDefinition, StoryFixture};
 use super::preview::{PreviewAction, StoryPreview, StoryPreviewProps};
 
 enum StoryEvent {
-    Terminal(ui::crossterm::event::Event),
-    #[cfg(unix)]
-    Signal(i32),
     Redraw,
 }
 
@@ -179,8 +176,9 @@ pub(super) fn story_props(
 
 struct StoryHost {
     definition: &'static StoryDefinition,
-    events_tx: Sender<StoryEvent>,
-    events_rx: Receiver<StoryEvent>,
+    settle_rx: Receiver<()>,
+    events_tx: loom::Sender<StoryEvent>,
+    events_rx: loom::Receiver<StoryEvent>,
     services: StoryServices,
     _repo: Option<LiveRepo>,
 }
@@ -188,18 +186,21 @@ struct StoryHost {
 impl StoryHost {
     fn new(definition: &'static StoryDefinition) -> Result<(Self, StoryPreviewProps)> {
         let fixture = definition.create_fixture()?;
-        let (events_tx, events_rx) = mpsc::channel();
+        let (settle_tx, settle_rx) = mpsc::channel();
+        let (events_tx, events_rx) = loom::channel();
         let redraw = events_tx.clone();
         let (services, props, repo) = story_props(
             definition,
             fixture,
             move || {
+                let _ = settle_tx.send(());
                 let _ = redraw.send(StoryEvent::Redraw);
             },
             None,
         );
         let host = Self {
             definition,
+            settle_rx,
             events_tx,
             events_rx,
             services,
@@ -221,17 +222,17 @@ impl StoryHost {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let idle = !self.services.is_busy();
-            while self.events_rx.try_recv().is_ok() {}
+            while self.settle_rx.try_recv().is_ok() {}
             draw(None);
             // A job asks for a redraw before it stops counting as busy, so
             // work that finished during the drawing has left a request behind.
-            if idle && !self.services.is_busy() && self.events_rx.try_recv().is_err() {
+            if idle && !self.services.is_busy() && self.settle_rx.try_recv().is_err() {
                 return Ok(());
             }
             if Instant::now() > deadline {
                 bail!("{} never finished loading", self.definition.id);
             }
-            let _ = self.events_rx.recv_timeout(Duration::from_millis(20));
+            let _ = self.settle_rx.recv_timeout(Duration::from_millis(20));
         }
     }
 }
@@ -270,27 +271,14 @@ pub fn run(definition: &'static StoryDefinition) -> Result<()> {
         settle_story_tree(&mut tree);
     })?;
 
-    #[cfg(unix)]
-    ui::spawn_signals(host.events_tx.clone(), StoryEvent::Signal);
+    drop(host.events_tx);
 
-    loom::run(
-        &mut tree,
-        host.events_rx,
-        host.events_tx,
-        StoryEvent::Terminal,
-        move |event, tree| {
-            match event {
-                StoryEvent::Terminal(event) => deliver_input(tree, &event),
-                #[cfg(unix)]
-                StoryEvent::Signal(signal) => {
-                    loom::restore();
-                    std::process::exit(128 + signal);
-                }
-                StoryEvent::Redraw => tree.redraw_all(),
-            }
-            Flow::Continue
-        },
-    )?;
+    loom::run_with(&mut tree, host.events_rx, move |event, tree| {
+        match event {
+            StoryEvent::Redraw => tree.redraw_all(),
+        }
+        Flow::Continue
+    })?;
     Ok(())
 }
 
