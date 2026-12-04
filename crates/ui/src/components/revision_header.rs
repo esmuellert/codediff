@@ -4,12 +4,13 @@ use std::rc::Rc;
 
 use crate::RevisionRange;
 use loom::{
-    Basis, Bubble, Gap, GapProps, Layout, Listeners, Node, Row, RowProps, Scope, Text, TextProps,
-    component, crossterm::event::MouseButton, rsx, use_context, use_measure,
+    Basis, Gap, GapProps, Layout, Node, Row, RowProps, Scope, Text, TextProps, component, rsx,
+    use_context, use_measure,
 };
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Color;
 
 use super::context::Ui;
+use super::pill::{Pill, PillProps, PillSegment};
 use super::revisions::{RevisionSide, find_commit, head_commit, range_revs, swap_revision_range};
 use crate::Commit;
 use crate::services::VcsService;
@@ -136,17 +137,6 @@ fn current_branch(commits: &[Commit]) -> Option<String> {
     Some(short_hash(head.hash.as_str()).to_owned())
 }
 
-fn pill_base_style(theme: &Theme, active: bool) -> Style {
-    let mut style = theme.normal.patch(theme.cursor_line);
-    if active {
-        style = style.add_modifier(Modifier::UNDERLINED);
-        if let Some(colour) = theme.border_focused.fg {
-            style = style.underline_color(colour);
-        }
-    }
-    style
-}
-
 fn endpoint_pill(
     key: u32,
     endpoint: &EndpointLabel,
@@ -154,112 +144,33 @@ fn endpoint_pill(
     theme: &Theme,
     on_pick: impl Fn() + 'static,
 ) -> (Node, u16) {
-    let icon_text = format!(" {} ", endpoint.glyph.glyph());
-    let chevron_text = " ▾ ";
-
-    let icon_width = cell_width(&icon_text);
-    let label_width = cell_width(&endpoint.text);
-    let chevron_width = cell_width(chevron_text);
-    let total_width = icon_width
-        .saturating_add(label_width)
-        .saturating_add(chevron_width);
-
-    let base_style = pill_base_style(theme, active);
-    let accent = theme.border_focused.fg.unwrap_or(theme.tree.name);
-    let icon_style = if active {
-        base_style.fg(accent)
-    } else {
-        base_style.fg(endpoint.glyph.colour(theme))
-    };
-    let label_style = if active {
-        base_style.fg(accent)
-    } else {
-        base_style.fg(theme.tree.name)
-    };
-    let chevron_style = if active {
-        base_style.fg(accent)
-    } else {
-        base_style.fg(theme.tree.previous)
-    };
-
-    let listeners = Listeners::new().on_mouse_down(move |mouse| {
-        if mouse.button == Some(MouseButton::Left) {
-            on_pick();
-            Bubble::Stop
-        } else {
-            Bubble::Continue
-        }
-    });
-
+    let icon = format!("{} ", endpoint.glyph.glyph());
+    let width = Pill::width([icon.as_str(), &endpoint.text, " ▾"]);
+    let segments: Rc<[PillSegment]> = Rc::from([
+        PillSegment::new(icon, endpoint.glyph.colour(theme)),
+        PillSegment::new(endpoint.text.as_str(), theme.tree.name),
+        PillSegment::new(" ▾", theme.tree.previous),
+    ]);
     let node = rsx! {
-        Row {
+        Pill {
             key,
-            listeners,
-            layout: Layout {
-                basis: Basis::Length(total_width),
-                shrink: 0,
-                fill: Some(base_style),
-                ..Default::default()
-            },
-            ..,
-            Text {
-                key: 0u32,
-                text: Rc::from(icon_text),
-                style: icon_style,
-                layout: Layout {
-                    basis: Basis::Length(icon_width),
-                    shrink: 0,
-                    ..Default::default()
-                },
-                ..
-            }
-            Text {
-                key: 1u32,
-                text: Rc::from(endpoint.text.as_str()),
-                style: label_style,
-                layout: Layout {
-                    basis: Basis::Length(label_width),
-                    shrink: 0,
-                    ..Default::default()
-                },
-                ..
-            }
-            Text {
-                key: 2u32,
-                text: Rc::from(chevron_text),
-                style: chevron_style,
-                layout: Layout {
-                    basis: Basis::Length(chevron_width),
-                    shrink: 0,
-                    ..Default::default()
-                },
-                ..
-            }
+            segments,
+            active,
+            on_click: Some(Rc::new(on_pick)),
         }
     };
-
-    (node, total_width)
+    (node, width)
 }
 
 fn swap_part(show: bool, width: u16, theme: &Theme, on_swap: impl Fn() + 'static) -> Node {
     if !show {
         return Node::Empty;
     }
-    let text = "  ⇄ ";
     let total_width = 1u16.saturating_add(width);
-    let style = theme.normal.fg(theme.tree.previous);
-    let listeners = Listeners::new().on_mouse_down(move |mouse| {
-        if mouse.button == Some(MouseButton::Left) {
-            on_swap();
-            Bubble::Stop
-        } else {
-            Bubble::Continue
-        }
-    });
+    let segments: Rc<[PillSegment]> = Rc::from([PillSegment::new("⇄ ", theme.tree.name)]);
     rsx! {
         Row {
             key: 4u32,
-            listeners,
             layout: Layout {
                 basis: Basis::Length(total_width),
                 shrink: 0,
@@ -267,17 +178,21 @@ fn swap_part(show: bool, width: u16, theme: &Theme, on_swap: impl Fn() + 'static
                 ..Default::default()
             },
             ..,
-            Text {
+            Gap {
                 key: 0u32,
-                text: Rc::from(text),
-                style,
                 layout: Layout {
-                    basis: Basis::Length(total_width),
+                    basis: Basis::Length(1),
                     shrink: 0,
                     ..Default::default()
                 },
                 ..
             }
+            Pill {
+                key: 1u32,
+                segments,
+                active: false,
+                on_click: Some(Rc::new(on_swap)),
+        }
         }
     }
 }
@@ -430,7 +345,7 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
         },
     );
 
-    let swap_width = cell_width(" ⇄ ");
+    let swap_width = Pill::width(["⇄ "]);
     let repo = ctx
         .repo_name
         .as_deref()

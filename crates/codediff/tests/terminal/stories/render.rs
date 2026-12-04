@@ -157,7 +157,7 @@ const EXPECTED_STORIES: &[(&str, &[&str], &[&str])] = &[
         "revision-picker/default",
         &[
             "git log",
-            "[/] search",
+            "\u{e0b6}/ search\u{e0b4}",
             "Working tree",
             "changed · 6 files",
             "⇅ main",
@@ -171,7 +171,7 @@ const EXPECTED_STORIES: &[(&str, &[&str], &[&str])] = &[
         "revision-picker/box-fallback",
         &[
             "git log",
-            "[/] search",
+            "\u{e0b6}/ search\u{e0b4}",
             "Working tree",
             "changed · 6 files",
             "⇅ main",
@@ -185,7 +185,7 @@ const EXPECTED_STORIES: &[(&str, &[&str], &[&str])] = &[
         "revision-picker/search",
         &[
             "git log",
-            "[Esc] close",
+            "\u{e0b6}Esc close\u{e0b4}",
             "> v0.28",
             "\u{e0b6}v0.28.4\u{e0b4}",
             "v0.28.3",

@@ -5,6 +5,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::Commit;
+use crate::components::pill::{Pill, PillFill};
 use crate::theme::{Rgb, Theme, blend};
 
 pub(super) const SPOTLIGHT_DIM_ALPHA: u32 = 30;
@@ -290,38 +291,28 @@ pub(super) fn paint_capsule(
     base: Style,
     dimmed: bool,
 ) -> u16 {
-    let (x, y) = (area.x, area.y);
     let fg_color = capsule.color(theme);
-    let label_w = cell_width(&capsule.label);
-    if let (Some(Color::Rgb(fr, fg_g, fb)), Some(Color::Rgb(br, bg_g, bb))) =
-        (Some(fg_color), base.bg.or(theme.normal.bg))
-    {
-        let fg_rgb = Rgb(fr, fg_g, fb);
-        let bg_rgb = Rgb(br, bg_g, bb);
-        let pill_fg = if dimmed {
-            Color::from(blend(fg_rgb, bg_rgb, SPOTLIGHT_DIM_ALPHA))
-        } else {
-            fg_color
+    let outer_bg = base.bg.or(theme.normal.bg);
+    let fg =
+        match (fg_color, outer_bg) {
+            (Color::Rgb(fr, fg_g, fb), Some(Color::Rgb(br, bg_g, bb))) if dimmed => Color::from(
+                blend(Rgb(fr, fg_g, fb), Rgb(br, bg_g, bb), SPOTLIGHT_DIM_ALPHA),
+            ),
+            _ => fg_color,
         };
-        let pill_bg = Color::from(blend(
-            fg_rgb,
-            bg_rgb,
-            if dimmed {
-                PILL_DIM_BG_ALPHA
-            } else {
-                PILL_BG_ALPHA
-            },
-        ));
-        let cap_style = Style::new().fg(pill_bg).bg(Color::from(bg_rgb));
-        let text_style = Style::new().fg(pill_fg).bg(pill_bg);
-        paint.set(x, y, "\u{e0b6}", cap_style);
-        paint.write(x + 1, y, &capsule.label, text_style);
-        paint.set(x + 1 + label_w, y, "\u{e0b4}", cap_style);
-        return label_w + 2;
-    }
-
-    let style = fg_style(base, fg_color, dimmed);
-    paint.write(x, y, &format!("[{}]", capsule.label), style)
+    let alpha = if dimmed {
+        PILL_DIM_BG_ALPHA
+    } else {
+        PILL_BG_ALPHA
+    };
+    Pill::paint(
+        paint,
+        area.x,
+        area.y,
+        [(capsule.label.as_str(), fg)],
+        PillFill::Tinted(fg_color, alpha),
+        outer_bg,
+    )
 }
 
 fn fit_ref_capsules(capsules: &mut [Capsule], budget: u16) {
