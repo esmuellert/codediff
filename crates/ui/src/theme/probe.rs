@@ -1,6 +1,6 @@
 //! Bounded terminal query for background colour, 24-bit colour, and graph symbols.
 //!
-//! Sends OSC 11 (background), XTGETTCAP (`RGB` and `Tc`), XTVERSION (`\x1b[>0q`),
+//! Sends OSC 11 (background), XTVERSION (`\x1b[>0q`),
 //! and DA1 (`\x1b[c`) as a single batch. Terminals reply in order, so the DA1
 //! response marks the end of the batch without waiting for the timeout.
 
@@ -10,8 +10,8 @@ use crate::theme::Rgb;
 
 static PROBED: OnceLock<TerminalProbe> = OnceLock::new();
 
-/// OSC 11 background query, XTGETTCAP (`RGB` = `524742`, `Tc` = `5463`), XTVERSION, and DA1.
-pub const QUERY: &[u8] = b"\x1b]11;?\x07\x1bP+q524742;5463\x1b\\\x1b[>0q\x1b[c";
+/// OSC 11 background query, XTVERSION, and DA1.
+pub const QUERY: &[u8] = b"\x1b]11;?\x07\x1b[>0q\x1b[c";
 
 /// What the terminal reported when queried directly.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +59,20 @@ pub fn probe() -> TerminalProbe {
         {
             unix::probe()
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use std::io::IsTerminal;
+
+            if std::io::stdout().is_terminal() {
+                TerminalProbe {
+                    truecolor: Some(true),
+                    ..Default::default()
+                }
+            } else {
+                TerminalProbe::default()
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             TerminalProbe::default()
         }
@@ -81,11 +94,11 @@ mod parser {
     use super::TerminalProbe;
     use crate::theme::Rgb;
 
-    /// Parses accumulated terminal replies for OSC 11, XTGETTCAP, and XTVERSION.
+    /// Parses accumulated terminal replies for OSC 11 and XTVERSION.
     pub(super) fn parse_response(bytes: &[u8]) -> TerminalProbe {
         TerminalProbe {
             background: parse_osc11(bytes),
-            truecolor: parse_xtgettcap(bytes),
+            truecolor: None,
             branch_drawing: parse_xtversion(bytes),
         }
     }
@@ -133,33 +146,6 @@ mod parser {
         None
     }
 
-    /// Parses `XTGETTCAP` replies (`\x1bP1+r...\x1b\\` supported, `\x1bP0+r...\x1b\\` absent).
-    fn parse_xtgettcap(bytes: &[u8]) -> Option<bool> {
-        let mut saw_negative = false;
-        let mut at = 0;
-        while at + 5 < bytes.len() {
-            if bytes[at] == 0x1b
-                && bytes[at + 1] == b'P'
-                && bytes[at + 3] == b'+'
-                && bytes[at + 4] == b'r'
-            {
-                let status = bytes[at + 2];
-                let start = at + 5;
-                let (_, next) = st_terminated(&bytes[start..])?;
-                if status == b'1' {
-                    return Some(true);
-                }
-                if status == b'0' {
-                    saw_negative = true;
-                }
-                at = start + next;
-                continue;
-            }
-            at += 1;
-        }
-        if saw_negative { Some(false) } else { None }
-    }
-
     /// Parses `XTVERSION` DCS replies (`\x1bP>|<ident>\x1b\\`) and checks whether
     /// the identified terminal version natively draws `U+F5D0..U+F60D`.
     fn parse_xtversion(bytes: &[u8]) -> Option<bool> {
@@ -170,31 +156,32 @@ mod parser {
                 let start = at + PREFIX.len();
                 let (payload, _) = st_terminated(&bytes[start..])?;
                 let ident = std::str::from_utf8(payload).ok()?.trim();
-                return Some(xtversion_draws_branch_symbols(ident));
+                return xtversion_draws_branch_symbols(ident);
             }
             at += 1;
         }
         None
     }
 
-    fn xtversion_draws_branch_symbols(ident: &str) -> bool {
+    fn xtversion_draws_branch_symbols(ident: &str) -> Option<bool> {
         let (name, version) = split_terminal_ident(ident);
         let lower = name.to_ascii_lowercase();
         let numbers = version_numbers(version);
         match lower.as_str() {
-            "xterm.js" => version_at_least(&numbers, &[5, 5, 0]),
-            "kitty" => version_at_least(&numbers, &[0, 36, 2]),
-            "ghostty" => version_at_least(&numbers, &[1, 0, 0]),
-            "contour" => version_at_least(&numbers, &[0, 5, 0]),
+            "xterm.js" => Some(version_at_least(&numbers, &[5, 5, 0])),
+            "kitty" => Some(version_at_least(&numbers, &[0, 36, 2])),
+            "ghostty" => Some(version_at_least(&numbers, &[1, 0, 0])),
+            "contour" => Some(version_at_least(&numbers, &[0, 5, 0])),
             "wezterm" => {
                 let date = version
                     .bytes()
                     .take_while(|byte| byte.is_ascii_digit())
                     .take(8)
                     .fold(0u32, |acc, byte| acc * 10 + u32::from(byte - b'0'));
-                date >= 2024_0900
+                Some(date >= 2024_0900)
             }
-            _ => false,
+            "alacritty" | "iterm2" | "foot" => Some(false),
+            _ => None,
         }
     }
 
@@ -408,26 +395,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_osc11_xtgettcap_xtversion_and_da1_replies() {
-        let full =
-            b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1bP1+r5463\x1b\\\x1bP>|xterm.js(6.1.0)\x1b\\\x1b[?64;1;2;6;22c";
+    fn parses_osc11_xtversion_and_da1_replies() {
+        let full = b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1bP>|xterm.js(6.1.0)\x1b\\\x1b[?64;1;2;6;22c";
         assert!(!has_da1(&full[..full.len() - 1]));
         assert!(has_da1(full));
         assert_eq!(
             parse_response(full),
             TerminalProbe {
                 background: Some(Rgb(0x1e, 0x1e, 0x2e)),
-                truecolor: Some(true),
+                truecolor: None,
                 branch_drawing: Some(true),
             }
         );
 
         assert_eq!(
-            parse_response(b"\x1b]11;rgb:f/0/8\x07\x1bP0+r524742\x1b\\\x1bP0+r5463\x1b\\\x1bP>|kitty(0.35.0)\x1b\\"),
+            parse_response(b"\x1b]11;rgb:f/0/8\x07\x1bP>|kitty(0.35.0)\x1b\\"),
             TerminalProbe {
                 background: Some(Rgb(255, 0, 136)),
-                truecolor: Some(false),
+                truecolor: None,
                 branch_drawing: Some(false),
+            }
+        );
+
+        assert_eq!(
+            parse_response(b"\x1bP>|tmux 3.4\x1b\\"),
+            TerminalProbe {
+                background: None,
+                truecolor: None,
+                branch_drawing: None,
             }
         );
     }

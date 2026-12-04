@@ -18,13 +18,14 @@ use super::revisions::RevisionSide;
 use crate::RevisionRange;
 use crate::keybindings::{Action, KeyMap};
 use crate::services::{DiffService, SyntaxService, VcsService, WatcherService};
-use crate::theme::{Theme, cached_branch_drawing};
+use crate::theme::{Theme, cached_branch_drawing, cached_probe};
 
 fn configured_theme(name: &str) -> Theme {
+    let auto_theme = || Theme::resolve(cached_probe(), |key| std::env::var(key).ok());
     if name == "auto" {
-        return Theme::from_environment();
+        return auto_theme();
     }
-    Theme::named(name).unwrap_or_else(Theme::from_environment)
+    Theme::named(name).unwrap_or_else(auto_theme)
 }
 
 #[allow(clippy::too_many_arguments)]
