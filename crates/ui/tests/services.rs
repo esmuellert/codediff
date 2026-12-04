@@ -997,6 +997,7 @@ fn invalidate_commits_discards_stale_in_flight_prefetch_commits() {
                 subject: format!("v{v}"),
                 author: "Tester".to_owned(),
                 date: "2026-12-02".to_owned(),
+                timestamp: 0,
             }])
         },
     ));

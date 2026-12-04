@@ -42,6 +42,30 @@ impl ScrollMetrics {
     pub fn max_y(self) -> u32 {
         self.content_height.saturating_sub(self.viewport_height)
     }
+
+    pub fn keep_y_visible(self, current: ScrollOffset, line: u32, margin: u32) -> ScrollOffset {
+        let height = self.viewport_height;
+        if height == 0 || self.content_height == 0 {
+            return current;
+        }
+        let last_top = self.max_y();
+        let line = line.min(self.content_height.saturating_sub(1));
+        let margin = margin.min(height.saturating_sub(1) / 2);
+        let mut top = current.y.min(last_top);
+        if line < top.saturating_add(margin) {
+            top = line.saturating_sub(margin);
+        }
+        if line.saturating_add(margin) >= top.saturating_add(height) {
+            top = line
+                .saturating_add(margin)
+                .saturating_add(1)
+                .saturating_sub(height);
+        }
+        ScrollOffset {
+            x: current.x,
+            y: top.min(last_top),
+        }
+    }
 }
 
 /// The render-time view passed to a [`Scroll`] host.
@@ -154,25 +178,11 @@ impl ScrollHandle {
     /// Moves the vertical viewport just enough to show `line` with a margin.
     pub fn keep_y_visible(self, line: u32, margin: u32) {
         let metrics = self.metrics();
-        let height = metrics.viewport_height;
-        if height == 0 || metrics.content_height == 0 {
+        if metrics.viewport_height == 0 || metrics.content_height == 0 {
             return;
         }
-        let last_top = metrics.max_y();
-        let line = line.min(metrics.content_height.saturating_sub(1));
-        let margin = margin.min(height.saturating_sub(1) / 2);
         self.set_offset.update(|offset| {
-            let mut top = offset.y.min(last_top);
-            if line < top.saturating_add(margin) {
-                top = line.saturating_sub(margin);
-            }
-            if line.saturating_add(margin) >= top.saturating_add(height) {
-                top = line
-                    .saturating_add(margin)
-                    .saturating_add(1)
-                    .saturating_sub(height);
-            }
-            offset.y = top.min(last_top);
+            *offset = metrics.keep_y_visible(*offset, line, margin);
         });
     }
 

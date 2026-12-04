@@ -87,7 +87,7 @@ fn branching_history() -> Vec<Commit> {
             "91dba92",
             &["3493f95", "f8b977f"],
             "2026-09-09",
-            "Yanuo Ma",
+            "Alice Chen",
             "refactor(ui): restore native scrollbind (#557)",
         )
         .build(),
@@ -95,7 +95,7 @@ fn branching_history() -> Vec<Commit> {
             "f8b977f",
             &["3493f95"],
             "2026-09-09",
-            "Yanuo Ma",
+            "Alice Chen",
             "refactor(ui): restore native scrollbind",
         )
         .branches(&["feat/scrollbind"])
@@ -114,7 +114,7 @@ fn branching_history() -> Vec<Commit> {
             "e878350",
             &["d9b9808", "ff41e8e"],
             "2026-09-09",
-            "Yanuo Ma",
+            "Alice Chen",
             "fix(conflict): draw complete block boundaries (#556)",
         )
         .build(),
@@ -122,7 +122,7 @@ fn branching_history() -> Vec<Commit> {
             "ff41e8e",
             &["d9b9808"],
             "2026-09-08",
-            "Yanuo Ma",
+            "Alice Chen",
             "fix(conflict): draw complete block boundaries",
         )
         .remotes(&["origin/fix/gutter-boundaries"])
@@ -131,7 +131,7 @@ fn branching_history() -> Vec<Commit> {
             "d9b9808",
             &["89480e6", "c06a123"],
             "2026-09-08",
-            "Yanuo Ma",
+            "Alice Chen",
             "fix(conflict): map u to undo result edits (#555)",
         )
         .build(),
@@ -165,7 +165,7 @@ fn branching_history() -> Vec<Commit> {
             "d7b2373",
             &["e252a06", "fa1ba01"],
             "2026-09-07",
-            "Yanuo Ma",
+            "Alice Chen",
             "fix(watcher): coalesce rapid filesystem events (#554)",
         )
         .build(),
@@ -173,7 +173,7 @@ fn branching_history() -> Vec<Commit> {
             "fa1ba01",
             &["e252a06"],
             "2026-09-07",
-            "Yanuo Ma",
+            "Alice Chen",
             "fix(watcher): coalesce rapid filesystem events",
         )
         .branches(&["fix/watcher-coalesce"])
@@ -182,7 +182,7 @@ fn branching_history() -> Vec<Commit> {
             "e252a06",
             &["56d8b3d", "fc1b1fc"],
             "2026-09-06",
-            "Yanuo Ma",
+            "Alice Chen",
             "feat(explorer): stage directory fold transitions (#553)",
         )
         .build(),
@@ -190,7 +190,7 @@ fn branching_history() -> Vec<Commit> {
             "fc1b1fc",
             &["0984d86"],
             "2026-09-06",
-            "Yanuo Ma",
+            "Alice Chen",
             "test(explorer): cover directory fold transitions",
         )
         .remotes(&["origin/feat/directory-folds"])
@@ -199,7 +199,7 @@ fn branching_history() -> Vec<Commit> {
             "0984d86",
             &["eb877e5"],
             "2026-09-06",
-            "Yanuo Ma",
+            "Alice Chen",
             "refactor(explorer): extract fold key lookup",
         )
         .build(),
@@ -207,7 +207,7 @@ fn branching_history() -> Vec<Commit> {
             "56d8b3d",
             &["52d47d5"],
             "2026-09-06",
-            "Yanuo Ma",
+            "Alice Chen",
             "docs: consolidate diff feature overview",
         )
         .build(),
@@ -224,7 +224,7 @@ fn branching_history() -> Vec<Commit> {
             "ff37098",
             &["eb877e5", "d9256cb"],
             "2026-09-05",
-            "Yanuo Ma",
+            "Alice Chen",
             "feat(syntax): highlight markdown fenced blocks (#552)",
         )
         .build(),
@@ -232,7 +232,7 @@ fn branching_history() -> Vec<Commit> {
             "d9256cb",
             &["eb877e5"],
             "2026-09-05",
-            "Yanuo Ma",
+            "Alice Chen",
             "feat(syntax): highlight markdown fenced blocks",
         )
         .remotes(&["origin/feat/markdown-fences"])
@@ -250,7 +250,7 @@ fn branching_history() -> Vec<Commit> {
             "af1c317",
             &["d9d0c13", "01b1b6a"],
             "2026-09-05",
-            "Yanuo Ma",
+            "Alice Chen",
             "refactor(loom): simplify scroll viewport clamping (#551)",
         )
         .build(),
@@ -258,7 +258,7 @@ fn branching_history() -> Vec<Commit> {
             "01b1b6a",
             &["d9d0c13"],
             "2026-09-05",
-            "Yanuo Ma",
+            "Alice Chen",
             "refactor(loom): simplify scroll viewport clamping",
         )
         .build(),
@@ -275,7 +275,7 @@ fn branching_history() -> Vec<Commit> {
             "aab6b86",
             &[],
             "2026-09-03",
-            "Yanuo Ma",
+            "Alice Chen",
             "chore: bootstrap workspace crates",
         )
         .build(),

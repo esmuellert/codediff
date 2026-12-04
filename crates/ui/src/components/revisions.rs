@@ -159,6 +159,7 @@ mod tests {
                 subject: "head".to_owned(),
                 author: "Alex".to_owned(),
                 date: "now".to_owned(),
+                timestamp: 0,
             },
             Commit {
                 hash: CommitHash::new("fb0d76c111111"),
@@ -170,6 +171,7 @@ mod tests {
                 subject: "old".to_owned(),
                 author: "Alex".to_owned(),
                 date: "yesterday".to_owned(),
+                timestamp: 0,
             },
         ];
         let range = RevisionRange::Between("main".to_owned(), "v0.1.0".to_owned());

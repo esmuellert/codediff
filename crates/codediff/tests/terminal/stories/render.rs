@@ -160,9 +160,8 @@ const EXPECTED_STORIES: &[(&str, &[&str], &[&str])] = &[
             "[/] search",
             "Working tree",
             "changed · 6 files",
-            "HEAD -> main",
-            "origin/main",
-            "tag: v0.29.0",
+            "⇅ main",
+            "v0.29.0",
             "fb0d76c",
             "\u{f605}\u{f5d0}\u{f5d7}",
         ],
@@ -175,9 +174,8 @@ const EXPECTED_STORIES: &[(&str, &[&str], &[&str])] = &[
             "[/] search",
             "Working tree",
             "changed · 6 files",
-            "HEAD -> main",
-            "origin/main",
-            "tag: v0.29.0",
+            "⇅ main",
+            "v0.29.0",
             "fb0d76c",
             "◎─╮",
         ],
@@ -189,11 +187,11 @@ const EXPECTED_STORIES: &[(&str, &[&str], &[&str])] = &[
             "git log",
             "[Esc] close",
             "> v0.28",
-            "tag: v0.28.4",
-            "tag: v0.28.3",
-            "tag: v0.28.2",
-            "tag: v0.28.1",
-            "tag: v0.28.0",
+            "\u{e0b6}v0.28.4\u{e0b4}",
+            "v0.28.3",
+            "v0.28.2",
+            "v0.28.1",
+            "v0.28.0",
         ],
         &[
             "›",
@@ -544,7 +542,7 @@ fn revision_picker_story_preserves_pasted_slash_query_burst_on_a_real_terminal()
         "pasted /v0.28 burst lost characters: {contents:?}"
     );
     assert!(
-        contents.contains("tag: v0.28.4"),
+        contents.contains("\u{e0b6}v0.28.4\u{e0b4}"),
         "filtered tag missing after burst: {contents:?}"
     );
 

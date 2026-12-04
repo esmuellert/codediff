@@ -3,12 +3,16 @@
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use super::lanes::{CommitGraph, GraphPipe, LANE_COLOR_COUNT, PipeStep};
+use super::lanes::{CommitGraph, GraphPipe, PipeStep};
 use super::spotlight::Spotlight;
 use crate::Commit;
 
-pub const DEFAULT_COLOR: u8 = LANE_COLOR_COUNT as u8;
-pub const HIGHLIGHT_COLOR: u8 = (LANE_COLOR_COUNT + 1) as u8;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GraphColor {
+    #[default]
+    Default,
+    Author(u16),
+}
 
 const BD_HORIZ: &str = "\u{f5d0}";
 const BD_VERT: &str = "\u{f5d1}";
@@ -34,21 +38,26 @@ impl SymbolSet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GraphCell {
     pub node: &'static str,
-    pub node_color: u8,
+    pub node_color: GraphColor,
     pub node_dimmed: bool,
     pub link: &'static str,
-    pub link_color: u8,
+    pub link_color: GraphColor,
     pub link_dimmed: bool,
 }
 
 impl Default for GraphCell {
     fn default() -> Self {
-        Self::new(" ", DEFAULT_COLOR, " ", DEFAULT_COLOR)
+        Self::new(" ", GraphColor::Default, " ", GraphColor::Default)
     }
 }
 
 impl GraphCell {
-    const fn new(node: &'static str, node_color: u8, link: &'static str, link_color: u8) -> Self {
+    const fn new(
+        node: &'static str,
+        node_color: GraphColor,
+        link: &'static str,
+        link_color: GraphColor,
+    ) -> Self {
         Self {
             node,
             node_color,
@@ -75,27 +84,48 @@ pub fn format_cells(cells: &[GraphCell]) -> String {
     text.trim_end().to_owned()
 }
 
+pub fn max_graph_width_for_pane(width: u16) -> u16 {
+    if width >= 18 {
+        width / 3
+    } else {
+        6.min(width.saturating_sub(1))
+    }
+}
+
+pub fn graph_end_x(area_x: u16, pane_width: u16, cells: &[GraphCell]) -> u16 {
+    let max_graph_width = max_graph_width_for_pane(pane_width);
+    let start_x = area_x.saturating_add(1);
+    let right = start_x
+        .saturating_add(max_graph_width)
+        .min(area_x.saturating_add(pane_width));
+    let mut last_drawn_end = start_x;
+    for (index, cell) in cells.iter().enumerate() {
+        let x = start_x.saturating_add((index as u16).saturating_mul(2));
+        if x >= right {
+            break;
+        }
+        if cell.node != " " {
+            last_drawn_end = x.saturating_add(1);
+        }
+        if x.saturating_add(1) < right && cell.link != " " {
+            last_drawn_end = x.saturating_add(2);
+        }
+    }
+    last_drawn_end.min(right)
+}
+
 impl CommitGraph {
     pub fn cells(
         &self,
         index: usize,
         commits: &[Commit],
-        selected_hash: Option<&str>,
         spotlight: &Spotlight,
         symbol_set: SymbolSet,
     ) -> Rc<[GraphCell]> {
         let (Some(pipes), Some(commit)) = (self.pipe_sets.get(index), commits.get(index)) else {
             return Rc::from([]);
         };
-        let selected_index = selected_hash
-            .and_then(|hash| commits.iter().position(|entry| entry.hash.as_str() == hash));
-        let junctions = build_junctions(
-            pipes,
-            (index, self.commit_lanes[index], commit.parents.len() > 1),
-            selected_index,
-            spotlight,
-            symbol_set,
-        );
+        let junctions = self.build_junctions(index, pipes, commit, spotlight);
         let mut out: Vec<GraphCell> = junctions
             .iter()
             .map(|junction| resolve_glyphs(junction, symbol_set))
@@ -109,13 +139,10 @@ impl CommitGraph {
         index: usize,
         commits: &[Commit],
         pane_width: u16,
-        selected_hash: Option<&str>,
         spotlight: &Spotlight,
         symbol_set: SymbolSet,
     ) -> Rc<[GraphCell]> {
-        let mut tight = self
-            .cells(index, commits, selected_hash, spotlight, symbol_set)
-            .to_vec();
+        let mut tight = self.cells(index, commits, spotlight, symbol_set).to_vec();
         while tight.len() > 1
             && tight
                 .last()
@@ -138,7 +165,7 @@ impl CommitGraph {
             .is_some_and(|commit| commit.parents.len() > 1);
         let (commit_color, commit_dimmed) = tight
             .get(commit_lane)
-            .map_or((DEFAULT_COLOR, false), |cell| {
+            .map_or((GraphColor::Default, false), |cell| {
                 (cell.node_color, cell.node_dimmed)
             });
 
@@ -156,14 +183,92 @@ impl CommitGraph {
             let (fade_color, fade_dimmed) = tight
                 .last()
                 .filter(|cell| cell.link != " ")
-                .map_or((DEFAULT_COLOR, false), |cell| {
+                .map_or((GraphColor::Default, false), |cell| {
                     (cell.link_color, cell.link_dimmed)
                 });
-            GraphCell::new(fade_glyph, fade_color, " ", DEFAULT_COLOR)
+            GraphCell::new(fade_glyph, fade_color, " ", GraphColor::Default)
                 .with_dimming(fade_dimmed, false)
         };
         tight.push(overflow_cell);
         Rc::from(tight)
+    }
+
+    pub fn pass_through_cells(
+        &self,
+        index: usize,
+        pane_width: u16,
+        spotlight: &Spotlight,
+        symbol_set: SymbolSet,
+    ) -> Rc<[GraphCell]> {
+        let Some(pipes) = self.pipe_sets.get(index) else {
+            return Rc::from([]);
+        };
+        let vert = match symbol_set {
+            SymbolSet::BranchDrawing => BD_VERT,
+            SymbolSet::BoxDrawing => "│",
+        };
+        let cap_columns = usize::from(pane_width / 3).max(6);
+        let max_cells = (cap_columns / 2).max(3);
+        let mut max_lane = 0usize;
+        let mut active_lanes: Vec<(usize, GraphColor, bool)> = Vec::new();
+        for pipe in pipes {
+            if matches!(pipe.step, PipeStep::Starts | PipeStep::Continues)
+                && pipe.has_target
+                && !pipe.coalesced
+            {
+                let dimmed = !spotlight.contains_pipe(index, pipe);
+                max_lane = max_lane.max(pipe.to);
+                active_lanes.push((pipe.to, pipe.color, dimmed));
+            }
+        }
+        if active_lanes.is_empty() {
+            return Rc::from([]);
+        }
+        let len = (max_lane + 1).min(max_cells);
+        let mut out = vec![GraphCell::default(); len];
+        for (lane, color, dimmed) in active_lanes {
+            if lane < len {
+                out[lane] = GraphCell::new(vert, color, " ", GraphColor::Default)
+                    .with_dimming(dimmed, false);
+            }
+        }
+        Rc::from(out)
+    }
+
+    pub fn lane_at_x(
+        &self,
+        index: usize,
+        commits: &[Commit],
+        pane_width: u16,
+        symbol_set: SymbolSet,
+        pass_through: bool,
+        local_x: u16,
+    ) -> Option<usize> {
+        if local_x < 1 {
+            return None;
+        }
+        let max_graph_width = max_graph_width_for_pane(pane_width);
+        let right = 1u16.saturating_add(max_graph_width);
+        if local_x >= right {
+            return None;
+        }
+        let cells = if pass_through {
+            self.pass_through_cells(index, pane_width, &Spotlight::NONE, symbol_set)
+        } else {
+            self.clipped_cells(index, commits, pane_width, &Spotlight::NONE, symbol_set)
+        };
+        let offset = local_x - 1;
+        let lane = usize::from(offset / 2);
+        let cell = cells.get(lane)?;
+        if !pass_through && cell.node == symbol_set.fade_glyph() {
+            return self.commit_lane(index).filter(|&cl| cl >= lane);
+        }
+        let on_glyph = if offset.is_multiple_of(2) {
+            cell.node != " "
+        } else {
+            cell.link != " "
+        };
+        on_glyph.then_some(lane)
     }
 
     pub fn continuation_cells(
@@ -182,8 +287,8 @@ impl CommitGraph {
         let mut out = vec![GraphCell::default(); max_lane + 1];
         for pipe in &self.continuation_pipes {
             let dimmed = !spotlight.contains_continuation(commit_count, pipe);
-            out[pipe.lane] =
-                GraphCell::new(glyph, pipe.color, " ", DEFAULT_COLOR).with_dimming(dimmed, false);
+            out[pipe.lane] = GraphCell::new(glyph, pipe.color, " ", GraphColor::Default)
+                .with_dimming(dimmed, false);
         }
         Rc::from(out)
     }
@@ -282,9 +387,9 @@ struct LaneJunction {
     left: bool,
     right: bool,
     crossing: Crossing,
-    node_color: u8,
+    node_color: GraphColor,
     node_dimmed: bool,
-    link_color: Option<u8>,
+    link_color: Option<GraphColor>,
     link_dimmed: bool,
 }
 
@@ -297,7 +402,7 @@ impl Default for LaneJunction {
             left: false,
             right: false,
             crossing: Crossing::None,
-            node_color: DEFAULT_COLOR,
+            node_color: GraphColor::Default,
             node_dimmed: false,
             link_color: None,
             link_dimmed: false,
@@ -306,7 +411,7 @@ impl Default for LaneJunction {
 }
 
 impl LaneJunction {
-    fn connect_left(&mut self, color: u8, dimmed: bool) {
+    fn connect_left(&mut self, color: GraphColor, dimmed: bool) {
         self.left = true;
         if !self.up.is_present() && !self.down.is_present() {
             self.node_color = color;
@@ -314,142 +419,94 @@ impl LaneJunction {
         }
     }
 
-    fn connect_right(&mut self, color: u8, dimmed: bool) {
+    fn connect_right(&mut self, color: GraphColor, dimmed: bool) {
         self.right = true;
         self.link_color = Some(color);
         self.link_dimmed = dimmed;
     }
 
-    fn pass_horizontally(&mut self, color: u8, dimmed: bool) {
+    fn pass_horizontally(&mut self, color: GraphColor, dimmed: bool) {
         self.crossing.pass_under();
         self.connect_left(color, dimmed);
         self.connect_right(color, dimmed);
     }
 }
 
-fn build_junctions(
-    pipes: &[GraphPipe],
-    commit: (usize, usize, bool),
-    selected_index: Option<usize>,
-    spotlight: &Spotlight,
-    symbol_set: SymbolSet,
-) -> Vec<LaneJunction> {
-    let (commit_index, commit_lane, is_merge) = commit;
-    let max_lane = pipes
-        .iter()
-        .map(GraphPipe::right)
-        .max()
-        .unwrap_or(0)
-        .max(commit_lane);
-    let mut junctions = vec![LaneJunction::default(); max_lane + 1];
+impl CommitGraph {
+    fn build_junctions(
+        &self,
+        commit_index: usize,
+        pipes: &[GraphPipe],
+        commit: &Commit,
+        spotlight: &Spotlight,
+    ) -> Vec<LaneJunction> {
+        let commit_lane = self.commit_lanes[commit_index];
+        let is_merge = commit.parents.len() > 1;
+        let commit_author_color = self
+            .commit_colors
+            .get(commit_index)
+            .copied()
+            .unwrap_or(GraphColor::Default);
+        let max_lane = pipes
+            .iter()
+            .map(GraphPipe::right)
+            .max()
+            .unwrap_or(0)
+            .max(commit_lane);
+        let mut junctions = vec![LaneJunction::default(); max_lane + 1];
+        let commit_lit = spotlight.contains_commit(commit_index);
 
-    let commit_pipe = pipes
-        .iter()
-        .find(|pipe| pipe.step == PipeStep::Starts && pipe.from == pipe.to)
-        .or_else(|| pipes.iter().find(|pipe| pipe.step == PipeStep::Starts));
-    let commit_color = commit_pipe.map(|pipe| pipe.color);
-    let commit_lit = spotlight.contains_commit(commit_index);
+        let mut dimmed_pipes = Vec::new();
+        let mut active_pipes = Vec::new();
+        for pipe in pipes {
+            if spotlight.contains_pipe(commit_index, pipe) {
+                active_pipes.push(pipe);
+            } else {
+                dimmed_pipes.push(pipe);
+            }
+        }
 
-    let highlight_selected = commit_index
-        .checked_sub(1)
-        .is_none_or(|prev| Some(prev) != selected_index)
-        || pipes.iter().any(|pipe| {
-            pipe.source == selected_index
-                && (pipe.step != PipeStep::Terminates || pipe.from != pipe.to)
+        draw_pipe_layer(&mut junctions, &dimmed_pipes, commit_lane, true);
+        draw_pipe_layer(&mut junctions, &active_pipes, commit_lane, false);
+
+        if spotlight.is_active() {
+            for pipe in active_pipes
+                .iter()
+                .filter(|pipe| pipe.left() + 1 < pipe.right())
+            {
+                elevate_crossing_pipe(&mut junctions, pipe, pipe.color);
+            }
+        }
+
+        let has_downward_pipe = pipes.iter().any(|pipe| {
+            matches!(pipe.step, PipeStep::Starts | PipeStep::Continues)
+                && pipe.has_target
+                && !pipe.coalesced
+                && pipe.to == commit_lane
         });
+        if !has_downward_pipe {
+            junctions[commit_lane].down = VerticalArm::None;
+        }
 
-    let is_selected_pipe = |pipe: &GraphPipe| {
-        highlight_selected && selected_index.is_some() && pipe.source == selected_index
-    };
-
-    let mut dimmed_pipes = Vec::new();
-    let mut active_pipes = Vec::new();
-    let mut selected_pipes = Vec::new();
-    for pipe in pipes {
-        if is_selected_pipe(pipe) {
-            selected_pipes.push(pipe);
-        } else if spotlight.contains_pipe(commit_index, pipe) {
-            active_pipes.push(pipe);
+        junctions[commit_lane].center = if is_merge {
+            Center::Merge
         } else {
-            dimmed_pipes.push(pipe);
-        }
-    }
-
-    draw_pipe_layer(&mut junctions, &dimmed_pipes, commit_lane, None, true);
-    draw_pipe_layer(&mut junctions, &active_pipes, commit_lane, None, false);
-
-    if let Some(color) = commit_color
-        && (dimmed_pipes
-            .iter()
-            .chain(active_pipes.iter())
-            .any(|pipe| pipe.step == PipeStep::Starts && !pipe.coalesced))
-    {
-        junctions[commit_lane].node_color = color;
+            Center::Commit
+        };
+        junctions[commit_lane].node_color = commit_author_color;
         junctions[commit_lane].node_dimmed = !commit_lit;
+
+        junctions
     }
-
-    draw_pipe_layer(
-        &mut junctions,
-        &selected_pipes,
-        commit_lane,
-        Some(HIGHLIGHT_COLOR),
-        false,
-    );
-
-    if spotlight.is_active() {
-        for pipe in active_pipes
-            .iter()
-            .filter(|pipe| pipe.left() + 1 < pipe.right())
-        {
-            elevate_crossing_pipe(&mut junctions, pipe, pipe.color);
-        }
-    }
-
-    for pipe in selected_pipes
-        .iter()
-        .filter(|pipe| pipe.left() + 1 < pipe.right())
-    {
-        if symbol_set == SymbolSet::BranchDrawing || spotlight.is_active() {
-            elevate_crossing_pipe(&mut junctions, pipe, HIGHLIGHT_COLOR);
-        }
-    }
-
-    let has_downward_pipe = pipes.iter().any(|pipe| {
-        matches!(pipe.step, PipeStep::Starts | PipeStep::Continues)
-            && pipe.has_target
-            && !pipe.coalesced
-            && pipe.to == commit_lane
-    });
-    if !has_downward_pipe {
-        junctions[commit_lane].down = VerticalArm::None;
-    }
-
-    junctions[commit_lane].center = if is_merge {
-        Center::Merge
-    } else {
-        Center::Commit
-    };
-    if selected_index == Some(commit_index) {
-        junctions[commit_lane].node_color = HIGHLIGHT_COLOR;
-        junctions[commit_lane].node_dimmed = false;
-    } else if junctions[commit_lane].node_color != HIGHLIGHT_COLOR {
-        if let Some(color) = commit_color {
-            junctions[commit_lane].node_color = color;
-        }
-        junctions[commit_lane].node_dimmed = !commit_lit;
-    }
-
-    junctions
 }
 
-fn elevate_crossing_pipe(junctions: &mut [LaneJunction], pipe: &GraphPipe, color: u8) {
+fn elevate_crossing_pipe(junctions: &mut [LaneJunction], pipe: &GraphPipe, color: GraphColor) {
     for junction in &mut junctions[(pipe.left() + 1)..pipe.right()] {
         let can_paint_over = junction.center == Center::PassThrough
             && junction.up == VerticalArm::Straight
             && junction.down == VerticalArm::Straight
             && !junction.crossing.has_join()
-            && (junction.node_dimmed
-                || (color == HIGHLIGHT_COLOR && junction.node_color != HIGHLIGHT_COLOR));
+            && junction.node_dimmed;
         if can_paint_over {
             junction.crossing = Crossing::PassOver;
             junction.node_color = color;
@@ -462,54 +519,34 @@ fn draw_pipe_layer(
     junctions: &mut [LaneJunction],
     group: &[&GraphPipe],
     commit_lane: usize,
-    override_color: Option<u8>,
     dimmed: bool,
 ) {
     for pipe in group
         .iter()
         .filter(|pipe| pipe.step == PipeStep::Starts && !pipe.coalesced)
     {
-        render_pipe(
-            junctions,
-            pipe,
-            override_color.unwrap_or(pipe.color),
-            dimmed,
-        );
+        render_pipe(junctions, pipe, pipe.color, dimmed);
     }
 
     for pipe in group.iter().filter(|pipe| pipe.step != PipeStep::Starts) {
-        let color = override_color.unwrap_or(pipe.color);
         if pipe.step == PipeStep::Terminates && pipe.from == commit_lane && pipe.to == commit_lane {
             if pipe.source.is_some() {
                 junctions[commit_lane].up = VerticalArm::Straight;
-                if let Some(forced) = override_color {
-                    junctions[commit_lane].node_color = forced;
-                    junctions[commit_lane].node_dimmed = dimmed;
-                }
             }
             continue;
         }
-        render_pipe(junctions, pipe, color, dimmed);
-        if override_color.is_some() && pipe.to == commit_lane {
-            junctions[commit_lane].node_color = color;
-            junctions[commit_lane].node_dimmed = dimmed;
-        }
+        render_pipe(junctions, pipe, pipe.color, dimmed);
     }
 
     for pipe in group
         .iter()
         .filter(|pipe| pipe.step == PipeStep::Starts && pipe.coalesced)
     {
-        render_pipe(
-            junctions,
-            pipe,
-            override_color.unwrap_or(pipe.color),
-            dimmed,
-        );
+        render_pipe(junctions, pipe, pipe.color, dimmed);
     }
 }
 
-fn render_pipe(junctions: &mut [LaneJunction], pipe: &GraphPipe, color: u8, dimmed: bool) {
+fn render_pipe(junctions: &mut [LaneJunction], pipe: &GraphPipe, color: GraphColor, dimmed: bool) {
     let left = pipe.left();
     let right = pipe.right();
     if left != right {
@@ -578,7 +615,7 @@ fn resolve_glyphs(junction: &LaneJunction, symbol_set: SymbolSet) -> GraphCell {
         SymbolSet::BranchDrawing => branch_glyphs(junction),
     };
     let (link_color, link_dimmed) = if link == " " {
-        (DEFAULT_COLOR, false)
+        (GraphColor::Default, false)
     } else if let Some(color) = junction.link_color {
         (color, junction.link_dimmed)
     } else {

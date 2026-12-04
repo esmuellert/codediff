@@ -33,6 +33,7 @@ fn sample_commits() -> Rc<Vec<Commit>> {
             subject: "feat: revision header".to_owned(),
             author: "Alex".to_owned(),
             date: "2h ago".to_owned(),
+            timestamp: 0,
         },
         Commit {
             hash: CommitHash::new("fb0d76c1111111111111111"),
@@ -44,6 +45,7 @@ fn sample_commits() -> Rc<Vec<Commit>> {
             subject: "release: v0.29.0".to_owned(),
             author: "Alex".to_owned(),
             date: "1d ago".to_owned(),
+            timestamp: 0,
         },
         Commit {
             hash: CommitHash::new("deadbee2222222222222222"),
@@ -55,6 +57,7 @@ fn sample_commits() -> Rc<Vec<Commit>> {
             subject: "chore: initial".to_owned(),
             author: "Alex".to_owned(),
             date: "2d ago".to_owned(),
+            timestamp: 0,
         },
     ])
 }
@@ -274,6 +277,7 @@ fn resolves_old_tag_and_branch_beyond_first_five_hundred_commits() {
                 subject: format!("commit-{index:04}"),
                 author: "Alex".to_owned(),
                 date: "2026-09-01".to_owned(),
+                timestamp: 0,
             }
         })
         .collect();

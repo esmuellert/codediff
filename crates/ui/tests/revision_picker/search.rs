@@ -38,11 +38,8 @@ fn search_filters_into_compact_flat_list_without_pipes_and_treats_j_k_q_as_query
     assert_eq!(h.screen_line(1), " > v0.28");
     let first_match = h.screen_line(2);
     let second_match = h.screen_line(3);
-    assert!(first_match.starts_with(" tag: v0.28.4"), "{first_match:?}");
-    assert!(
-        second_match.starts_with(" tag: v0.28.3"),
-        "{second_match:?}"
-    );
+    assert!(first_match.starts_with(" [v0.28.4]"), "{first_match:?}");
+    assert!(second_match.starts_with(" [v0.28.3]"), "{second_match:?}");
     let cursor_bg = Theme::DARK.normal.patch(Theme::DARK.cursor_line).bg;
     assert_eq!(h.style_at(0, 2).bg, cursor_bg);
     assert_ne!(h.style_at(0, 3).bg, cursor_bg);
@@ -202,7 +199,7 @@ fn matching_working_tree_and_commits_together_keeps_separator_between_them() {
     assert!(h.screen_line(3).chars().all(|ch| ch == '─'));
     assert!(
         h.screen_line(4)
-            .starts_with(" origin/feat/scrollbind  feat: working tree status badge"),
+            .contains("scrollbind] feat: working tree status badge"),
         "{:?}",
         h.screen_line(4)
     );
@@ -256,8 +253,8 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
     }
     h.force_draw().force_draw();
     assert_eq!(h.screen_line(1), " > v0.28");
-    assert!(h.screen_line(2).starts_with(" tag: v0.28.4"));
-    assert!(h.screen_line(3).starts_with(" tag: v0.28.3"));
+    assert!(h.screen_line(2).starts_with(" \u{e0b6}v0.28.4\u{e0b4}"));
+    assert!(h.screen_line(3).starts_with(" \u{e0b6}v0.28.3\u{e0b4}"));
     assert_eq!(h.style_at(0, 2).bg, cursor_bg);
 
     // Burst 3: appending `".3"` + `Enter` in one batch selects/opens 89480e6 (v0.28.3)!
@@ -547,7 +544,7 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
     h.press(key!('/')).force_draw();
     press_text(&mut h, "v0.1.0-ancient");
     assert!(
-        h.screen_line(2).contains("tag: v0.1.0-ancient"),
+        h.screen_line(2).contains("\u{e0b6}v0.1.0-ancient\u{e0b4}"),
         "expected 0ms synchronous ref match from preloaded list_refs:\n{}",
         h.screen().join("\n")
     );
@@ -557,7 +554,7 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
     }
     press_text(&mut h, "unmerged-experiment");
     assert!(
-        h.screen_line(2).contains("origin/feat/unmerged-experiment"),
+        h.screen_line(2).contains("rged-experiment"),
         "expected unmerged remote ref outside Smart scope in 0ms:\n{}",
         h.screen().join("\n")
     );

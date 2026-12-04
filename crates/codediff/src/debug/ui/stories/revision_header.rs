@@ -37,6 +37,7 @@ fn sample_commits() -> Vec<Commit> {
         subject: "feat: add revision header".to_owned(),
         author: "Alex".to_owned(),
         date: "2 hours ago".to_owned(),
+        timestamp: 0,
     }]
 }
 

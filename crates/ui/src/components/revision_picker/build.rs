@@ -1,9 +1,12 @@
 //! Pure candidate and list-item construction for [`super::RevisionPicker`].
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use file_types::Rev;
+use file_types::{CommitHash, Rev};
 
+use super::commit_entry::{Capsule, expanded_capsule_rows};
+use super::commit_graph::max_graph_width_for_pane;
 use crate::Commit;
 
 /// One item in the scrollable revision list.
@@ -11,13 +14,36 @@ use crate::Commit;
 pub(super) enum ListItem {
     Worktree {
         candidate_index: usize,
+        line_y: u32,
     },
-    Separator,
+    Separator {
+        line_y: u32,
+    },
     Commit {
         commit_index: usize,
         graph_index: Option<usize>,
         candidate_index: usize,
+        line_y: u32,
+        height: u16,
+        expanded_rows: Rc<[Vec<Capsule>]>,
     },
+}
+
+impl ListItem {
+    pub(super) fn line_y(&self) -> u32 {
+        match self {
+            Self::Worktree { line_y, .. }
+            | Self::Separator { line_y }
+            | Self::Commit { line_y, .. } => *line_y,
+        }
+    }
+
+    pub(super) fn height(&self) -> u16 {
+        match self {
+            Self::Worktree { .. } | Self::Separator { .. } => 1,
+            Self::Commit { height, .. } => *height,
+        }
+    }
 }
 
 /// Selectable candidates and the list items that frame them.
@@ -26,26 +52,47 @@ pub(super) struct RevisionList {
     pub candidates: Vec<Rev>,
     pub commits: Vec<Commit>,
     pub items: Vec<ListItem>,
+    pub total_lines: u32,
 }
 
 impl RevisionList {
-    pub fn item_for_candidate(&self, candidate: usize) -> Option<usize> {
-        self.items.iter().position(|item| match item {
-            ListItem::Worktree { candidate_index }
+    pub fn item_for_candidate(&self, candidate: usize) -> Option<u32> {
+        self.items.iter().find_map(|item| match item {
+            ListItem::Worktree {
+                candidate_index,
+                line_y,
+            }
             | ListItem::Commit {
-                candidate_index, ..
-            } => *candidate_index == candidate,
-            ListItem::Separator => false,
+                candidate_index,
+                line_y,
+                ..
+            } if *candidate_index == candidate => Some(*line_y),
+            _ => None,
         })
+    }
+
+    pub fn item_at_line(&self, line: u32) -> Option<(usize, u16)> {
+        if line >= self.total_lines || self.items.is_empty() {
+            return None;
+        }
+        let idx = self
+            .items
+            .partition_point(|item| item.line_y() <= line)
+            .checked_sub(1)?;
+        let item = &self.items[idx];
+        let offset = line.saturating_sub(item.line_y());
+        (offset < u32::from(item.height())).then_some((idx, offset as u16))
     }
 
     pub fn candidate_at_item(&self, item_index: usize) -> Option<usize> {
         match self.items.get(item_index)? {
-            ListItem::Worktree { candidate_index }
+            ListItem::Worktree {
+                candidate_index, ..
+            }
             | ListItem::Commit {
                 candidate_index, ..
             } => Some(*candidate_index),
-            ListItem::Separator => None,
+            ListItem::Separator { .. } => None,
         }
     }
 }
@@ -59,36 +106,53 @@ pub(super) struct PickerPool {
     pub worktree_summary: Option<Rc<str>>,
 }
 
-pub(super) fn build_list(pool: &PickerPool, query: &str) -> RevisionList {
+pub(super) fn build_list(
+    pool: &PickerPool,
+    query: &str,
+    expanded_refs: &BTreeSet<CommitHash>,
+    pane_width: u16,
+) -> RevisionList {
     let trimmed = query.trim();
     let needle = trimmed.to_lowercase();
     let filtering = !needle.is_empty();
 
     let mut candidates = Vec::new();
     let mut items = Vec::new();
+    let mut total_lines = 0u32;
 
     if let Some(summary) = pool.worktree_summary.as_deref()
         && (!filtering || worktree_matches(summary, &needle))
     {
         let candidate_index = candidates.len();
         candidates.push(Rev::Worktree);
-        items.push(ListItem::Worktree { candidate_index });
+        items.push(ListItem::Worktree {
+            candidate_index,
+            line_y: total_lines,
+        });
+        total_lines += 1;
     }
 
     if !filtering {
         let mut commits = pool.browse.as_ref().clone();
         if !commits.is_empty() {
             if !items.is_empty() {
-                items.push(ListItem::Separator);
+                items.push(ListItem::Separator {
+                    line_y: total_lines,
+                });
+                total_lines += 1;
             }
             for (commit_index, commit) in commits.iter().enumerate() {
                 let candidate_index = candidates.len();
                 candidates.push(Rev::Commit(commit.hash.clone()));
-                items.push(ListItem::Commit {
+                let expanded_rows = commit_expanded_rows(commit, expanded_refs, true, pane_width);
+                push_commit_item(
+                    &mut items,
+                    &mut total_lines,
                     commit_index,
-                    graph_index: Some(commit_index),
+                    Some(commit_index),
                     candidate_index,
-                });
+                    expanded_rows,
+                );
             }
         } else {
             commits.extend(pool.refs.iter().cloned());
@@ -97,6 +161,7 @@ pub(super) fn build_list(pool: &PickerPool, query: &str) -> RevisionList {
             candidates,
             commits,
             items,
+            total_lines,
         };
     }
 
@@ -128,16 +193,23 @@ pub(super) fn build_list(pool: &PickerPool, query: &str) -> RevisionList {
 
     if !commits.is_empty() {
         if !items.is_empty() {
-            items.push(ListItem::Separator);
+            items.push(ListItem::Separator {
+                line_y: total_lines,
+            });
+            total_lines += 1;
         }
         for (commit_index, commit) in commits.iter().enumerate() {
             let candidate_index = candidates.len();
             candidates.push(Rev::Commit(commit.hash.clone()));
-            items.push(ListItem::Commit {
+            let expanded_rows = commit_expanded_rows(commit, expanded_refs, false, pane_width);
+            push_commit_item(
+                &mut items,
+                &mut total_lines,
                 commit_index,
-                graph_index: None,
+                None,
                 candidate_index,
-            });
+                expanded_rows,
+            );
         }
     }
 
@@ -149,7 +221,46 @@ pub(super) fn build_list(pool: &PickerPool, query: &str) -> RevisionList {
         candidates,
         commits,
         items,
+        total_lines,
     }
+}
+
+fn commit_expanded_rows(
+    commit: &Commit,
+    expanded_refs: &BTreeSet<CommitHash>,
+    has_graph: bool,
+    pane_width: u16,
+) -> Rc<[Vec<Capsule>]> {
+    if !expanded_refs.contains(&commit.hash) {
+        return Rc::from([]);
+    }
+    let graph_margin = if has_graph {
+        max_graph_width_for_pane(pane_width).clamp(6, 12)
+    } else {
+        1
+    };
+    let wrap_budget = pane_width.saturating_sub(graph_margin + 2).max(20);
+    Rc::from(expanded_capsule_rows(commit, wrap_budget))
+}
+
+fn push_commit_item(
+    items: &mut Vec<ListItem>,
+    total_lines: &mut u32,
+    commit_index: usize,
+    graph_index: Option<usize>,
+    candidate_index: usize,
+    expanded_rows: Rc<[Vec<Capsule>]>,
+) {
+    let height = 1 + expanded_rows.len() as u16;
+    items.push(ListItem::Commit {
+        commit_index,
+        graph_index,
+        candidate_index,
+        line_y: *total_lines,
+        height,
+        expanded_rows,
+    });
+    *total_lines += u32::from(height);
 }
 
 fn worktree_matches(summary: &str, needle: &str) -> bool {

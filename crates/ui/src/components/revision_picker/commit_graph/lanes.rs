@@ -3,10 +3,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::symbols::GraphColor;
 use super::trunk::Trunk;
 use crate::Commit;
-
-pub const LANE_COLOR_COUNT: usize = 6;
 pub const DEFAULT_MAX_EDGE_SPAN: usize = 30;
 const MIN_FADE_REMAINING_SPAN: usize = 3;
 
@@ -28,7 +27,7 @@ pub(super) struct GraphPipe {
     pub(super) from: usize,
     pub(super) to: usize,
     pub(super) step: PipeStep,
-    pub(super) color: u8,
+    pub(super) color: GraphColor,
     pub(super) coalesced: bool,
     pub(super) is_trunk: bool,
 }
@@ -46,7 +45,7 @@ impl GraphPipe {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ContinuationPipe {
     pub(super) lane: usize,
-    pub(super) color: u8,
+    pub(super) color: GraphColor,
     pub(super) origins: Rc<[usize]>,
     pub(super) target: usize,
     pub(super) is_trunk: bool,
@@ -58,7 +57,7 @@ struct ActivePipe {
     origins: Rc<[usize]>,
     target: usize,
     lane: usize,
-    color: u8,
+    color: GraphColor,
     pending_fade: bool,
     is_trunk: bool,
 }
@@ -68,7 +67,7 @@ struct DeferredFadeIn {
     source: Option<usize>,
     origins: Rc<[usize]>,
     target: usize,
-    color: u8,
+    color: GraphColor,
 }
 
 fn merge_origins(existing: &Rc<[usize]>, extra: &[usize]) -> Rc<[usize]> {
@@ -123,6 +122,7 @@ pub struct CommitGraph {
     pub(super) continuation_pipes: Vec<ContinuationPipe>,
     pub(super) trunk: Trunk,
     pub(super) parent_indices: Vec<Vec<usize>>,
+    pub(super) commit_colors: Vec<GraphColor>,
 }
 
 impl CommitGraph {
@@ -131,6 +131,14 @@ impl CommitGraph {
     }
 
     pub fn with_max_edge_span(commits: &[Commit], max_edge_span: usize) -> Self {
+        Self::with_author_colors(commits, max_edge_span, |_| GraphColor::Author(1))
+    }
+
+    pub fn with_author_colors(
+        commits: &[Commit],
+        max_edge_span: usize,
+        author_color: impl Fn(&str) -> GraphColor,
+    ) -> Self {
         if commits.is_empty() {
             return Self::default();
         }
@@ -165,11 +173,9 @@ impl CommitGraph {
             .is_some_and(|root| root > 0 && root <= max_edge_span);
         let initial_on_lane_zero = !reserve_from_top;
         let initial_is_trunk = trunk.root_index == Some(0);
-        let initial_color = if trunk.root_index.is_some() {
-            u8::from(!initial_is_trunk)
-        } else {
-            0
-        };
+        let commit_colors: Vec<GraphColor> =
+            commits.iter().map(|c| author_color(&c.author)).collect();
+        let initial_color = commit_colors[0];
         let initial_pipe = ActivePipe {
             source: None,
             origins: Rc::from([]),
@@ -181,16 +187,16 @@ impl CommitGraph {
         };
 
         let mut builder = GraphBuilder {
-            commit_count: commits.len(),
+            commits,
             parent_indices: &parent_indices,
             trunk: &trunk,
             max_edge_span,
-            next_color: 2 - usize::from(initial_on_lane_zero),
             active: vec![initial_pipe],
             deferred_fade_ins: vec![Vec::new(); commits.len()],
             graph: Self {
                 trunk: trunk.clone(),
                 parent_indices: parent_indices.clone(),
+                commit_colors,
                 ..Self::default()
             },
         };
@@ -235,28 +241,21 @@ struct CommitStep {
     continuing_destinations: Vec<Option<usize>>,
     coalesced_lanes: LaneSet,
     extra_origins_by_active: Vec<Vec<usize>>,
-    new_starts: Vec<(usize, usize, u8, Rc<[usize]>)>,
+    new_starts: Vec<(usize, usize, GraphColor, Rc<[usize]>)>,
     pipes: Vec<GraphPipe>,
 }
 
 struct GraphBuilder<'a> {
-    commit_count: usize,
+    commits: &'a [Commit],
     parent_indices: &'a [Vec<usize>],
     trunk: &'a Trunk,
     max_edge_span: usize,
-    next_color: usize,
     active: Vec<ActivePipe>,
     deferred_fade_ins: Vec<Vec<DeferredFadeIn>>,
     graph: CommitGraph,
 }
 
 impl<'a> GraphBuilder<'a> {
-    fn allocate_color(&mut self) -> u8 {
-        let color = (self.next_color % LANE_COLOR_COUNT) as u8;
-        self.next_color += 1;
-        color
-    }
-
     fn reserves_lane_zero_at(&self, index: usize) -> bool {
         let within_horizon = self
             .trunk
@@ -265,9 +264,15 @@ impl<'a> GraphBuilder<'a> {
         within_horizon || self.active.iter().any(|pipe| pipe.is_trunk) || self.trunk.contains(index)
     }
 
-    fn select_commit_lane(&mut self, index: usize, is_trunk: bool, min_lane: usize) -> (usize, u8) {
+    fn select_commit_lane(
+        &self,
+        index: usize,
+        is_trunk: bool,
+        min_lane: usize,
+    ) -> (usize, GraphColor) {
+        let color = self.graph.commit_colors[index];
         if is_trunk && Some(index) == self.trunk.root_index {
-            return (0, 0);
+            return (0, color);
         }
 
         let incoming = self
@@ -280,17 +285,8 @@ impl<'a> GraphBuilder<'a> {
                     .find(|pipe| pipe.target == index && pipe.lane >= min_lane)
             });
         if let Some(pipe) = incoming {
-            let color = if is_trunk { 0 } else { pipe.color };
             return (pipe.lane, color);
         }
-
-        let color = if is_trunk {
-            0
-        } else if let Some(displaced) = self.active.iter().find(|pipe| pipe.target == index) {
-            displaced.color
-        } else {
-            self.allocate_color()
-        };
         let next_lane = self
             .active
             .iter()
@@ -513,7 +509,7 @@ impl<'a> GraphBuilder<'a> {
                 (destination, self.active[target_index].color, true)
             } else {
                 let available = taken_lanes.first_free(&continuing_mask, min_non_trunk_lane);
-                let color = self.allocate_color();
+                let color = self.graph.commit_colors[commit_index];
                 new_starts.push((available, secondary_parent, color, Rc::clone(&self_origin)));
                 (available, color, false)
             };
@@ -627,7 +623,7 @@ impl<'a> GraphBuilder<'a> {
             } else {
                 merge_origins(&pipe.origins, &extra_origins_by_active[index])
             };
-            let enough_remaining = pipe.target >= self.commit_count
+            let enough_remaining = pipe.target >= self.commits.len()
                 || pipe.target.saturating_sub(commit_index) >= MIN_FADE_REMAINING_SPAN;
             let can_fade_here = pipe.pending_fade
                 && pipe.lane == destination
@@ -648,7 +644,7 @@ impl<'a> GraphBuilder<'a> {
                     coalesced: false,
                     is_trunk: pipe.is_trunk,
                 });
-                if pipe.target < self.commit_count {
+                if pipe.target < self.commits.len() {
                     self.deferred_fade_ins[pipe.target - 1].push(DeferredFadeIn {
                         source: pipe.source,
                         origins: next_origins,
@@ -658,7 +654,7 @@ impl<'a> GraphBuilder<'a> {
                 }
             } else {
                 let still_pending_fade = pipe.pending_fade
-                    && (pipe.target >= self.commit_count
+                    && (pipe.target >= self.commits.len()
                         || pipe.target.saturating_sub(commit_index + 1) >= MIN_FADE_REMAINING_SPAN);
                 pipes.push(GraphPipe {
                     source: pipe.source,
@@ -691,10 +687,10 @@ impl<'a> GraphBuilder<'a> {
         for (lane, target, color, origins) in new_starts {
             let pipe_is_trunk =
                 is_trunk && self.trunk.next_index(commit_index) == Some(target) && lane == 0;
-            let span = if target < self.commit_count {
+            let span = if target < self.commits.len() {
                 target - commit_index
             } else {
-                self.commit_count - 1 - commit_index
+                self.commits.len() - 1 - commit_index
             };
             put_slot(
                 &mut next_slots,
@@ -724,7 +720,7 @@ impl<'a> GraphBuilder<'a> {
         }
 
         let min_fade_in_lane = usize::from(
-            (commit_index + 1 < self.commit_count && self.reserves_lane_zero_at(commit_index + 1))
+            (commit_index + 1 < self.commits.len() && self.reserves_lane_zero_at(commit_index + 1))
                 || lane_zero_reserved,
         );
         for fade_in in merged_deferred {
