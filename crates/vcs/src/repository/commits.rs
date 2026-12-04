@@ -38,6 +38,8 @@ pub struct Commit {
     pub parents: Vec<CommitHash>,
     /// Whether this commit is currently checked out.
     pub current: bool,
+    /// Whether `refs/remotes/origin/HEAD` points to this commit.
+    pub origin_head: bool,
     pub branches: Vec<String>,
     pub remotes: Vec<String>,
     pub tags: Vec<String>,
@@ -158,6 +160,7 @@ fn entries_to_ref_commits(entries: Vec<refs::Entry>) -> Vec<Commit> {
                     hash: CommitHash::new(entry.hash),
                     parents: Vec::new(),
                     current: false,
+                    origin_head: false,
                     branches: Vec::new(),
                     remotes: Vec::new(),
                     tags: Vec::new(),
@@ -177,6 +180,8 @@ fn entries_to_ref_commits(entries: Vec<refs::Entry>) -> Vec<Commit> {
             } else {
                 commit.branches.push(branch.to_owned());
             }
+        } else if entry.refname == "refs/remotes/origin/HEAD" {
+            commit.origin_head = true;
         } else if let Some(remote) = entry.refname.strip_prefix("refs/remotes/") {
             if !remote.ends_with("/HEAD") {
                 commit.remotes.push(remote.to_owned());
@@ -190,6 +195,7 @@ fn entries_to_ref_commits(entries: Vec<refs::Entry>) -> Vec<Commit> {
 
 fn entry_to_commit(entry: Entry) -> Commit {
     let mut current = false;
+    let mut origin_head = false;
     let mut branches = Vec::new();
     let mut remotes = Vec::new();
     let mut tags = Vec::new();
@@ -209,8 +215,20 @@ fn entry_to_commit(entry: Entry) -> Commit {
             tags.push(name.to_owned());
         } else if let Some(branch) = decoration.strip_prefix("refs/heads/") {
             branches.push(branch.to_owned());
+        } else if decoration == "refs/remotes/origin/HEAD"
+            || decoration.starts_with("refs/remotes/origin/HEAD -> ")
+        {
+            origin_head = true;
+            if let Some(remote) = decoration
+                .strip_prefix("refs/remotes/origin/HEAD -> ")
+                .and_then(|target| target.strip_prefix("refs/remotes/"))
+                && !remotes.iter().any(|seen| seen == remote)
+            {
+                remotes.push(remote.to_owned());
+            }
         } else if let Some(remote) = decoration.strip_prefix("refs/remotes/")
             && !remote.ends_with("/HEAD")
+            && !remotes.iter().any(|seen| seen == remote)
         {
             remotes.push(remote.to_owned());
         }
@@ -220,6 +238,7 @@ fn entry_to_commit(entry: Entry) -> Commit {
         hash: CommitHash::new(entry.hash),
         parents: entry.parents.into_iter().map(CommitHash::new).collect(),
         current,
+        origin_head,
         branches,
         remotes,
         tags,
@@ -256,6 +275,7 @@ mod tests {
             "refs/heads/main",
         ]));
         assert!(commit.current);
+        assert!(commit.origin_head);
         assert_eq!(commit.branches, vec!["feat/revs", "main"]);
         assert_eq!(commit.remotes, vec!["origin/main"]);
         assert_eq!(commit.tags, vec!["v1.0.0"]);

@@ -31,6 +31,7 @@ fn sample_commits() -> Vec<Commit> {
         hash: CommitHash::new("6152138abcdef0123456789"),
         parents: Vec::new(),
         current: true,
+        origin_head: false,
         branches: vec!["main".to_owned()],
         remotes: Vec::new(),
         tags: Vec::new(),

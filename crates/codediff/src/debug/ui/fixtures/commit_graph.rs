@@ -14,6 +14,7 @@ impl CommitBuilder {
                 hash: CommitHash::new(hash),
                 parents: parents.iter().copied().map(CommitHash::new).collect(),
                 current: false,
+                origin_head: false,
                 branches: Vec::new(),
                 remotes: Vec::new(),
                 tags: Vec::new(),

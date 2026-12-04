@@ -27,6 +27,7 @@ fn sample_commits() -> Rc<Vec<Commit>> {
             hash: CommitHash::new("6152138abcdef0123456789"),
             parents: vec![CommitHash::new("fb0d76c1111111111111111")],
             current: true,
+            origin_head: false,
             branches: vec!["main".to_owned()],
             remotes: Vec::new(),
             tags: Vec::new(),
@@ -39,6 +40,7 @@ fn sample_commits() -> Rc<Vec<Commit>> {
             hash: CommitHash::new("fb0d76c1111111111111111"),
             parents: vec![CommitHash::new("deadbee2222222222222222")],
             current: false,
+            origin_head: false,
             branches: Vec::new(),
             remotes: Vec::new(),
             tags: vec!["v0.29.0".to_owned()],
@@ -51,6 +53,7 @@ fn sample_commits() -> Rc<Vec<Commit>> {
             hash: CommitHash::new("deadbee2222222222222222"),
             parents: Vec::new(),
             current: false,
+            origin_head: false,
             branches: Vec::new(),
             remotes: Vec::new(),
             tags: Vec::new(),
@@ -261,6 +264,7 @@ fn resolves_old_tag_and_branch_beyond_first_five_hundred_commits() {
                 hash: CommitHash::new(hash),
                 parents,
                 current: index == 0,
+                origin_head: false,
                 branches: if index == 0 {
                     vec!["main".to_owned()]
                 } else if index == 580 {

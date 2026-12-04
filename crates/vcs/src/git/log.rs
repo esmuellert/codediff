@@ -57,8 +57,9 @@ fn push_unique_ref(refs: &mut Vec<String>, item: &str) {
 fn smart_roots(repo: &Repo) -> Result<Vec<String>> {
     let args = [
         "for-each-ref",
-        "--format=%(HEAD)%00%(refname)%00%(*objectname)%00%(objectname)%00%(upstream)",
+        "--format=%(HEAD)%00%(refname)%00%(*objectname)%00%(objectname)%00%(upstream)%00%(symref)",
         "refs/heads",
+        "refs/remotes/origin/HEAD",
         "refs/remotes/origin/main",
         "refs/remotes/origin/master",
     ];
@@ -70,6 +71,8 @@ fn smart_roots(repo: &Repo) -> Result<Vec<String>> {
     let mut checked_out: Option<String> = None;
     let mut upstream: Option<String> = None;
     let mut trunks: Vec<String> = Vec::new();
+    let mut local_heads: Vec<(String, String)> = Vec::new();
+    let mut origin_head_branch: Option<String> = None;
     for line in text.lines() {
         let mut cols = line.split('\0');
         let head = cols.next().unwrap_or("");
@@ -77,6 +80,7 @@ fn smart_roots(repo: &Repo) -> Result<Vec<String>> {
         let peeled = cols.next().unwrap_or("");
         let oid = cols.next().unwrap_or("");
         let up = cols.next().unwrap_or("");
+        let symref = cols.next().unwrap_or("");
         let target = if !peeled.is_empty() { peeled } else { oid };
         if head == "*" {
             if !target.is_empty() {
@@ -86,7 +90,19 @@ fn smart_roots(repo: &Repo) -> Result<Vec<String>> {
                 upstream = Some(up.to_owned());
             }
         }
-        if matches!(
+        if let Some(branch) = refname.strip_prefix("refs/heads/")
+            && !target.is_empty()
+        {
+            local_heads.push((branch.to_owned(), target.to_owned()));
+        }
+        if refname == "refs/remotes/origin/HEAD" {
+            push_unique_ref(&mut trunks, target);
+            if let Some(default_branch) = symref.strip_prefix("refs/remotes/origin/")
+                && !default_branch.is_empty()
+            {
+                origin_head_branch = Some(default_branch.to_owned());
+            }
+        } else if matches!(
             refname,
             "refs/heads/main"
                 | "refs/heads/master"
@@ -94,6 +110,13 @@ fn smart_roots(repo: &Repo) -> Result<Vec<String>> {
                 | "refs/remotes/origin/master"
         ) {
             push_unique_ref(&mut trunks, target);
+        }
+    }
+    if let Some(default_branch) = origin_head_branch {
+        for (branch, target) in &local_heads {
+            if branch == &default_branch {
+                push_unique_ref(&mut trunks, target);
+            }
         }
     }
 

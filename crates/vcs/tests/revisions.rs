@@ -714,3 +714,99 @@ fn resolve_single_head_fast_path_handles_branch_detached_tag_and_linked_worktree
     assert!(wt_resolved[0].current);
     assert_eq!(wt_resolved[0].branches, vec!["feat/worktree-branch"]);
 }
+
+#[test]
+fn smart_scope_includes_non_main_default_branch_via_origin_head() {
+    let repo = Repo::new("smart-origin-head-dev");
+    repo.write("base.txt", "base\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "dev base"],
+        "2026-02-01T00:00:00Z",
+        "2026-02-01T00:00:00Z",
+    );
+    repo.git(&["branch", "-M", "dev"]);
+
+    // Unmerged unrelated sibling branch must be excluded by Smart scope, while a parallel
+    // promotion branch (`main`/`origin/main`) is still included alongside `origin/HEAD` (`dev`).
+    repo.git(&["checkout", "-qb", "other/unrelated"]);
+    repo.write("other.txt", "other\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "unrelated sibling"],
+        "2026-02-02T00:00:00Z",
+        "2026-02-02T00:00:00Z",
+    );
+
+    repo.git(&["checkout", "-qb", "main", "dev"]);
+    repo.write("main.txt", "diverged\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "diverged legacy main"],
+        "2026-02-02T12:00:00Z",
+        "2026-02-02T12:00:00Z",
+    );
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    // Side topic branch checked out from `dev`.
+    repo.git(&["checkout", "-qb", "feat/topic", "dev"]);
+    repo.write("topic.txt", "topic\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "feat topic work"],
+        "2026-02-03T00:00:00Z",
+        "2026-02-03T00:00:00Z",
+    );
+
+    // Advance `origin/dev` (and `dev`) ahead of the topic branch base, and set `origin/HEAD -> origin/dev`.
+    repo.git(&["checkout", "-q", "dev"]);
+    repo.write("dev.txt", "dev ahead\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "origin dev ahead"],
+        "2026-02-04T00:00:00Z",
+        "2026-02-04T00:00:00Z",
+    );
+    repo.git(&["update-ref", "refs/remotes/origin/dev", "HEAD"]);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/dev",
+    ]);
+
+    // Check out the topic branch so HEAD is NOT on `dev`.
+    repo.git(&["checkout", "-q", "feat/topic"]);
+
+    let git = repo.open();
+    let smart = git
+        .list_commits(CommitOrder::Topological, CommitScope::Smart, 0, 20)
+        .expect("smart commits");
+
+    let subjects: Vec<&str> = smart.iter().map(|c| c.subject.as_str()).collect();
+    assert!(subjects.contains(&"feat topic work"), "{subjects:?}");
+    assert!(subjects.contains(&"origin dev ahead"), "{subjects:?}");
+    assert!(subjects.contains(&"dev base"), "{subjects:?}");
+    assert!(
+        !subjects.contains(&"unrelated sibling"),
+        "Smart scope must exclude unrelated sibling branches: {subjects:?}"
+    );
+    assert!(
+        subjects.contains(&"diverged legacy main"),
+        "Smart scope must keep main/origin/main alongside origin/HEAD: {subjects:?}"
+    );
+
+    let dev_commit = smart
+        .iter()
+        .find(|c| c.subject == "origin dev ahead")
+        .unwrap();
+    assert!(dev_commit.origin_head);
+    assert_eq!(dev_commit.remotes, vec!["origin/dev"]);
+    assert_eq!(dev_commit.branches, vec!["dev"]);
+
+    let topic_commit = smart
+        .iter()
+        .find(|c| c.subject == "feat topic work")
+        .unwrap();
+    assert!(!topic_commit.origin_head);
+    assert!(topic_commit.current);
+}
