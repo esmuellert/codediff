@@ -84,6 +84,36 @@ pub fn format_cells(cells: &[GraphCell]) -> String {
     text.trim_end().to_owned()
 }
 
+pub fn max_graph_width_for_pane(width: u16) -> u16 {
+    if width >= 18 {
+        width / 3
+    } else {
+        6.min(width.saturating_sub(1))
+    }
+}
+
+pub fn graph_end_x(area_x: u16, pane_width: u16, cells: &[GraphCell]) -> u16 {
+    let max_graph_width = max_graph_width_for_pane(pane_width);
+    let start_x = area_x.saturating_add(1);
+    let right = start_x
+        .saturating_add(max_graph_width)
+        .min(area_x.saturating_add(pane_width));
+    let mut last_drawn_end = start_x;
+    for (index, cell) in cells.iter().enumerate() {
+        let x = start_x.saturating_add((index as u16).saturating_mul(2));
+        if x >= right {
+            break;
+        }
+        if cell.node != " " {
+            last_drawn_end = x.saturating_add(1);
+        }
+        if x.saturating_add(1) < right && cell.link != " " {
+            last_drawn_end = x.saturating_add(2);
+        }
+    }
+    last_drawn_end.min(right)
+}
+
 impl CommitGraph {
     pub fn cells(
         &self,
@@ -203,6 +233,42 @@ impl CommitGraph {
             }
         }
         Rc::from(out)
+    }
+
+    pub fn lane_at_x(
+        &self,
+        index: usize,
+        commits: &[Commit],
+        pane_width: u16,
+        symbol_set: SymbolSet,
+        pass_through: bool,
+        local_x: u16,
+    ) -> Option<usize> {
+        if local_x < 1 {
+            return None;
+        }
+        let max_graph_width = max_graph_width_for_pane(pane_width);
+        let right = 1u16.saturating_add(max_graph_width);
+        if local_x >= right {
+            return None;
+        }
+        let cells = if pass_through {
+            self.pass_through_cells(index, pane_width, &Spotlight::NONE, symbol_set)
+        } else {
+            self.clipped_cells(index, commits, pane_width, &Spotlight::NONE, symbol_set)
+        };
+        let offset = local_x - 1;
+        let lane = usize::from(offset / 2);
+        let cell = cells.get(lane)?;
+        if !pass_through && cell.node == symbol_set.fade_glyph() {
+            return self.commit_lane(index).filter(|&cl| cl >= lane);
+        }
+        let on_glyph = if offset.is_multiple_of(2) {
+            cell.node != " "
+        } else {
+            cell.link != " "
+        };
+        on_glyph.then_some(lane)
     }
 
     pub fn continuation_cells(

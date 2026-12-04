@@ -1,8 +1,5 @@
-//! Ref/PR pill capsules, middle-ellipsis, subject prefix splitting, and smart dates.
+//! Ref/PR pill capsules, deduplication, width fitting, and middle-ellipsis.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use chrono::{Datelike, Local, TimeZone, Timelike};
 use loom::Paint;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -15,7 +12,7 @@ const PILL_BG_ALPHA: u32 = 22;
 const PILL_DIM_BG_ALPHA: u32 = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CapsuleKind {
+pub(in crate::components::revision_picker) enum CapsuleKind {
     HeadBranch,
     LocalBranch,
     RemoteBranch,
@@ -25,7 +22,7 @@ pub(super) enum CapsuleKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Capsule {
+pub(in crate::components::revision_picker) struct Capsule {
     pub label: String,
     pub kind: CapsuleKind,
 }
@@ -43,7 +40,7 @@ impl Capsule {
     }
 }
 
-pub(super) fn cell_width(text: &str) -> u16 {
+pub(in crate::components::revision_picker) fn cell_width(text: &str) -> u16 {
     line_index::LineIndex::new(text, 1).width().0 as u16
 }
 
@@ -109,7 +106,7 @@ fn tail_fitting_cells(text: &str, budget: u16) -> String {
     chars.into_iter().rev().collect()
 }
 
-pub(super) fn deduplicated_refs(commit: &Commit) -> Vec<Capsule> {
+pub(in crate::components::revision_picker) fn deduplicated_refs(commit: &Commit) -> Vec<Capsule> {
     let mut capsules = Vec::new();
     let mut consumed_remotes: Vec<String> = Vec::new();
 
@@ -252,53 +249,6 @@ pub(super) fn extract_pr_and_subject(subject: &str) -> (Option<String>, &str) {
     (None, subject)
 }
 
-pub(super) fn split_subject_prefix(subject: &str) -> Option<(&str, &str)> {
-    if subject.starts_with('[')
-        && let Some(close) = subject[1..].find(']')
-    {
-        let end = close + 2;
-        if end <= 25 && close > 0 {
-            let split_at = if subject[end..].starts_with(' ') {
-                end + 1
-            } else {
-                end
-            };
-            return Some((&subject[..split_at], &subject[split_at..]));
-        }
-    }
-
-    let colon = subject.find(':')?;
-    if colon == 0 || colon > 24 {
-        return None;
-    }
-    let head = &subject[..colon];
-    let valid_cc = match head.find('(') {
-        Some(open) => {
-            head.ends_with(')')
-                && open > 0
-                && open + 1 < head.len() - 1
-                && is_cc_type(&head[..open])
-                && !head[open + 1..head.len() - 1].contains(char::is_whitespace)
-        }
-        None => is_cc_type(head),
-    };
-    if !valid_cc {
-        return None;
-    }
-    let after = &subject[colon + 1..];
-    if after.is_empty() || after.starts_with(' ') {
-        let split_at = colon + 1 + usize::from(after.starts_with(' '));
-        return Some((&subject[..split_at], &subject[split_at..]));
-    }
-    None
-}
-
-fn is_cc_type(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
 pub(super) fn fg_style(base: Style, fg: Color, dimmed: bool) -> Style {
     if !dimmed {
         return base.fg(fg);
@@ -356,107 +306,160 @@ pub(super) fn paint_capsule(
     paint.write(x, y, &format!("[{}]", capsule.label), style)
 }
 
-pub(super) fn now_unix_timestamp() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
+fn fit_ref_capsules(capsules: &mut [Capsule], budget: u16) {
+    let count = capsules.len();
+    if count == 0 {
+        return;
+    }
+    let sep_total = (count as u16).saturating_sub(1);
+    let overflow_w: u16 = capsules
+        .iter()
+        .filter(|c| c.kind == CapsuleKind::Overflow)
+        .map(|c| 2 + cell_width(&c.label))
+        .sum();
+    let adjustable_indices: Vec<usize> = capsules
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.kind != CapsuleKind::Overflow)
+        .map(|(idx, _)| idx)
+        .collect();
+    if adjustable_indices.is_empty() {
+        return;
+    }
+    let available_for_refs = budget.saturating_sub(sep_total + overflow_w);
+    let total_needed: u16 = adjustable_indices
+        .iter()
+        .map(|&idx| 2 + cell_width(&capsules[idx].label))
+        .sum();
+    if total_needed <= available_for_refs {
+        return;
+    }
 
-pub(super) fn short_date(date: &str) -> &str {
-    let bytes = date.as_bytes();
-    if bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' {
-        &date[5..]
-    } else {
-        date
+    let mut remaining_budget = available_for_refs;
+    let mut unsettled = adjustable_indices;
+    loop {
+        if unsettled.is_empty() {
+            return;
+        }
+        let fair = remaining_budget / (unsettled.len() as u16);
+        let mut progressed = false;
+        unsettled.retain(|&idx| {
+            let cap_w = 2 + cell_width(&capsules[idx].label);
+            if cap_w <= fair {
+                remaining_budget = remaining_budget.saturating_sub(cap_w);
+                progressed = true;
+                false
+            } else {
+                true
+            }
+        });
+        if !progressed {
+            break;
+        }
+    }
+
+    if unsettled.is_empty() {
+        return;
+    }
+    let per_capsule_budget = (remaining_budget / (unsettled.len() as u16)).saturating_sub(2);
+    if per_capsule_budget < 3 {
+        return;
+    }
+    for idx in unsettled {
+        let current_w = cell_width(&capsules[idx].label);
+        if current_w > per_capsule_budget {
+            capsules[idx].label = middle_ellipsis(&capsules[idx].label, per_capsule_budget);
+        }
     }
 }
 
-pub(super) fn format_smart_date(timestamp: i64, fallback: &str, now_ts: i64) -> String {
-    if timestamp <= 0 || now_ts <= 0 {
-        return fallback.to_owned();
+pub(super) fn layout_entry_refs(
+    commit: &Commit,
+    budget: u16,
+) -> (Vec<Capsule>, Option<String>, &str) {
+    let (pr_number, clean_subject) = extract_pr_and_subject(&commit.subject);
+    let mut ref_capsules = inline_ref_capsules(commit);
+    if !ref_capsules.is_empty() {
+        let pr_w = pr_number.as_ref().map_or(0, |pr| 1 + 2 + cell_width(pr));
+        let subject_w = if clean_subject.is_empty() {
+            0
+        } else {
+            1 + cell_width(clean_subject)
+        };
+        let pr_and_subject_w = pr_w + subject_w;
+        let min_subject_reserve = pr_and_subject_w.min(36).min(budget / 2);
+        let ref_budget = budget.saturating_sub(min_subject_reserve);
+        fit_ref_capsules(&mut ref_capsules, ref_budget);
     }
-    let (Some(dt), Some(now)) = (
-        Local.timestamp_opt(timestamp, 0).single(),
-        Local.timestamp_opt(now_ts, 0).single(),
-    ) else {
-        return fallback.to_owned();
-    };
-    if (dt.year(), dt.month(), dt.day()) == (now.year(), now.month(), now.day()) {
-        format!("{:02}:{:02}", dt.hour(), dt.minute())
-    } else if dt.year() == now.year() {
-        format!("{} {:02}", month_abbr(dt.month() as u8), dt.day())
-    } else {
-        format!("{:04}-{:02}-{:02}", dt.year(), dt.month(), dt.day())
-    }
+    (ref_capsules, pr_number, clean_subject)
 }
 
-pub(super) fn format_relative_age(timestamp: i64, fallback: &str, now_ts: i64) -> String {
-    if timestamp <= 0 || now_ts <= 0 {
-        return short_date(fallback).to_owned();
+const MAX_EXPANDED_ROWS: usize = 8;
+
+pub(super) fn overflow_capsule_at(commit: &Commit, text_budget: u16, rel_x: u16) -> bool {
+    if text_budget == 0 {
+        return false;
     }
-    let diff = now_ts.saturating_sub(timestamp);
-    if diff < 60 {
-        "now".to_owned()
-    } else if diff < 3600 {
-        format!("{}m", diff / 60)
-    } else if diff < 86_400 {
-        format!("{}h", diff / 3600)
-    } else if diff < 30 * 86_400 {
-        format!("{}d", diff / 86_400)
-    } else if diff < 365 * 86_400 {
-        format!("{}M", (diff / (30 * 86_400)).max(1))
-    } else {
-        format!("{}y", diff / (365 * 86_400))
+    let (ref_capsules, _, _) = layout_entry_refs(commit, text_budget);
+    if ref_capsules.is_empty() {
+        return false;
     }
+    let mut used = 0u16;
+    for (index, capsule) in ref_capsules.iter().enumerate() {
+        let cap_w = 2 + cell_width(&capsule.label);
+        let gap = u16::from(index > 0);
+        if used + gap + cap_w > text_budget {
+            break;
+        }
+        used += gap;
+        if capsule.kind == CapsuleKind::Overflow {
+            return rel_x >= used && rel_x < used + cap_w;
+        }
+        used += cap_w;
+    }
+    false
 }
 
-fn month_abbr(month: u8) -> &'static str {
-    match month {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        _ => "Dec",
+pub(in crate::components::revision_picker) fn expanded_capsule_rows(
+    commit: &Commit,
+    wrap_budget: u16,
+) -> Vec<Vec<Capsule>> {
+    let all_pills = deduplicated_refs(commit);
+    if all_pills.len() <= 1 {
+        return Vec::new();
     }
-}
+    let mut lines: Vec<Vec<Capsule>> = Vec::new();
+    let mut current: Vec<Capsule> = Vec::new();
+    let mut used = 0u16;
+    let mut overflow = 0usize;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn format_smart_date_uses_local_timezone_for_day_year_and_older() {
-        let now = Local
-            .with_ymd_and_hms(2026, 12, 3, 18, 0, 0)
-            .single()
-            .unwrap()
-            .timestamp();
-        let same_day = Local
-            .with_ymd_and_hms(2026, 12, 3, 9, 5, 0)
-            .single()
-            .unwrap()
-            .timestamp();
-        let same_year = Local
-            .with_ymd_and_hms(2026, 9, 14, 12, 0, 0)
-            .single()
-            .unwrap()
-            .timestamp();
-        let older_year = Local
-            .with_ymd_and_hms(2025, 8, 21, 23, 30, 0)
-            .single()
-            .unwrap()
-            .timestamp();
-
-        assert_eq!(format_smart_date(same_day, "fallback", now), "09:05");
-        assert_eq!(format_smart_date(same_year, "fallback", now), "Sep 14");
-        assert_eq!(format_smart_date(older_year, "fallback", now), "2025-08-21");
-        assert_eq!(format_smart_date(0, "2026-12-03", now), "2026-12-03");
+    for (idx, pill) in all_pills.iter().enumerate() {
+        let pill_w = 2 + cell_width(&pill.label);
+        let gap = u16::from(!current.is_empty());
+        if !current.is_empty() && used + gap + pill_w > wrap_budget {
+            if lines.len() + 1 >= MAX_EXPANDED_ROWS {
+                overflow = all_pills.len() - idx;
+                break;
+            }
+            lines.push(std::mem::take(&mut current));
+            used = 0;
+        }
+        let gap = u16::from(!current.is_empty());
+        used += gap + pill_w;
+        current.push(pill.clone());
     }
+    if overflow > 0 {
+        if current.len() > 1 {
+            current.pop();
+            overflow += 1;
+        }
+        current.push(Capsule {
+            label: format!("+{overflow} more"),
+            kind: CapsuleKind::Overflow,
+        });
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
 }

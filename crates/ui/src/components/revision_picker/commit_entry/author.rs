@@ -2,8 +2,8 @@
 
 use ratatui::style::Color;
 
-use super::capsules::{cell_width, truncate};
-use super::commit_graph::GraphColor;
+use super::super::commit_graph::GraphColor;
+use super::capsule::{cell_width, truncate};
 use crate::theme::Theme;
 
 pub(super) fn clean_author(raw: &str) -> String {
@@ -121,7 +121,7 @@ pub(super) fn author_seed(raw: &str) -> u16 {
     (hash % 3600) as u16
 }
 
-pub(super) fn author_graph_color(raw: &str) -> GraphColor {
+pub(in crate::components::revision_picker) fn author_graph_color(raw: &str) -> GraphColor {
     GraphColor::Author(author_seed(raw))
 }
 
@@ -129,7 +129,10 @@ pub(super) fn author_color(raw: &str, theme: &Theme) -> Color {
     graph_color_to_ratatui(author_graph_color(raw), theme)
 }
 
-pub(super) fn graph_color_to_ratatui(color: GraphColor, theme: &Theme) -> Color {
+pub(in crate::components::revision_picker) fn graph_color_to_ratatui(
+    color: GraphColor,
+    theme: &Theme,
+) -> Color {
     match color {
         GraphColor::Default => theme.tree.marker,
         GraphColor::Author(seed) => {
