@@ -215,7 +215,8 @@ fn horizontal_input_does_not_move_wrapped_text() {
     harness
         .press(crokey::key!(l))
         .wheel_horizontal(1, 1, 1)
-        .press(crokey::key!('$'))
+        .press(crokey::key!(l))
+        .press(crokey::key!(l))
         .force_draw();
 
     assert_eq!(harness.screen(), before);
@@ -226,7 +227,10 @@ fn resizing_wrapped_text_keeps_it_at_the_start() {
     let mut harness = harness(&["ABCDEFGHIJKLMNOPQRST"], &["abcdefghijklmnopqrst"], 20, 3);
     assert!(symbols(&mut harness, 8, 20, 0).starts_with("ABCDEFGHIJKL"));
 
-    harness.press(crokey::key!('$')).resize(30, 3).force_draw();
+    for _ in 0..80 {
+        harness.press(crokey::key!(l));
+    }
+    harness.resize(30, 3).force_draw();
     assert!(symbols(&mut harness, 8, 30, 0).starts_with("ABCDEFGHIJKLMNOPQRST"));
 }
 
@@ -235,7 +239,10 @@ fn an_offscreen_longest_line_stays_at_the_start() {
     let lines = ["short", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"];
     let mut harness = harness(&lines, &lines, 20, 1);
 
-    harness.press(crokey::key!('$')).force_draw();
+    for _ in 0..80 {
+        harness.press(crokey::key!(l));
+    }
+    harness.force_draw();
 
     assert!(symbols(&mut harness, 8, 20, 0).starts_with("short"));
 }
@@ -244,7 +251,10 @@ fn an_offscreen_longest_line_stays_at_the_start() {
 fn both_versions_start_at_their_first_wrapped_fragment() {
     let mut harness = harness(&["ABCDEFGHIJKL"], &["abcdefghijklmnopqrst"], 20, 3);
 
-    harness.press(crokey::key!('$')).force_draw();
+    for _ in 0..80 {
+        harness.press(crokey::key!(l));
+    }
+    harness.force_draw();
 
     assert!(symbols(&mut harness, 8, 20, 0).starts_with("ABCDEFGHIJKL"));
     assert!(symbols(&mut harness, 8, 20, 1).starts_with("abcdefghijkl"));
@@ -331,7 +341,10 @@ fn unwrapped_long_lines_scroll_instead_of_creating_continuations() {
     let mut harness = harness_unwrapped(&[original.as_str()], &[modified.as_str()], 32, 4);
     let before = harness.screen();
 
-    harness.press(crokey::key!('$')).force_draw();
+    for _ in 0..80 {
+        harness.press(crokey::key!(l));
+    }
+    harness.force_draw();
 
     assert_ne!(harness.screen(), before);
     assert!(harness.screen().iter().any(|line| line.contains("hij")));

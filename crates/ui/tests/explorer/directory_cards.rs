@@ -743,34 +743,32 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
     assert_ne!(harness.style_at(card_x + 4, 4).bg, theme.status.bg);
     assert_eq!(harness.style_at(card_x + 4, 4).fg, Some(theme.tree.name));
 
-    // 2. Exclusive outer-vs-inner `<Border>` focus:
+    // 2. Strictly two-pane focus (`Explorer` <-> `DiffCards`):
     //    - Initially Explorer has focus (`(0, 1)` focused, outer right `(outer_x, 1)` calm, Card 0 `(card_x, 3)` calm).
     assert_eq!(harness.style_at(0, 1).fg, focused_fg);
     assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
     assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
 
-    //    - Pressing Right ONCE from Explorer focuses `DiffCards` and lights up ONLY the outer `<Border>`,
+    //    - Pressing Tab ONCE from Explorer focuses `DiffCards` and lights up ONLY the outer `<Border>`,
     //      while Card 0 stays calm (`unfocused_fg`)!
-    harness.press(loom::crokey::key!(right)).force_draw();
+    harness.press(loom::crokey::key!(tab)).force_draw();
     assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
     assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
     assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
 
-    //    - Pressing Right AGAIN steps into Card 0: outer `<Border>` turns calm and ONLY Card 0 lights up!
-    harness.press(loom::crokey::key!(right)).force_draw();
-    assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
-    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
-    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
-
-    //    - Pressing Esc inside Card 0 steps back out to `DiffCards` (outer `<Border>` lights up, Card 0 turns calm),
-    //      and clicking inside Card 0 focuses Card 0 again!
-    harness.press(loom::crokey::key!(esc)).force_draw();
-    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
-    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
-
+    //    - Clicking inside Card 0 does NOT steal focus from `DiffCards`'s outer `<Border>`:
     harness.click(card_x + 4, 5).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
+
+    //    - Pressing Tab AGAIN returns directly to Explorer in 1 press (never trapped inside cards)!
+    harness.press(loom::crokey::key!(tab)).force_draw();
+    assert_eq!(harness.style_at(0, 1).fg, focused_fg);
     assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
-    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
+
+    //    - Tab back to `DiffCards` for scrolling:
+    harness.press(loom::crokey::key!(tab)).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
 
     // 3. CSS-sticky inner card header + 1-row push-off:
     //    Card 0 has 8 diff lines -> height = 11 (`start_y = 0`, `bottom_y = 10`).
@@ -783,8 +781,8 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
     }
     harness.force_draw();
     assert_eq!(harness.cells().cell((card_x, 3)).unwrap().symbol(), "╭");
-    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
-    assert_eq!(harness.style_at(outer_x, 3).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
+    assert_eq!(harness.style_at(outer_x, 3).fg, focused_fg);
     assert!(harness.screen_line(4).contains(" M src/alpha.rs"));
     assert_eq!(harness.style_at(card_x + 4, 4).bg, theme.normal.bg);
     assert!(harness.screen_line(5).contains("old_a_05"));
@@ -802,38 +800,12 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
     assert_eq!(harness.cells().cell((card_x, 5)).unwrap().symbol(), "╭");
     assert_eq!(harness.style_at(card_x, 5).fg, unfocused_fg);
 
-    //    Resize taller (`100x30`) so empty space appears below Card 1, then click below the last card:
-    //    focuses `DiffCards` and lights up ONLY the outer `<Border>`!
-    harness.resize(100, 30).force_draw();
-    harness.click(card_x + 4, 27).force_draw();
-    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
-    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
-    assert_eq!(harness.style_at(card_x, 14).fg, unfocused_fg);
-    harness.resize(100, 16).force_draw();
-
-    //    Pressing Right from `DiffCards` steps into Card 0 (`y = 3` sticky header lights up),
-    //    and pressing Right again steps directly from Card 0 to Card 1 (1 focus stop per card!):
-    harness.press(loom::crokey::key!(right)).force_draw();
-    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
-    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
-
-    //    Pressing Right steps directly from Card 0 to Card 1 (1 focus stop per card!):
-    //    Card 0's border turns calm (`unfocused_fg`) and ONLY Card 1's border turns `focused_fg`!
-    harness.press(loom::crokey::key!(right)).force_draw();
-    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
-    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
-    assert_eq!(harness.style_at(card_x, 5).fg, focused_fg);
-
     //    Single-file mode still lights up the outer right `<Border>` when focused!
-    harness
-        .press(loom::crokey::key!(left))
-        .press(loom::crokey::key!(left))
-        .press(loom::crokey::key!(left))
-        .force_draw();
+    harness.press(loom::crokey::key!(tab)).force_draw();
     assert_eq!(harness.style_at(0, 1).fg, focused_fg);
     harness.press(loom::crokey::key!(j)).force_draw();
     wait(&services, &mut harness);
-    harness.press(loom::crokey::key!(right)).force_draw();
+    harness.press(loom::crokey::key!(tab)).force_draw();
     assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
 }
 

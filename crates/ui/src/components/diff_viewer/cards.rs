@@ -138,14 +138,12 @@ pub fn DiffCards(
         }
     };
 
+    let (scroll_x, set_scroll_x) = use_state(scope, || 0u32);
     let mut cards = Vec::new();
     let mut heights = Vec::new();
-    let mut has_focusable_card = false;
     for (index, item) in entries.iter().enumerate() {
         match item {
             Ok(content) => {
-                let first_card = !has_focusable_card;
-                has_focusable_card = true;
                 let height = card_height(content, card_width, viewer_mode, wrap);
                 heights.push(height);
                 cards.push(rsx! {
@@ -155,7 +153,7 @@ pub fn DiffCards(
                         viewer_mode,
                         wrap,
                         height: Some(height),
-                        auto_focus: first_card,
+                        scroll_x,
                     }
                 });
             }
@@ -201,33 +199,13 @@ pub fn DiffCards(
 
     let keybindings = ctx.keybindings;
     let listeners = Listeners::new().on_key(move |key| {
-        if key == loom::crokey::key!(esc)
-            && node_ref
-                .current()
-                .as_ref()
-                .is_some_and(|outer| !outer.has_focus())
-        {
-            if let Some(outer) = node_ref.current().as_ref() {
-                outer.focus();
-            }
+        if keybindings.scroll_vertical(key, &scroll) {
             Bubble::Stop
-        } else if keybindings.matches(Action::MoveDown, key) {
-            scroll.scroll_y_by(1);
+        } else if keybindings.matches(Action::MoveLeft, key) {
+            set_scroll_x.update(|x| *x = x.saturating_sub(1));
             Bubble::Stop
-        } else if keybindings.matches(Action::MoveUp, key) {
-            scroll.scroll_y_by(-1);
-            Bubble::Stop
-        } else if keybindings.matches(Action::Start, key) {
-            scroll.scroll_to_start();
-            Bubble::Stop
-        } else if keybindings.matches(Action::End, key) {
-            scroll.scroll_to_end();
-            Bubble::Stop
-        } else if keybindings.matches(Action::FocusNext, key) {
-            loom::focus_next();
-            Bubble::Stop
-        } else if keybindings.matches(Action::FocusPrevious, key) {
-            loom::focus_previous();
+        } else if keybindings.matches(Action::MoveRight, key) {
+            set_scroll_x.update(|x| *x = x.saturating_add(1));
             Bubble::Stop
         } else {
             Bubble::Continue
@@ -238,7 +216,7 @@ pub fn DiffCards(
         Column {
             ref: Some(node_ref),
             focusable: true,
-            auto_focus: false,
+            auto_focus: true,
             listeners,
             layout: Layout { grow: 1, fill: Some(theme.normal), ..Default::default() },
             ..,

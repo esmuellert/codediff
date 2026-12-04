@@ -463,18 +463,32 @@ fn cards_story_scrolls_a_long_diff_to_its_end() {
     let initial_len = initial.len();
 
     let mut writer = pty.master.take_writer().expect("writing to the pty");
-    writer.write_all(b"$").expect("scrolling to the line end");
+    writer
+        .write_all(&[b'l'; 400])
+        .expect("scrolling to the line end");
     writer.flush().expect("flushing the scroll key");
-    drawn_after(&output, initial_len);
-    let scrolled =
-        String::from_utf8_lossy(&output.lock().expect("nothing else holds the lock").bytes)
-            .into_owned();
-    screen.process(&scrolled.as_bytes()[initial_len..]);
-    assert!(
-        screen.screen().contents().contains("PAYLOAD_END;"),
-        "the card never revealed the end of its long line: {:?}",
-        screen.screen().contents()
-    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut processed = initial_len;
+    loop {
+        let bytes = output
+            .lock()
+            .expect("nothing else holds the lock")
+            .bytes
+            .clone();
+        if bytes.len() > processed {
+            screen.process(&bytes[processed..]);
+            processed = bytes.len();
+        }
+        if screen.screen().contents().contains("PAYLOAD_END;") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the card never revealed the end of its long line: {:?}",
+            screen.screen().contents()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 
     writer.write_all(b"q").expect("quitting");
     writer.flush().expect("flushing quit");

@@ -9,15 +9,15 @@ use std::rc::Rc;
 use file_types::{File, RepoPath, Rev, Revs};
 use loom::{
     Bubble, Column, ColumnProps, Layout, Listeners, Node as LoomNode, Scope, Scroll, ScrollOffset,
-    ScrollProps, Text, TextProps, component, rsx, use_context, use_effect, use_exit, use_measure,
-    use_memo, use_ref, use_scroll, use_state,
+    ScrollProps, Text, TextProps, component, rsx, use_context, use_effect, use_measure, use_memo,
+    use_ref, use_scroll, use_state,
 };
 
 use self::build::{Node, grouped_list, grouped_tree};
 use self::entry::{Entry, EntryProps};
 use super::context::{DirectorySelection, Ui, directory_key};
 use crate::RevisionRange;
-use crate::keybindings::Action;
+use crate::keybindings::{Action, VerticalStep};
 use crate::services::{DiffService, VcsService};
 
 const SCROLLOFF: u32 = 3;
@@ -139,25 +139,29 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
     let keybindings = Rc::clone(&ctx.keybindings);
     let vcs_for_stage = vcs;
     let diff_for_stage = diff;
-    let exit = use_exit(scope);
 
     let listeners = Listeners::new().on_key(move |k| match k {
-        k if keybindings.matches(Action::MoveDown, k) => {
+        k if let Some(step) = keybindings.vertical_step(
+            k,
+            scroll
+                .metrics()
+                .viewport_height
+                .max(1)
+                .min(u32::from(u16::MAX)) as u16,
+        ) =>
+        {
             set_selected_line.update(|selected_line| {
-                let next = selected_line
-                    .saturating_add(1)
-                    .min(catalog_line_count.saturating_sub(1));
-                scroll.keep_y_visible(next, SCROLLOFF);
-                if let Some(node) = nodes_for_keys.get(next as usize) {
-                    select_node(node, &files_for_keys, set_file, set_directory);
-                }
-                *selected_line = next;
-            });
-            Bubble::Stop
-        }
-        k if keybindings.matches(Action::MoveUp, k) => {
-            set_selected_line.update(|selected_line| {
-                let next = selected_line.saturating_sub(1);
+                let last = catalog_line_count.saturating_sub(1);
+                let next = match step {
+                    VerticalStep::Lines(delta) if delta >= 0 => {
+                        selected_line.saturating_add(delta as u32).min(last)
+                    }
+                    VerticalStep::Lines(delta) => {
+                        selected_line.saturating_sub(delta.unsigned_abs())
+                    }
+                    VerticalStep::Top => 0,
+                    VerticalStep::Bottom => last,
+                };
                 scroll.keep_y_visible(next, SCROLLOFF);
                 if let Some(node) = nodes_for_keys.get(next as usize) {
                     select_node(node, &files_for_keys, set_file, set_directory);
@@ -172,10 +176,6 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
             }
             Bubble::Stop
         }
-        k if keybindings.matches(Action::Quit, k) => {
-            exit();
-            Bubble::Stop
-        }
         k if keybindings.matches(Action::ToggleExplorerMode, k) => {
             set_tree_mode.update(|mode| *mode = !*mode);
             Bubble::Stop
@@ -186,10 +186,6 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
             {
                 toggle_stage(node, vcs_for_stage.as_deref(), diff_for_stage.as_deref());
             }
-            Bubble::Stop
-        }
-        k if keybindings.matches(Action::FocusNext, k) => {
-            loom::focus_next();
             Bubble::Stop
         }
         _ => Bubble::Continue,

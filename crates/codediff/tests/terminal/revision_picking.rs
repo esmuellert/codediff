@@ -281,8 +281,16 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
         "expected v0.1.0 on left before swap: {header_before_swap}"
     );
 
-    // 6. Press 's' to swap endpoints
-    app.send(b"s");
+    // 6. Click '⇄' to swap endpoints
+    let swap_col = header_before_swap
+        .split('⇄')
+        .next()
+        .expect("swap button in header")
+        .chars()
+        .count() as u16
+        + 1;
+    let click = format!("\x1b[<0;{swap_col};1M\x1b[<0;{swap_col};1m");
+    app.send(click.as_bytes());
     let swapped = app.wait_for("swapped endpoints", |s| {
         let h = s.lines().next().unwrap_or_default();
         h.find("\u{f418} main").is_some()

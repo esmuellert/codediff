@@ -28,12 +28,12 @@ fn start_and_end_keys_jump_across_eighty_virtualized_commits() {
     assert!(h.screen().join("\n").contains("subject-00"));
     assert!(!h.screen().join("\n").contains("subject-40"));
 
-    h.press(key!('$')).force_draw().force_draw();
+    h.press(key!(shift - g)).force_draw().force_draw();
     let bottom = h.screen().join("\n");
     assert!(bottom.contains("subject-79"), "{bottom}");
     assert!(!bottom.contains("subject-00"), "{bottom}");
 
-    h.press(key!('0')).force_draw().force_draw();
+    h.press(key!(g)).force_draw().force_draw();
     let top = h.screen().join("\n");
     assert!(top.contains("Working tree"), "{top}");
     assert!(top.contains("subject-00"), "{top}");
@@ -94,9 +94,9 @@ fn lazy_loads_five_hundred_commit_batches_at_four_hundred_waterline_without_jump
     assert_eq!(*requested_limits.lock().unwrap(), vec![501]);
     assert!(selected_row_containing(&mut h, "subject-0000").is_some());
 
-    // Step down 20 times with PageDown (20 * 19 = 380 -> selected = 380, viewport_bottom = 384 < 400):
+    // Step down 19 times with PageDown (19 * 20 = 380 -> selected = 380, viewport_bottom = 384 < 400):
     // still below the 400 waterline, so NO second batch has been requested yet!
-    for _ in 0..20 {
+    for _ in 0..19 {
         h.press(key!(pagedown)).force_draw();
     }
     wait_pool(&pool, &mut h);
@@ -107,18 +107,18 @@ fn lazy_loads_five_hundred_commit_batches_at_four_hundred_waterline_without_jump
     );
     assert!(selected_row_containing(&mut h, "subject-0380").is_some());
 
-    // One more PageDown brings selected = 399 and after layout clamping viewport_bottom = 403 >= 400!
+    // One more PageDown brings selected = 400 and after layout clamping viewport_bottom = 404 >= 400!
     // Two draws settle `keep_y_visible` -> `view.clamped_offset()` -> `use_effect` waterline trigger,
-    // while preserving the exact selected commit (`subject-0399`) and viewport lines without any jump!
+    // while preserving the exact selected commit (`subject-0400`) and viewport lines without any jump!
     h.press(key!(pagedown)).force_draw().force_draw();
     let screen_before_append = h.screen();
-    let row_before_append = selected_row_containing(&mut h, "subject-0399")
+    let row_before_append = selected_row_containing(&mut h, "subject-0400")
         .expect("subject-0399 selected at waterline");
 
     wait_pool(&pool, &mut h);
     assert_eq!(*requested_limits.lock().unwrap(), vec![501, 1001]);
     assert_eq!(
-        selected_row_containing(&mut h, "subject-0399"),
+        selected_row_containing(&mut h, "subject-0400"),
         Some(row_before_append),
         "appending batch 2 must keep selection on subject-0399 at the exact same screen row"
     );
@@ -128,17 +128,17 @@ fn lazy_loads_five_hundred_commit_batches_at_four_hundred_waterline_without_jump
         "appending batch 2 must not jump scroll offset"
     );
 
-    // Continue paging down past row 900 (27 * 19 = 513 -> 399 + 513 = 912 >= 900):
+    // Continue paging down past row 900 (27 * 20 = 540 -> 400 + 540 = 940 >= 900):
     // triggers batch 3 (`skip=1000, limit=501` -> fake closure receives `1501`), returning the remaining 200 commits (`1000..1200`) and setting `has_more = false`.
     for _ in 0..27 {
         h.press(key!(pagedown)).force_draw();
     }
     wait_pool(&pool, &mut h);
     assert_eq!(*requested_limits.lock().unwrap(), vec![501, 1001, 1501]);
-    assert!(selected_row_containing(&mut h, "subject-0912").is_some());
+    assert!(selected_row_containing(&mut h, "subject-0940").is_some());
 
     // Jump to the very end (`$`) -> reaches commit #1199 (`subject-1199`) and triggers NO further batch requests!
-    h.press(key!('$')).force_draw().force_draw();
+    h.press(key!(shift - g)).force_draw().force_draw();
     wait_pool(&pool, &mut h);
     assert_eq!(
         *requested_limits.lock().unwrap(),
@@ -181,39 +181,31 @@ fn page_and_half_page_keys_step_by_viewport_height_in_browse_and_search_modes() 
 
     assert!(selected_row_containing(&mut h, "entry-00").is_some());
 
-    // PageDown (+9) -> entry-09
+    // PageDown (+10) -> entry-10
     h.press(key!(pagedown)).force_draw().force_draw();
     assert!(
-        selected_row_containing(&mut h, "entry-09").is_some(),
-        "screen:
-{}",
-        h.screen().join(
-            "
-"
-        )
+        selected_row_containing(&mut h, "entry-10").is_some(),
+        "screen:\n{}",
+        h.screen().join("\n")
     );
 
-    // Ctrl-d (+5) -> entry-14
+    // Ctrl-d (+5) -> entry-15
     h.press(key!(ctrl - d)).force_draw().force_draw();
     assert!(
-        selected_row_containing(&mut h, "entry-14").is_some(),
-        "screen:
-{}",
-        h.screen().join(
-            "
-"
-        )
+        selected_row_containing(&mut h, "entry-15").is_some(),
+        "screen:\n{}",
+        h.screen().join("\n")
     );
 
-    // Ctrl-u (-5) -> entry-09
+    // Ctrl-u (-5) -> entry-10
     h.press(key!(ctrl - u)).force_draw().force_draw();
-    assert!(selected_row_containing(&mut h, "entry-09").is_some());
+    assert!(selected_row_containing(&mut h, "entry-10").is_some());
 
-    // PageUp (-9) -> entry-00
+    // PageUp (-10) -> entry-00
     h.press(key!(pageup)).force_draw().force_draw();
     assert!(selected_row_containing(&mut h, "entry-00").is_some());
 
-    // In `/` search mode: header = 2 rows -> viewport_rows = 9 -> full page = 8, half page = 4,
+    // In `/` search mode: header = 2 rows -> viewport_rows = 9 -> full page = 9, half page = 4,
     // and Ctrl-d / Ctrl-u / PageDown / PageUp navigate without inserting into the search query!
     h.press(key!('/')).force_draw();
     press_text(&mut h, "entry-");
@@ -223,14 +215,14 @@ fn page_and_half_page_keys_step_by_viewport_height_in_browse_and_search_modes() 
 
     h.press(key!(pagedown)).force_draw().force_draw();
     assert_eq!(h.screen_line(1), " > entry-");
-    assert!(selected_row_containing(&mut h, "entry-08").is_some());
+    assert!(selected_row_containing(&mut h, "entry-09").is_some());
 
     h.press(key!(ctrl - d)).force_draw().force_draw();
     assert_eq!(h.screen_line(1), " > entry-");
-    assert!(selected_row_containing(&mut h, "entry-12").is_some());
+    assert!(selected_row_containing(&mut h, "entry-13").is_some());
 
     h.press(key!(ctrl - u)).force_draw().force_draw();
-    assert!(selected_row_containing(&mut h, "entry-08").is_some());
+    assert!(selected_row_containing(&mut h, "entry-09").is_some());
 
     h.press(key!(pageup)).force_draw().force_draw();
     assert!(selected_row_containing(&mut h, "entry-00").is_some());
@@ -273,7 +265,7 @@ fn pagination_boundary_row_renders_trailing_fade_stub_without_becoming_selectabl
 
     // `$` jumps to the last real commit (row 3), never to the boundary row (row 4).
     let cursor_bg = Theme::DARK.normal.patch(Theme::DARK.cursor_line).bg;
-    h.press(key!('$')).force_draw();
+    h.press(key!(shift - g)).force_draw();
     assert_eq!(h.style_at(0, 3).bg, cursor_bg);
     assert_ne!(h.style_at(0, 4).bg, cursor_bg);
 

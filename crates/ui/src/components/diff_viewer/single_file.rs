@@ -56,6 +56,7 @@ pub(crate) fn SingleFile(
     colours: Rc<[Rc<Vec<Vec<Span>>>; 2]>,
     geometry: Rc<SingleFileGeometry>,
     viewport: DiffVisibleRange,
+    focusable: bool,
     auto_focus: bool,
 ) -> Node {
     let gutter_width = geometry.gutter_width;
@@ -146,7 +147,7 @@ pub(crate) fn SingleFile(
 
     rsx! {
         Column {
-            focusable: true,
+            focusable: *focusable,
             auto_focus: *auto_focus,
             layout: Layout { grow: 1, fill: Some(base), ..Default::default() },
             ..,

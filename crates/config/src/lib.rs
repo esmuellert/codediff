@@ -129,168 +129,66 @@ pub struct DiffConfig {
     pub ignore_trim_whitespace: bool,
 }
 
-/// User-editable key aliases. The UI parses these strings into terminal keys.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Keybindings {
-    #[serde(default = "default_quit")]
-    pub quit: Vec<String>,
-    #[serde(default = "default_move_down")]
-    pub move_down: Vec<String>,
-    #[serde(default = "default_move_up")]
-    pub move_up: Vec<String>,
-    #[serde(default = "default_open")]
-    pub open: Vec<String>,
-    #[serde(default = "default_toggle_viewer_mode")]
-    pub toggle_viewer_mode: Vec<String>,
-    #[serde(default = "default_toggle_wrap")]
-    pub toggle_wrap: Vec<String>,
-    #[serde(default = "default_toggle_explorer_mode")]
-    pub toggle_explorer_mode: Vec<String>,
-    #[serde(default = "default_stage")]
-    pub stage: Vec<String>,
-    #[serde(default = "default_focus_next")]
-    pub focus_next: Vec<String>,
-    #[serde(default = "default_focus_previous")]
-    pub focus_previous: Vec<String>,
-    #[serde(default = "default_move_left")]
-    pub move_left: Vec<String>,
-    #[serde(default = "default_move_right")]
-    pub move_right: Vec<String>,
-    #[serde(default = "default_start")]
-    pub start: Vec<String>,
-    #[serde(default = "default_end")]
-    pub end: Vec<String>,
-    #[serde(default = "default_pick_left")]
-    pub pick_left: Vec<String>,
-    #[serde(default = "default_pick_right")]
-    pub pick_right: Vec<String>,
-    #[serde(default = "default_swap_revisions")]
-    pub swap_revisions: Vec<String>,
-}
-
-impl Default for Keybindings {
-    fn default() -> Self {
-        Self {
-            quit: default_quit(),
-            move_down: default_move_down(),
-            move_up: default_move_up(),
-            open: default_open(),
-            toggle_viewer_mode: default_toggle_viewer_mode(),
-            toggle_wrap: default_toggle_wrap(),
-            toggle_explorer_mode: default_toggle_explorer_mode(),
-            stage: default_stage(),
-            focus_next: default_focus_next(),
-            focus_previous: default_focus_previous(),
-            move_left: default_move_left(),
-            move_right: default_move_right(),
-            start: default_start(),
-            end: default_end(),
-            pick_left: default_pick_left(),
-            pick_right: default_pick_right(),
-            swap_revisions: default_swap_revisions(),
+macro_rules! define_keybindings {
+    ($($name:ident => [$($default:literal),+ $(,)?]),+ $(,)?) => {
+        /// User-editable key aliases. The UI parses these strings into terminal keys.
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(default)]
+        pub struct Keybindings {
+            $(pub $name: Vec<String>,)+
         }
-    }
-}
 
-impl Keybindings {
-    fn validate(&self) -> std::result::Result<(), String> {
-        let bindings = [
-            ("quit", &self.quit),
-            ("move_down", &self.move_down),
-            ("move_up", &self.move_up),
-            ("open", &self.open),
-            ("toggle_viewer_mode", &self.toggle_viewer_mode),
-            ("toggle_wrap", &self.toggle_wrap),
-            ("toggle_explorer_mode", &self.toggle_explorer_mode),
-            ("stage", &self.stage),
-            ("focus_next", &self.focus_next),
-            ("focus_previous", &self.focus_previous),
-            ("move_left", &self.move_left),
-            ("move_right", &self.move_right),
-            ("start", &self.start),
-            ("end", &self.end),
-            ("pick_left", &self.pick_left),
-            ("pick_right", &self.pick_right),
-            ("swap_revisions", &self.swap_revisions),
-        ];
-        for (name, values) in bindings {
-            if values.is_empty() {
-                return Err(format!("keybindings.{name} must not be empty"));
-            }
-            if values.iter().any(|value| value.trim().is_empty()) {
-                return Err(format!("keybindings.{name} contains an empty key"));
+        impl Default for Keybindings {
+            fn default() -> Self {
+                Self {
+                    $($name: [$($default.to_owned()),+].into_iter().collect(),)+
+                }
             }
         }
-        Ok(())
-    }
+
+        impl Keybindings {
+            fn validate(&self) -> std::result::Result<(), String> {
+                let bindings = [$((stringify!($name), &self.$name),)+];
+                for (name, values) in bindings {
+                    if values.is_empty() {
+                        return Err(format!("keybindings.{name} must not be empty"));
+                    }
+                    if values.iter().any(|value| value.trim().is_empty()) {
+                        return Err(format!("keybindings.{name} contains an empty key"));
+                    }
+                }
+                Ok(())
+            }
+        }
+    };
 }
 
-fn default_pick_left() -> Vec<String> {
-    vec!["a".to_owned()]
-}
-
-fn default_pick_right() -> Vec<String> {
-    vec!["b".to_owned()]
-}
-
-fn default_swap_revisions() -> Vec<String> {
-    vec!["s".to_owned()]
-}
-
-fn default_quit() -> Vec<String> {
-    vec!["q".to_owned()]
-}
-
-fn default_move_down() -> Vec<String> {
-    ["j", "down"].into_iter().map(str::to_owned).collect()
-}
-
-fn default_move_up() -> Vec<String> {
-    ["k", "up"].into_iter().map(str::to_owned).collect()
-}
-
-fn default_open() -> Vec<String> {
-    vec!["enter".to_owned()]
-}
-
-fn default_toggle_viewer_mode() -> Vec<String> {
-    vec!["t".to_owned()]
-}
-
-fn default_toggle_wrap() -> Vec<String> {
-    vec!["w".to_owned()]
-}
-
-fn default_toggle_explorer_mode() -> Vec<String> {
-    vec!["i".to_owned()]
-}
-
-fn default_stage() -> Vec<String> {
-    vec!["space".to_owned()]
-}
-
-fn default_focus_next() -> Vec<String> {
-    vec!["right".to_owned()]
-}
-
-fn default_focus_previous() -> Vec<String> {
-    vec!["left".to_owned()]
-}
-
-fn default_move_left() -> Vec<String> {
-    vec!["h".to_owned()]
-}
-
-fn default_move_right() -> Vec<String> {
-    vec!["l".to_owned()]
-}
-
-fn default_start() -> Vec<String> {
-    vec!["0".to_owned()]
-}
-
-fn default_end() -> Vec<String> {
-    vec!["$".to_owned()]
+define_keybindings! {
+    quit => ["q"],
+    switch_focus => ["tab"],
+    toggle_viewer_mode => ["t"],
+    toggle_wrap => ["w"],
+    pick_left => ["a"],
+    pick_right => ["b"],
+    move_down => ["j", "down"],
+    move_up => ["k", "up"],
+    half_page_down => ["ctrl-d"],
+    half_page_up => ["ctrl-u"],
+    page_down => ["pagedown"],
+    page_up => ["pageup"],
+    goto_top => ["g", "home"],
+    goto_bottom => ["G", "end"],
+    move_left => ["h", "left"],
+    move_right => ["l", "right"],
+    open => ["enter"],
+    stage => ["space"],
+    toggle_explorer_mode => ["i"],
+    search => ["/"],
+    toggle_scope => ["r"],
+    jump_parent => ["p"],
+    jump_back => ["backspace"],
+    toggle_refs => ["t"],
+    toggle_spotlight => ["space"],
 }
 
 #[cfg(test)]
@@ -328,5 +226,27 @@ mod tests {
         let mut config = Config::default();
         config.ui.explorer_width = 7;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn legacy_removed_keybindings_deserialize_cleanly() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "keybindings": {
+                    "quit": ["q"],
+                    "start": ["0"],
+                    "end": ["$"],
+                    "focus_next": ["right"],
+                    "focus_previous": ["left"],
+                    "swap_revisions": ["s"]
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(config.keybindings.quit, ["q"]);
+        assert_eq!(config.keybindings.switch_focus, ["tab"]);
+        assert_eq!(config.keybindings.goto_top, ["g", "home"]);
+        assert_eq!(config.keybindings.goto_bottom, ["G", "end"]);
+        assert!(config.validate().is_ok());
     }
 }

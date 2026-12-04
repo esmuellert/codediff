@@ -115,7 +115,7 @@ fn wheel_moves_only_the_view() {
 }
 
 #[test]
-fn h_l_zero_and_dollar_move_the_horizontal_position() {
+fn h_l_left_and_right_move_the_horizontal_position() {
     let mut harness = harness();
     harness.press(crokey::key!(h)).force_draw();
     assert_eq!(state(&mut harness).1, 0);
@@ -125,10 +125,10 @@ fn h_l_zero_and_dollar_move_the_horizontal_position() {
     assert_eq!(state(&mut harness).1, 3);
     harness.press(crokey::key!(h)).force_draw();
     assert_eq!(state(&mut harness).1, 2);
-    harness.press(crokey::key!(0)).force_draw();
-    assert_eq!(state(&mut harness).1, 0);
-    harness.press(crokey::key!('$')).force_draw();
-    assert_eq!(state(&mut harness).1, 24);
+    harness.press(crokey::key!(left)).force_draw();
+    assert_eq!(state(&mut harness).1, 1);
+    harness.press(crokey::key!(right)).force_draw();
+    assert_eq!(state(&mut harness).1, 2);
 }
 
 #[test]
@@ -219,12 +219,12 @@ fn FocusPair(scope: &mut Scope) -> Node {
 }
 
 #[test]
-fn left_focuses_the_previous_view() {
+fn left_does_not_steal_focus_from_the_diff_view() {
     let mut harness = Harness::new::<FocusPair>(FocusPairProps {}, 20, 4);
     harness.force_draw().force_draw();
     assert_eq!(harness.focused_name(), Some("Probe"));
 
     harness.press(crokey::key!(left)).force_draw();
 
-    assert_eq!(harness.focused_name(), Some("Previous"));
+    assert_eq!(harness.focused_name(), Some("Probe"));
 }
