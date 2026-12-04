@@ -2,7 +2,7 @@
 //!
 //! Diff colours are blended from the published palette values.
 
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 
 use crate::theme::Theme;
 use crate::theme::colour::{Rgb, blend};
@@ -239,8 +239,8 @@ pub const fn theme(flavour: Flavour) -> Theme {
         divider: on(p.surface0, base),
 
         status: on(p.text, p.mantle),
-        status_path: Style::new().add_modifier(Modifier::BOLD),
-        warning: ink(p.red).add_modifier(Modifier::BOLD),
+        status_path: Style::new(),
+        warning: ink(p.red),
 
         selection: over(p.surface1),
 
