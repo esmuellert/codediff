@@ -802,10 +802,18 @@ fn expanded_ref_capsules_render_all_tags_without_row_cap_and_collapse_cleanly() 
     h.press(key!(t)).force_draw();
     assert!(
         h.screen_line(top_row + 1)
-            .contains("\u{e0b6}@scope/pkg-01@1.0.0\u{e0b4}"),
+            .contains("\u{e0b6}@scope/pkg-02@1.0.0\u{e0b4}"),
         "{}",
         h.screen().join("\n")
     );
+    for r in (top_row + 1)..base_row {
+        let row_text = h.screen_line(r);
+        assert!(
+            !row_text.contains("\u{e0b6}\u{21c5} main\u{e0b4}")
+                && !row_text.contains("\u{e0b6}@scope/pkg-01@1.0.0\u{e0b4}"),
+            "expanded row {r} must not duplicate inline capsules: {row_text:?}"
+        );
+    }
     h.press(key!(esc)).force_draw();
     assert!(
         h.screen_line(top_row + 1).contains("chore: base"),
@@ -819,7 +827,7 @@ fn expanded_oversized_single_tag_capsule_fits_on_its_own_line_with_middle_ellips
     let long_tag = format!("@scope/{}-package@1.0.0", "very-long-name-".repeat(6));
     let mut top = commit("aa11223", &[], "release: oversized tag");
     top.branches = vec!["main".to_owned()];
-    top.tags = vec![long_tag.clone()];
+    top.tags = vec!["v1.0.0".to_owned(), long_tag.clone()];
 
     let base = commit("bb22334", &[], "chore: base");
     let mut h = mount_picker(
@@ -840,15 +848,116 @@ fn expanded_oversized_single_tag_capsule_fits_on_its_own_line_with_middle_ellips
     h.press(key!(j)).force_draw();
     h.press(key!(t)).force_draw();
 
-    // Row 4: `main`, Row 5: truncated oversized tag (not dropped by paint_expanded_line).
-    let tag_row = h.screen_line(5);
+    // Row 4: truncated oversized overflow tag (not dropped by paint_expanded_line).
+    let tag_row = h.screen_line(4);
     assert!(
         tag_row.contains("@scope/") && tag_row.contains("\u{2026}") && tag_row.contains("@1.0.0"),
         "oversized tag should be middle-ellipsized on its own expanded row, not dropped: {tag_row:?}"
     );
     assert!(
-        h.screen_line(6).contains("chore: base"),
+        h.screen_line(5).contains("chore: base"),
         "{}",
+        h.screen().join("\n")
+    );
+}
+
+#[test]
+fn expanding_overflow_refs_does_not_duplicate_inline_branch_or_primary_tag() {
+    let mut top = commit("aa11223", &["bb22334"], "release: v1.4.0");
+    top.remotes = vec!["origin/release/v1.4.0".to_owned()];
+    let mut tags = vec!["v1.4.0".to_owned()];
+    tags.extend((1..=12).map(|i| format!("@scope/pkg-{i:02}@1.4.0")));
+    top.tags = tags;
+
+    let base = commit("bb22334", &[], "chore: base");
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(vec![top, base]),
+            worktree_files: None,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Right),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        120,
+        20,
+    );
+
+    let top_row = 3;
+    let collapsed_row = h.screen_line(top_row);
+    assert!(
+        collapsed_row.contains("\u{e0b6}origin/release/v1.4.0\u{e0b4}")
+            && collapsed_row.contains("\u{e0b6}v1.4.0\u{e0b4}")
+            && collapsed_row.contains("\u{e0b6}+12\u{e0b4}"),
+        "expected inline branch, primary tag, and +12 pill: {collapsed_row:?}"
+    );
+
+    h.press(key!(j)).force_draw();
+    h.press(key!(t)).force_draw();
+
+    // Row 0 keeps its inline pills including +12 so clicking it toggles collapse.
+    let expanded_top = h.screen_line(top_row);
+    assert!(
+        expanded_top.contains("\u{e0b6}origin/release/v1.4.0\u{e0b4}")
+            && expanded_top.contains("\u{e0b6}v1.4.0\u{e0b4}")
+            && expanded_top.contains("\u{e0b6}+12\u{e0b4}"),
+        "expected Row 0 to retain inline pills when expanded: {expanded_top:?}"
+    );
+
+    let base_row = (0..20)
+        .find(|&r| h.screen_line(r).contains("chore: base"))
+        .expect("base commit should be visible");
+    let drawer_lines: Vec<String> = ((top_row + 1)..base_row)
+        .map(|r| h.screen_line(r))
+        .collect();
+    let drawer_text = drawer_lines.join("\n");
+    assert!(
+        !drawer_text.contains("\u{e0b6}origin/release/v1.4.0\u{e0b4}"),
+        "expanded drawer must not duplicate inline branch:\n{drawer_text}"
+    );
+    assert!(
+        !drawer_text.contains("\u{e0b6}v1.4.0\u{e0b4}"),
+        "expanded drawer must not duplicate inline primary tag:\n{drawer_text}"
+    );
+    for i in 1..=12 {
+        let pill = format!("\u{e0b6}@scope/pkg-{i:02}@1.4.0\u{e0b4}");
+        assert!(
+            drawer_text.contains(&pill),
+            "missing overflow pill {pill} in expanded drawer:\n{drawer_text}"
+        );
+    }
+}
+
+#[test]
+fn toggle_refs_is_noop_when_commit_has_only_one_branch_and_one_tag() {
+    let mut top = commit("aa11223", &["bb22334"], "release: single branch and tag");
+    top.branches = vec!["main".to_owned()];
+    top.tags = vec!["v1.4.0".to_owned()];
+
+    let base = commit("bb22334", &[], "chore: base");
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(vec![top, base]),
+            worktree_files: None,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Right),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        110,
+        12,
+    );
+
+    h.press(key!(j)).force_draw();
+    h.press(key!(t)).force_draw();
+
+    assert!(
+        h.screen_line(4).contains("chore: base"),
+        "pressing t with 1 branch + 1 tag must not expand a duplicate row:\n{}",
         h.screen().join("\n")
     );
 }

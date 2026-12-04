@@ -15,7 +15,7 @@ use ratatui::style::Style;
 use self::author::{author_color, author_initials, compact_author_name};
 pub(super) use self::author::{author_graph_color, graph_color_to_ratatui};
 pub(super) use self::capsule::{
-    Capsule, CapsuleKind, cell_width, deduplicated_refs, expanded_capsule_rows,
+    Capsule, CapsuleKind, cell_width, expanded_capsule_rows, has_overflow_refs,
 };
 use self::capsule::{fg_style, layout_entry_refs, overflow_capsule_at, paint_capsule, truncate};
 use self::date::{format_relative_age, format_smart_date, now_unix_timestamp};

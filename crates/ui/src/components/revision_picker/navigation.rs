@@ -13,7 +13,7 @@ use loom::{
 use super::super::context::{Context, Ui};
 use super::super::revisions::{apply_picked_revision, initial_for_side};
 use super::build::{ListItem, PickerPool, RevisionList, build_list};
-use super::commit_entry::{deduplicated_refs, overflow_capsule_hit};
+use super::commit_entry::{has_overflow_refs, overflow_capsule_hit};
 use super::commit_graph::{CommitGraph, Spotlight, SpotlightTarget, SymbolSet, graph_end_x};
 use super::{PickerState, SCROLLOFF};
 use crate::Commit;
@@ -446,7 +446,7 @@ pub(super) fn use_picker_navigation(
                     {
                         if state.expanded_refs.contains(hash) {
                             state.expanded_refs.remove(hash);
-                        } else if deduplicated_refs(commit).len() > 1 {
+                        } else if has_overflow_refs(commit) {
                             state.expanded_refs.insert(hash.clone());
                         }
                     }

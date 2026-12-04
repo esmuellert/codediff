@@ -189,29 +189,49 @@ fn tag_priority(tag: &str) -> u8 {
     }
 }
 
-pub(super) fn inline_ref_capsules(commit: &Commit) -> Vec<Capsule> {
+fn is_branch_kind(kind: CapsuleKind) -> bool {
+    matches!(
+        kind,
+        CapsuleKind::HeadBranch | CapsuleKind::LocalBranch | CapsuleKind::RemoteBranch
+    )
+}
+
+fn split_inline_and_overflow_refs(commit: &Commit) -> (Vec<Capsule>, Vec<Capsule>) {
     let all = deduplicated_refs(commit);
     if all.is_empty() {
-        return all;
+        return (Vec::new(), Vec::new());
     }
+
+    let primary_branch_idx = all.iter().position(|c| is_branch_kind(c.kind));
+    let primary_tag_idx = all.iter().position(|c| c.kind == CapsuleKind::Tag);
 
     let mut inline = Vec::new();
-    if let Some(branch) = all.iter().find(|c| {
-        matches!(
-            c.kind,
-            CapsuleKind::HeadBranch | CapsuleKind::LocalBranch | CapsuleKind::RemoteBranch
-        )
-    }) {
-        inline.push(branch.clone());
+    if let Some(idx) = primary_branch_idx {
+        inline.push(all[idx].clone());
     }
-    if let Some(tag) = all.iter().find(|c| c.kind == CapsuleKind::Tag) {
-        inline.push(tag.clone());
+    if let Some(idx) = primary_tag_idx {
+        inline.push(all[idx].clone());
     }
 
-    let remaining = all.len().saturating_sub(inline.len());
-    if remaining > 0 {
+    let overflow = all
+        .into_iter()
+        .enumerate()
+        .filter(|(idx, _)| Some(*idx) != primary_branch_idx && Some(*idx) != primary_tag_idx)
+        .map(|(_, c)| c)
+        .collect();
+
+    (inline, overflow)
+}
+
+pub(in crate::components::revision_picker) fn has_overflow_refs(commit: &Commit) -> bool {
+    !split_inline_and_overflow_refs(commit).1.is_empty()
+}
+
+pub(super) fn inline_ref_capsules(commit: &Commit) -> Vec<Capsule> {
+    let (mut inline, overflow) = split_inline_and_overflow_refs(commit);
+    if !overflow.is_empty() {
         inline.push(Capsule {
-            label: format!("+{remaining}"),
+            label: format!("+{}", overflow.len()),
             kind: CapsuleKind::Overflow,
         });
     }
@@ -420,15 +440,15 @@ pub(in crate::components::revision_picker) fn expanded_capsule_rows(
     commit: &Commit,
     wrap_budget: u16,
 ) -> Vec<Vec<Capsule>> {
-    let all_pills = deduplicated_refs(commit);
-    if all_pills.len() <= 1 || wrap_budget <= 2 {
+    let (_, overflow_pills) = split_inline_and_overflow_refs(commit);
+    if overflow_pills.is_empty() || wrap_budget <= 2 {
         return Vec::new();
     }
     let mut lines: Vec<Vec<Capsule>> = Vec::new();
     let mut current: Vec<Capsule> = Vec::new();
     let mut used = 0u16;
 
-    for mut pill in all_pills {
+    for mut pill in overflow_pills {
         let mut pill_w = 2 + cell_width(&pill.label);
         if pill_w > wrap_budget {
             pill.label = middle_ellipsis(&pill.label, wrap_budget.saturating_sub(2));
