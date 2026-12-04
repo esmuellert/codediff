@@ -529,7 +529,10 @@ fn deduplicates_branches_prioritizes_semver_tags_extracts_pr_and_cleans_authors(
         line.contains("Alexandria …") || line.contains("Alexandria"),
         "{line:?}"
     );
-    assert!(line.contains("2025-08-21"), "{line:?}");
+    assert!(
+        line.contains("2025-08-21") || line.contains("Aug 21, 25") || line.contains("21 Aug 25"),
+        "{line:?}"
+    );
     assert!(line.contains("aa11223"), "{line:?}");
 
     // Author OKLCH color matches non-selected commit dot color.

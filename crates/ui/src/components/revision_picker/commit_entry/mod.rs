@@ -21,7 +21,7 @@ use self::capsule::{fg_style, layout_entry_refs, overflow_capsule_at, paint_caps
 use self::date::{format_relative_age, format_smart_date, now_unix_timestamp};
 use super::commit_graph::{GraphCell, paint_graph_cells};
 use crate::Commit;
-use crate::components::context::{Context, Ui};
+use crate::components::context::Ui;
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy)]
@@ -37,7 +37,40 @@ struct ColumnLayout {
     compact: bool,
 }
 
-fn entry_columns(area: Rect, graph_end: u16, has_graph: bool) -> ColumnLayout {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ColumnWidths {
+    pub(super) author: u16,
+    pub(super) date: u16,
+}
+
+impl ColumnWidths {
+    pub(super) fn from_commits(commits: &[Commit]) -> Self {
+        if commits.is_empty() {
+            return Self { author: 8, date: 6 };
+        }
+        let now_ts = now_unix_timestamp();
+        let author = commits
+            .iter()
+            .map(|c| cell_width(&compact_author_name(&c.author, 12)))
+            .max()
+            .unwrap_or(8)
+            .clamp(4, 12);
+        let date = commits
+            .iter()
+            .map(|c| cell_width(&format_smart_date(c.timestamp, &c.date, now_ts)))
+            .max()
+            .unwrap_or(6)
+            .clamp(5, 10);
+        Self { author, date }
+    }
+}
+
+fn entry_columns(
+    area: Rect,
+    graph_end: u16,
+    has_graph: bool,
+    column_widths: ColumnWidths,
+) -> ColumnLayout {
     let right_edge = area.right();
     let text_x = graph_end
         .saturating_add(u16::from(has_graph))
@@ -72,8 +105,8 @@ fn entry_columns(area: Rect, graph_end: u16, has_graph: bool) -> ColumnLayout {
     };
 
     let (hash_x, hash_width) = if compact { (right_edge, 0) } else { take(7) };
-    let (date_x, date_width) = take(if compact { 4 } else { 10 });
-    let (author_x, author_width) = take(if compact { 2 } else { 12 });
+    let (date_x, date_width) = take(if compact { 4 } else { column_widths.date });
+    let (author_x, author_width) = take(if compact { 2 } else { column_widths.author });
 
     ColumnLayout {
         text_x,
@@ -94,11 +127,17 @@ pub(super) fn overflow_capsule_hit(
     commit: &Commit,
     graph_end: u16,
     has_graph: bool,
+    column_widths: ColumnWidths,
 ) -> bool {
     if pane_width <= 1 {
         return false;
     }
-    let cols = entry_columns(Rect::new(0, 0, pane_width, 1), graph_end, has_graph);
+    let cols = entry_columns(
+        Rect::new(0, 0, pane_width, 1),
+        graph_end,
+        has_graph,
+        column_widths,
+    );
     let Some(rel_x) = local_x.checked_sub(cols.text_x) else {
         return false;
     };
@@ -284,23 +323,28 @@ fn paint_styled_subject(
     }
 }
 
+#[derive(Clone, Copy)]
+struct EntryStyle {
+    base: Style,
+    dimmed: bool,
+}
+
 fn paint_commit_line(
     paint: &mut Paint<'_>,
     area: Rect,
     commit: &Commit,
     cells: &[GraphCell],
-    ctx: &Context,
-    base: Style,
-    dimmed: bool,
+    theme: &Theme,
+    style: EntryStyle,
+    column_widths: ColumnWidths,
 ) {
+    let EntryStyle { base, dimmed } = style;
     fill_line_background(paint, area, base);
     if area.width <= 1 {
         return;
     }
-
-    let theme = &ctx.theme;
     let graph_end = paint_graph_cells(paint, area, cells, theme, base, graph_color_to_ratatui);
-    let cols = entry_columns(area, graph_end, !cells.is_empty());
+    let cols = entry_columns(area, graph_end, !cells.is_empty(), column_widths);
     paint_refs_and_subject(
         paint,
         Rect::new(cols.text_x, area.y, cols.text_width, 1),
@@ -405,8 +449,10 @@ pub(super) fn CommitEntry(
     expanded_rows: Rc<[Vec<Capsule>]>,
     selected: bool,
     dimmed: bool,
+    column_widths: ColumnWidths,
 ) -> LoomNode {
-    let ctx = use_context::<Ui>(scope).clone();
+    let column_widths = *column_widths;
+    let ctx = use_context::<Ui>(scope);
     let theme = Rc::clone(&ctx.theme);
     let branch_drawing = ctx.branch_drawing;
     let base = if *selected {
@@ -434,7 +480,7 @@ pub(super) fn CommitEntry(
                     return;
                 }
                 let head_area = Rect::new(area.x, area.y, area.width, 1);
-                paint_commit_line(paint, head_area, &commit, &cells, &ctx, base, dimmed);
+                paint_commit_line(paint, head_area, &commit, &cells, &theme, EntryStyle { base, dimmed }, column_widths);
                 for (offset, pills) in expanded_rows.iter().enumerate() {
                     let line_y = area.y + 1 + offset as u16;
                     if line_y >= area.bottom() {

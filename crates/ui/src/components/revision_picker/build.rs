@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use file_types::{CommitHash, Rev};
 
-use super::commit_entry::{Capsule, expanded_capsule_rows};
+use super::commit_entry::{Capsule, ColumnWidths, expanded_capsule_rows};
 use super::commit_graph::max_graph_width_for_pane;
 use crate::Commit;
 
@@ -53,6 +53,7 @@ pub(super) struct RevisionList {
     pub commits: Vec<Commit>,
     pub items: Vec<ListItem>,
     pub total_lines: u32,
+    pub column_widths: ColumnWidths,
 }
 
 impl RevisionList {
@@ -157,11 +158,13 @@ pub(super) fn build_list(
         } else {
             commits.extend(pool.refs.iter().cloned());
         }
+        let column_widths = ColumnWidths::from_commits(&commits);
         return RevisionList {
             candidates,
             commits,
             items,
             total_lines,
+            column_widths,
         };
     }
 
@@ -217,11 +220,13 @@ pub(super) fn build_list(
         push_unique(&mut commits, commit);
     }
 
+    let column_widths = ColumnWidths::from_commits(&commits);
     RevisionList {
         candidates,
         commits,
         items,
         total_lines,
+        column_widths,
     }
 }
 

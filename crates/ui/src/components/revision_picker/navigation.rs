@@ -631,7 +631,14 @@ pub(super) fn use_picker_navigation(
                     }
                     None => (1, false),
                 };
-                if overflow_capsule_hit(mouse.local.x, pane_width, commit, graph_end, has_graph) {
+                if overflow_capsule_hit(
+                    mouse.local.x,
+                    pane_width,
+                    commit,
+                    graph_end,
+                    has_graph,
+                    list.column_widths,
+                ) {
                     let hash = commit.hash.clone();
                     set_picker.update(|state| {
                         state.last_mouse_cell = Some(cell);
