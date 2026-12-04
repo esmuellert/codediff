@@ -21,7 +21,7 @@ fn browse_mode_renders_header_working_tree_separator_and_skips_separator_on_j_k(
         Some("changed · 6 files"),
         true,
         110,
-        10,
+        20,
     );
 
     assert!(!h.screen().join("\n").contains('›'));
@@ -593,7 +593,7 @@ fn t_key_and_overflow_pill_click_toggle_inline_tag_drawer_with_continuous_pipes_
             picking_log: Some(Rc::clone(&picking_log)),
         },
         110,
-        10,
+        20,
     );
 
     // Initially collapsed: row 3 is `top` (below Working tree + separator), row 4 is `base`.
@@ -735,4 +735,120 @@ fn capsules_render_rounded_on_truecolor_without_branch_drawing_and_bracketed_on_
     let basic_line = basic.screen_line(1);
     assert!(basic_line.contains("[main]"), "{basic_line:?}");
     assert!(basic_line.contains("[v1.0.0]"), "{basic_line:?}");
+}
+
+#[test]
+fn expanded_ref_capsules_render_all_tags_without_row_cap_and_collapse_cleanly() {
+    let mut top = commit("aa11223", &[], "release: many packages");
+    top.branches = vec!["main".to_owned()];
+    top.remotes = vec!["origin/main".to_owned()];
+    top.tags = (1..=42)
+        .map(|i| format!("@scope/pkg-{i:02}@1.0.0"))
+        .collect();
+
+    let base = commit("bb22334", &[], "chore: base");
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(vec![top, base]),
+            worktree_files: None,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Right),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        110,
+        20,
+    );
+
+    // Move to `top` (row 3) and press `t` to expand all 42 tags.
+    h.press(key!(j)).force_draw();
+    h.press(key!(t)).force_draw();
+
+    let expanded = h.screen().join("\n");
+    assert!(
+        !expanded.contains("more"),
+        "unexpected truncation pill: {expanded}"
+    );
+    for i in 1..=42 {
+        let pill = format!("\u{e0b6}@scope/pkg-{i:02}@1.0.0\u{e0b4}");
+        assert!(
+            expanded.contains(&pill),
+            "missing expanded tag pill {pill} in rendered output:\n{expanded}"
+        );
+    }
+
+    // Verify > 8 expanded rows between `top` and `base`.
+    let top_row = selected_row_containing(&mut h, "release: many packages").unwrap();
+    let base_row = (0..20)
+        .find(|&r| h.screen_line(r).contains("chore: base"))
+        .expect("base commit should be visible");
+    assert!(
+        base_row - top_row - 1 > 8,
+        "expected > 8 expanded rows, got {}",
+        base_row - top_row - 1
+    );
+
+    // Clicking an expanded drawer row collapses the entire expanded block back to 1 row.
+    h.click(6, top_row + 1).force_draw();
+    assert!(
+        h.screen_line(top_row + 1).contains("chore: base"),
+        "expected `base` immediately below collapsed `top`:\n{}",
+        h.screen().join("\n")
+    );
+
+    // Re-expand with `t` and collapse with `Esc`.
+    h.press(key!(t)).force_draw();
+    assert!(
+        h.screen_line(top_row + 1)
+            .contains("\u{e0b6}@scope/pkg-01@1.0.0\u{e0b4}"),
+        "{}",
+        h.screen().join("\n")
+    );
+    h.press(key!(esc)).force_draw();
+    assert!(
+        h.screen_line(top_row + 1).contains("chore: base"),
+        "expected `Esc` to collapse drawer back to 1 row:\n{}",
+        h.screen().join("\n")
+    );
+}
+
+#[test]
+fn expanded_oversized_single_tag_capsule_fits_on_its_own_line_with_middle_ellipsis() {
+    let long_tag = format!("@scope/{}-package@1.0.0", "very-long-name-".repeat(6));
+    let mut top = commit("aa11223", &[], "release: oversized tag");
+    top.branches = vec!["main".to_owned()];
+    top.tags = vec![long_tag.clone()];
+
+    let base = commit("bb22334", &[], "chore: base");
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(vec![top, base]),
+            worktree_files: None,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Right),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        60,
+        10,
+    );
+
+    h.press(key!(j)).force_draw();
+    h.press(key!(t)).force_draw();
+
+    // Row 4: `main`, Row 5: truncated oversized tag (not dropped by paint_expanded_line).
+    let tag_row = h.screen_line(5);
+    assert!(
+        tag_row.contains("@scope/") && tag_row.contains("\u{2026}") && tag_row.contains("@1.0.0"),
+        "oversized tag should be middle-ellipsized on its own expanded row, not dropped: {tag_row:?}"
+    );
+    assert!(
+        h.screen_line(6).contains("chore: base"),
+        "{}",
+        h.screen().join("\n")
+    );
 }

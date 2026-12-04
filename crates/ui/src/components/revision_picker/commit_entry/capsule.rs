@@ -392,8 +392,6 @@ pub(super) fn layout_entry_refs(
     (ref_capsules, pr_number, clean_subject)
 }
 
-const MAX_EXPANDED_ROWS: usize = 8;
-
 pub(super) fn overflow_capsule_at(commit: &Commit, text_budget: u16, rel_x: u16) -> bool {
     if text_budget == 0 {
         return false;
@@ -423,38 +421,27 @@ pub(in crate::components::revision_picker) fn expanded_capsule_rows(
     wrap_budget: u16,
 ) -> Vec<Vec<Capsule>> {
     let all_pills = deduplicated_refs(commit);
-    if all_pills.len() <= 1 {
+    if all_pills.len() <= 1 || wrap_budget <= 2 {
         return Vec::new();
     }
     let mut lines: Vec<Vec<Capsule>> = Vec::new();
     let mut current: Vec<Capsule> = Vec::new();
     let mut used = 0u16;
-    let mut overflow = 0usize;
 
-    for (idx, pill) in all_pills.iter().enumerate() {
-        let pill_w = 2 + cell_width(&pill.label);
+    for mut pill in all_pills {
+        let mut pill_w = 2 + cell_width(&pill.label);
+        if pill_w > wrap_budget {
+            pill.label = middle_ellipsis(&pill.label, wrap_budget.saturating_sub(2));
+            pill_w = 2 + cell_width(&pill.label);
+        }
         let gap = u16::from(!current.is_empty());
         if !current.is_empty() && used + gap + pill_w > wrap_budget {
-            if lines.len() + 1 >= MAX_EXPANDED_ROWS {
-                overflow = all_pills.len() - idx;
-                break;
-            }
             lines.push(std::mem::take(&mut current));
             used = 0;
         }
         let gap = u16::from(!current.is_empty());
         used += gap + pill_w;
-        current.push(pill.clone());
-    }
-    if overflow > 0 {
-        if current.len() > 1 {
-            current.pop();
-            overflow += 1;
-        }
-        current.push(Capsule {
-            label: format!("+{overflow} more"),
-            kind: CapsuleKind::Overflow,
-        });
+        current.push(pill);
     }
     if !current.is_empty() {
         lines.push(current);
