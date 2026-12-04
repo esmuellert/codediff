@@ -28,7 +28,7 @@ fn browse_mode_renders_header_working_tree_separator_and_skips_separator_on_j_k(
 
     let header = h.screen_line(0);
     assert!(header.starts_with("git log"), "{header:?}");
-    assert!(header.ends_with("[/] search"), "{header:?}");
+    assert!(header.ends_with("\u{e0b6}/ search\u{e0b4}"), "{header:?}");
 
     let row_wt = h.screen_line(1);
     assert!(
@@ -446,7 +446,7 @@ fn prefetched_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
     app.press(key!(g)).press(key!(enter)).force_draw();
     let header_line = app.screen_line(0);
     assert!(
-        header_line.contains(" \u{f418} main ▾ "),
+        header_line.contains("\u{f418} main ▾"),
         "expected RevisionHeader to update in 1 frame from warm cache: {header_line:?}"
     );
 }

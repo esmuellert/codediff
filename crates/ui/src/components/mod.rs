@@ -5,6 +5,7 @@ pub mod border;
 mod context;
 pub mod diff_viewer;
 pub mod explorer;
+pub mod pill;
 pub mod revision_header;
 pub mod revision_picker;
 pub mod revisions;
@@ -16,6 +17,7 @@ pub use diff_viewer::{
     DiffViewMenuProps, DiffViewer, DiffViewerProps, TerminalLine, terminal_line_pairs,
 };
 pub use explorer::{Explorer, ExplorerProps, letter};
+pub use pill::{Pill, PillFill, PillProps, PillSegment};
 pub use revision_header::{RevisionHeader, RevisionHeaderProps};
 pub use revision_picker::{RevisionPicker, RevisionPickerProps};
 pub use revisions::RevisionSide;

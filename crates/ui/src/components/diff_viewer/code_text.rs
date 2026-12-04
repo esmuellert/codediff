@@ -324,7 +324,6 @@ fn syntax_style_at(spans: &[syntax::Span], code: &Code, byte: u32) -> Style {
         None => Style::new(),
     };
     for (on, modifier) in [
-        (span.style.bold, Modifier::BOLD),
         (span.style.italic, Modifier::ITALIC),
         (span.style.underline, Modifier::UNDERLINED),
         (span.style.strikethrough, Modifier::CROSSED_OUT),

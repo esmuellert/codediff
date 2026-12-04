@@ -137,7 +137,7 @@ fn q_closes_revision_picker_when_open_without_exiting_even_from_explorer() {
     harness.press(key!(q)).force_draw();
     assert!(!harness.exiting());
     assert!(
-        !harness.screen().iter().any(|l| l.contains("[/] search")),
+        !harness.screen().iter().any(|l| l.contains("/ search")),
         "picker should be closed"
     );
 

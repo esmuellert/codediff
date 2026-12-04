@@ -2,14 +2,13 @@
 
 use std::rc::Rc;
 
-use crokey::crossterm::event::MouseButton;
-use loom::{
-    Basis, Bubble, Column, ColumnProps, Gap, GapProps, Layout, Listeners, Node as LoomNode, Row,
-    RowProps, Text, TextProps, rsx,
-};
-
 use crate::CommitScope;
+use crate::components::pill::{Pill, PillProps, PillSegment};
 use crate::theme::Theme;
+use loom::{
+    Basis, Column, ColumnProps, Gap, GapProps, Layout, Node as LoomNode, Row, RowProps, Text,
+    TextProps, rsx,
+};
 
 fn cell_width(text: &str) -> u16 {
     line_index::LineIndex::new(text, 1).width().0 as u16
@@ -53,42 +52,21 @@ fn scope_action(
     if !show {
         return LoomNode::Empty;
     }
+    let active = scope == CommitScope::All;
     let label = match scope {
-        CommitScope::Smart => "[r] smart  ",
-        CommitScope::All => "[r] all refs  ",
+        CommitScope::Smart => "smart",
+        CommitScope::All => "all refs",
     };
-    let width = cell_width(label);
-    let style = theme.normal.fg(theme.tree.previous);
-    let listeners = Listeners::new().on_mouse_down(move |mouse| {
-        if mouse.button == Some(MouseButton::Left) {
-            toggle_scope();
-            Bubble::Stop
-        } else {
-            Bubble::Continue
-        }
-    });
+    let segments: Rc<[PillSegment]> = Rc::from([
+        PillSegment::new("r ", theme.change.modified),
+        PillSegment::new(label, theme.tree.name),
+    ]);
     rsx! {
-        Row {
+        Pill {
             key: 2u32,
-            listeners,
-            layout: Layout {
-                basis: Basis::Length(width),
-                shrink: 0,
-                clip: true,
-                fill: Some(style),
-                ..Default::default()
-            },
-            ..,
-            Text {
-                text: Rc::from(label),
-                style,
-                layout: Layout {
-                    basis: Basis::Length(width),
-                    shrink: 0,
-                    ..Default::default()
-                },
-                ..
-            }
+            segments,
+            active,
+            on_click: Some(Rc::new(toggle_scope)),
         }
     }
 }
@@ -101,23 +79,40 @@ fn top_bar(
     toggle_search: impl Fn() + 'static,
 ) -> LoomNode {
     let base = theme.normal;
-    let action_text = if searching {
-        "[Esc] close"
-    } else {
-        "[/] search"
-    };
-    let action_width = cell_width(action_text);
-    let action_style = base.fg(theme.tree.previous);
     let show_scope = !searching && (width == 0 || width >= 36);
     let scope_node = scope_action(show_scope, scope, theme, toggle_scope);
-    let listeners = Listeners::new().on_mouse_down(move |mouse| {
-        if mouse.button == Some(MouseButton::Left) {
-            toggle_search();
-            Bubble::Stop
-        } else {
-            Bubble::Continue
+    let scope_gap = if show_scope {
+        rsx! {
+            Gap {
+                key: 3u32,
+                layout: Layout {
+                    basis: Basis::Length(1),
+                    shrink: 0,
+                    ..Default::default()
+                },
+                ..
+            }
         }
-    });
+    } else {
+        LoomNode::Empty
+    };
+    let (action_key, action_label) = if searching {
+        ("Esc ", "close")
+    } else {
+        ("/ ", "search")
+    };
+    let action_segments: Rc<[PillSegment]> = Rc::from([
+        PillSegment::new(action_key, theme.change.modified),
+        PillSegment::new(action_label, theme.tree.name),
+    ]);
+    let action_pill = rsx! {
+        Pill {
+            key: 4u32,
+            segments: action_segments,
+            active: searching,
+            on_click: Some(Rc::new(toggle_search)),
+        }
+    };
 
     rsx! {
         Row {
@@ -151,28 +146,8 @@ fn top_bar(
                 ..
             }
             { scope_node }
-            Row {
-                key: 3u32,
-                listeners,
-                layout: Layout {
-                    basis: Basis::Length(action_width),
-                    shrink: 0,
-                    clip: true,
-                    fill: Some(action_style),
-                    ..Default::default()
-                },
-                ..,
-                Text {
-                    text: Rc::from(action_text),
-                    style: action_style,
-                    layout: Layout {
-                        basis: Basis::Length(action_width),
-                        shrink: 0,
-                        ..Default::default()
-                    },
-                    ..
-                }
-            }
+            { scope_gap }
+            { action_pill }
         }
     }
 }

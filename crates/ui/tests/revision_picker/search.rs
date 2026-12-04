@@ -26,7 +26,7 @@ fn search_filters_into_compact_flat_list_without_pipes_and_treats_j_k_q_as_query
 
     // Click `[/] search` on the right side of header row 0 to open search.
     h.click(105, 0).force_draw();
-    assert!(h.screen_line(0).ends_with("[Esc] close"));
+    assert!(h.screen_line(0).ends_with("\u{e0b6}Esc close\u{e0b4}"));
     assert!(h.screen_line(1).contains("> Search revisions…"));
     // Empty query keeps Browse Mode continuous graph visible below search bar.
     assert!(h.screen_line(2).contains("Working tree"));
@@ -324,7 +324,7 @@ fn two_step_esc_exits_search_before_closing_picking_and_q_closes_without_exiting
 
     // First `Esc`: closes search and restores browse mode; keeps `picking` open.
     h.press(key!(esc)).force_draw();
-    assert!(h.screen_line(0).ends_with("[/] search"));
+    assert!(h.screen_line(0).ends_with("\u{e0b6}/ search\u{e0b4}"));
     assert!(h.screen_line(1).contains("Working tree"));
     assert_eq!(*picking_log.borrow(), Some(RevisionSide::Right));
     assert!(!h.exiting());
@@ -408,8 +408,8 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
     // Default scope is Smart (`[r] smart` shown in header, `stale release branch` absent).
     assert_eq!(*calls.lock().unwrap(), vec![ui::CommitScope::Smart]);
     let header0 = h.screen_line(0);
-    assert!(header0.contains("[r] smart"), "{header0:?}");
-    assert!(header0.ends_with("[/] search"), "{header0:?}");
+    assert!(header0.contains("\u{e0b6}r smart\u{e0b4}"), "{header0:?}");
+    assert!(header0.ends_with("\u{e0b6}/ search\u{e0b4}"), "{header0:?}");
     assert!(!h.screen().join("\n").contains("stale release branch"));
     assert!(selected_row_containing(&mut h, "current feature head").is_some());
 
@@ -423,7 +423,7 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
         *calls.lock().unwrap(),
         vec![ui::CommitScope::Smart, ui::CommitScope::All]
     );
-    assert!(h.screen_line(0).contains("[r] all refs"));
+    assert!(h.screen_line(0).contains("\u{e0b6}r all refs\u{e0b4}"));
     assert!(h.screen().join("\n").contains("stale release branch"));
     assert!(
         selected_row_containing(&mut h, "shared trunk base").is_some(),
@@ -437,14 +437,14 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
     h.press(key!(g)).force_draw();
     assert!(selected_row_containing(&mut h, "stale release branch").is_some());
 
-    let toggle_col = h.screen_line(0).find("[r] all refs").unwrap() as u16 + 2;
+    let toggle_col = h.screen_line(0).find("\u{e0b6}r all refs\u{e0b4}").unwrap() as u16 + 2;
     h.click(toggle_col, 0).force_draw();
     assert_eq!(
         *calls.lock().unwrap(),
         vec![ui::CommitScope::Smart, ui::CommitScope::All],
         "switching back to Smart must hit FirstPageCache in 0ms without re-querying worker"
     );
-    assert!(h.screen_line(0).contains("[r] smart"));
+    assert!(h.screen_line(0).contains("\u{e0b6}r smart\u{e0b4}"));
     assert!(!h.screen().join("\n").contains("stale release branch"));
     assert!(selected_row_containing(&mut h, "current feature head").is_some());
 
@@ -455,7 +455,7 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
         vec![ui::CommitScope::Smart, ui::CommitScope::All],
         "switching back to All must also hit FirstPageCache in 0ms"
     );
-    assert!(h.screen_line(0).contains("[r] all refs"));
+    assert!(h.screen_line(0).contains("\u{e0b6}r all refs\u{e0b4}"));
     assert!(h.screen().join("\n").contains("stale release branch"));
 
     // While typing in `/` search mode, `r` types `'r'` into query rather than toggling scope!
@@ -464,7 +464,7 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
     assert_eq!(h.screen_line(1), " > release");
     assert!(h.screen_line(2).contains("stale release branch"));
     h.press(key!(esc)).force_draw();
-    assert!(h.screen_line(0).contains("[r] all refs"));
+    assert!(h.screen_line(0).contains("\u{e0b6}r all refs\u{e0b4}"));
 }
 
 #[test]

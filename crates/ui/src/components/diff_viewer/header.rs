@@ -5,12 +5,13 @@ use std::rc::Rc;
 use file_types::{File, ViewerMode};
 use loom::{
     Basis, Bubble, Canvas, CanvasProps, Column, ColumnProps, Divider, DividerProps, Edges, Gap,
-    GapProps, Layout, Listeners, Node, Row, RowProps, Scope, SetState, Stack, StackProps, Text,
-    TextProps, component, crossterm::event::MouseButton, rsx, use_context,
+    GapProps, Layout, Listeners, Node, Row, RowProps, Scope, SetState, Stack, StackProps,
+    component, crossterm::event::MouseButton, rsx, use_context,
 };
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 
 use crate::components::context::{DirectorySelection, Ui};
+use crate::components::pill::{Pill, PillProps, PillSegment};
 use crate::theme::{Theme, icon};
 
 const MENU_INNER_WIDTH: u16 = 22;
@@ -35,55 +36,19 @@ fn truncate(text: &str, cells: u16) -> String {
     out
 }
 
-fn trigger_style(theme: &Theme, open: bool) -> Style {
-    if open {
-        let mut style = theme
-            .normal
-            .patch(theme.cursor_line)
-            .fg(theme.tree.name)
-            .add_modifier(Modifier::UNDERLINED);
-        if let Some(colour) = theme.border_focused.fg {
-            style = style.underline_color(colour);
-        }
-        style
-    } else {
-        theme.normal.fg(theme.tree.previous)
-    }
-}
-
 fn trigger_button(open: bool, theme: &Theme, set_menu_open: SetState<bool>) -> Node {
-    let text = " View ▾ ";
-    let width = cell_width(text);
-    let style = trigger_style(theme, open);
-    let listeners = Listeners::new().on_mouse_down(move |mouse| {
-        if mouse.button == Some(MouseButton::Left) {
-            set_menu_open.update(|open| *open = !*open);
-            Bubble::Stop
-        } else {
-            Bubble::Continue
-        }
-    });
+    let segments: Rc<[PillSegment]> = Rc::from([
+        PillSegment::new("View", theme.tree.name),
+        PillSegment::new(" ▾", theme.tree.previous),
+    ]);
     rsx! {
-        Row {
+        Pill {
             key: 2u32,
-            listeners,
-            layout: Layout {
-                basis: Basis::Length(width),
-                shrink: 0,
-                fill: Some(style),
-                ..Default::default()
-            },
-            ..,
-            Text {
-                text: Rc::from(text),
-                style,
-                layout: Layout {
-                    basis: Basis::Length(width),
-                    shrink: 0,
-                    ..Default::default()
-                },
-                ..
-            }
+            segments,
+            active: open,
+            on_click: Some(Rc::new(move || {
+                set_menu_open.update(|open| *open = !*open);
+            })),
         }
     }
 }

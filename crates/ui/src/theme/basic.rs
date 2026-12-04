@@ -133,11 +133,8 @@ pub const DARK: Theme = Theme {
     divider: Style::new().fg(Color::DarkGray).bg(Color::Reset),
 
     status: Style::new().fg(Color::Black).bg(Color::Gray),
-    status_path: Style::new().add_modifier(Modifier::BOLD),
-    warning: Style::new()
-        .fg(Color::Red)
-        .add_modifier(Modifier::BOLD)
-        .add_modifier(Modifier::REVERSED),
+    status_path: Style::new(),
+    warning: Style::new().fg(Color::Red).add_modifier(Modifier::REVERSED),
 
     selection: over(cube::DARK_BLUE),
 
@@ -169,11 +166,8 @@ pub const LIGHT: Theme = Theme {
     divider: Style::new().fg(Color::Gray).bg(Color::Reset),
 
     status: Style::new().fg(Color::White).bg(Color::DarkGray),
-    status_path: Style::new().add_modifier(Modifier::BOLD),
-    warning: Style::new()
-        .fg(Color::Red)
-        .add_modifier(Modifier::BOLD)
-        .add_modifier(Modifier::REVERSED),
+    status_path: Style::new(),
+    warning: Style::new().fg(Color::Red).add_modifier(Modifier::REVERSED),
 
     selection: over(cube::PALE_BLUE),
 

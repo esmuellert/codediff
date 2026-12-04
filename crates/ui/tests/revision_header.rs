@@ -142,13 +142,16 @@ fn worktree_renders_from_to_semantic_icons_repo_branch_and_hides_swap() {
     let mut harness = mount(RevisionRange::Worktree, None, 110);
     let line = harness.screen_line(0);
     assert!(line.contains(" From "), "{line:?}");
-    assert!(line.contains(" \u{f418} main ▾ "), "{line:?}");
+    assert!(line.contains("\u{e0b6}\u{f418} main ▾\u{e0b4}"), "{line:?}");
     assert!(
         !line.contains("6152138"),
         "named branch should not append commit hash: {line:?}"
     );
     assert!(line.contains("  to  "), "{line:?}");
-    assert!(line.contains(" \u{e5fe} Working tree ▾ "), "{line:?}");
+    assert!(
+        line.contains("\u{e0b6}\u{e5fe} Working tree ▾\u{e0b4}"),
+        "{line:?}"
+    );
     assert!(!line.contains("⇄"), "worktree must hide swap: {line:?}");
     assert!(line.contains("codediff  \u{f418} main"), "{line:?}");
     assert!(
@@ -175,10 +178,16 @@ fn between_and_merge_base_render_tag_and_commit_icons_and_swap() {
         110,
     );
     let before = harness.screen_line(0);
-    assert!(before.contains(" \u{f412} v0.29.0 ▾ "), "{before:?}");
+    assert!(
+        before.contains("\u{e0b6}\u{f412} v0.29.0 ▾\u{e0b4}"),
+        "{before:?}"
+    );
     assert!(before.contains("  to  "), "{before:?}");
-    assert!(before.contains(" \u{f417} deadbee ▾ "), "{before:?}");
-    assert!(before.contains(" ⇄ "), "{before:?}");
+    assert!(
+        before.contains("\u{e0b6}\u{f417} deadbee ▾\u{e0b4}"),
+        "{before:?}"
+    );
+    assert!(before.contains(" \u{e0b6}⇄ \u{e0b4}"), "{before:?}");
     harness.click(col_of(&before, "⇄"), 0);
     support::fake_services::wait_pool(&pool, &mut harness);
     let after = harness.screen_line(0);
@@ -194,9 +203,15 @@ fn between_and_merge_base_render_tag_and_commit_icons_and_swap() {
     );
     let mb_line = merge_base.screen_line(0);
     assert!(mb_line.contains(" ... "), "{mb_line:?}");
-    assert!(mb_line.contains(" \u{f412} v0.29.0 ▾ "), "{mb_line:?}");
-    assert!(mb_line.contains(" \u{f418} main ▾ "), "{mb_line:?}");
-    assert!(mb_line.contains(" ⇄ "), "{mb_line:?}");
+    assert!(
+        mb_line.contains("\u{e0b6}\u{f412} v0.29.0 ▾\u{e0b4}"),
+        "{mb_line:?}"
+    );
+    assert!(
+        mb_line.contains("\u{e0b6}\u{f418} main ▾\u{e0b4}"),
+        "{mb_line:?}"
+    );
+    assert!(mb_line.contains(" \u{e0b6}⇄ \u{e0b4}"), "{mb_line:?}");
 }
 
 #[test]
@@ -212,7 +227,13 @@ fn clicking_pills_toggles_active_highlight() {
 
     harness.click(left_col, 0);
     assert!(
-        harness
+        !harness
+            .style_at(left_col, 0)
+            .add_modifier
+            .contains(Modifier::BOLD)
+    );
+    assert!(
+        !harness
             .style_at(left_col, 0)
             .add_modifier
             .contains(Modifier::UNDERLINED)
@@ -222,7 +243,7 @@ fn clicking_pills_toggles_active_highlight() {
         !harness
             .style_at(right_col, 0)
             .add_modifier
-            .contains(Modifier::UNDERLINED)
+            .contains(Modifier::BOLD)
     );
 
     harness.click(right_col, 0);
@@ -230,10 +251,16 @@ fn clicking_pills_toggles_active_highlight() {
         !harness
             .style_at(left_col, 0)
             .add_modifier
-            .contains(Modifier::UNDERLINED)
+            .contains(Modifier::BOLD)
     );
     assert!(
-        harness
+        !harness
+            .style_at(right_col, 0)
+            .add_modifier
+            .contains(Modifier::BOLD)
+    );
+    assert!(
+        !harness
             .style_at(right_col, 0)
             .add_modifier
             .contains(Modifier::UNDERLINED)
@@ -245,8 +272,11 @@ fn clicking_pills_toggles_active_highlight() {
 fn narrow_width_hides_repo_and_branch_cleanly_without_clipping_endpoints() {
     let mut harness = mount(RevisionRange::Worktree, None, 48);
     let line = harness.screen_line(0);
-    assert!(line.contains(" \u{f418} main ▾ "), "{line:?}");
-    assert!(line.contains(" \u{e5fe} Working tree ▾"), "{line:?}");
+    assert!(line.contains("\u{e0b6}\u{f418} main ▾\u{e0b4}"), "{line:?}");
+    assert!(
+        line.contains("\u{e0b6}\u{e5fe} Working tree ▾\u{e0b4}"),
+        "{line:?}"
+    );
     assert!(!line.contains("codediff"), "{line:?}");
 }
 
@@ -298,7 +328,13 @@ fn resolves_old_tag_and_branch_beyond_first_five_hundred_commits() {
         120,
     );
     let line = harness.screen_line(0);
-    assert!(line.contains(" \u{f412} v0.1.0 ▾ "), "{line:?}");
-    assert!(line.contains(" \u{f418} release/legacy ▾ "), "{line:?}");
+    assert!(
+        line.contains("\u{e0b6}\u{f412} v0.1.0 ▾\u{e0b4}"),
+        "{line:?}"
+    );
+    assert!(
+        line.contains("\u{e0b6}\u{f418} release/legacy ▾\u{e0b4}"),
+        "{line:?}"
+    );
     assert!(line.contains("codediff  \u{f418} main"), "{line:?}");
 }

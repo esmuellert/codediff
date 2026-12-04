@@ -550,7 +550,7 @@ fn search_mode_treats_p_and_backspace_as_query_edits_without_jumping() {
     assert_eq!(h.screen_line(1), " > Search revisions…");
     // Extra Backspace on empty search query stays in search mode without popping jump_stack!
     h.press(key!(backspace)).force_draw();
-    assert!(h.screen_line(0).ends_with("[Esc] close"));
+    assert!(h.screen_line(0).ends_with("\u{e0b6}Esc close\u{e0b4}"));
     assert!(selected_row_containing(&mut h, "91dba92").is_some());
 
     // Exit search with `Esc`, then `Backspace` in browse mode pops `jump_stack` back to `fb0d76c`!
