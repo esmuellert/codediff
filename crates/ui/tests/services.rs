@@ -17,7 +17,7 @@ use loom::testing::Harness;
 use loom::{Column, Node, Resolver, Scope, component, promise, rsx, use_effect};
 use syntax::Span;
 use ui::Theme;
-use ui::components::diff_viewer::DiffViewer;
+use ui::components::diff_viewer::{DiffViewer, DiffViewerProps};
 use ui::components::{Context, Ui, UiProps};
 use ui::services::{DiffService, SyntaxService, VcsService, WatcherService, WorkPool};
 use vcs::RevisionRange;
@@ -317,7 +317,9 @@ fn ViewerHarnessHost(
     syntax: Rc<SyntaxService>,
     watcher: Rc<WatcherService>,
 ) -> Node {
-    let _ = scope;
+    let (viewer_mode, set_viewer_mode) =
+        loom::use_state(scope, || file_types::ViewerMode::SideBySide);
+    let (wrap, set_wrap) = loom::use_state(scope, || true);
     rsx! {
         Ui {
             value: Context {
@@ -328,7 +330,7 @@ fn ViewerHarnessHost(
                 watcher: Some(Rc::clone(watcher)),
                 ..Context::default()
             },
-            DiffViewer {}
+            DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap }
         }
     }
 }

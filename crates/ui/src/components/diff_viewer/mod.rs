@@ -38,7 +38,6 @@ use loom::{
 };
 
 use super::context::{Ui, directory_key};
-use crate::keybindings::Action;
 use crate::services::DiffService;
 
 /// The semantic screen position shared by a file's layouts.
@@ -75,28 +74,10 @@ fn sync_active_scroll_position(
     *active_key.current() = current_key;
 }
 
-fn viewer_mode_listener(
-    scope: &mut Scope,
-    is_diff: bool,
-    handle_toggles_locally: bool,
-    menu_open: bool,
-    set_menu_open: SetState<bool>,
-    set_viewer_mode: SetState<ViewerMode>,
-    set_wrap: SetState<bool>,
-) -> Listeners {
-    let keybindings = use_context::<Ui>(scope).keybindings;
+fn viewer_mode_listener(menu_open: bool, set_menu_open: SetState<bool>) -> Listeners {
     Listeners::new().on_key(move |key| {
         if menu_open && key == loom::crokey::key!(esc) {
             set_menu_open.set(false);
-            Bubble::Stop
-        } else if handle_toggles_locally
-            && is_diff
-            && keybindings.matches(Action::ToggleViewerMode, key)
-        {
-            set_viewer_mode(&|viewer_mode| viewer_mode.other());
-            Bubble::Stop
-        } else if handle_toggles_locally && keybindings.matches(Action::ToggleWrap, key) {
-            set_wrap(&|wrap| !wrap);
             Bubble::Stop
         } else {
             Bubble::Continue
@@ -105,8 +86,18 @@ fn viewer_mode_listener(
 }
 
 #[component]
-pub fn DiffViewer(scope: &mut Scope) -> Node {
+pub fn DiffViewer(
+    scope: &mut Scope,
+    viewer_mode: ViewerMode,
+    set_viewer_mode: SetState<ViewerMode>,
+    wrap: bool,
+    set_wrap: SetState<bool>,
+) -> Node {
     let ctx = use_context::<Ui>(scope);
+    let viewer_mode = *viewer_mode;
+    let set_viewer_mode = *set_viewer_mode;
+    let wrap = *wrap;
+    let set_wrap = *set_wrap;
     let loaded = DiffService::use_file_diff(
         scope,
         ctx.diff.as_ref(),
@@ -117,25 +108,6 @@ pub fn DiffViewer(scope: &mut Scope) -> Node {
         .as_ref()
         .and_then(|result| result.as_ref().ok())
         .map(Arc::clone);
-    let (local_viewer_mode, set_local_viewer_mode) =
-        use_state(scope, || match ctx.config.ui.viewer_mode {
-            config::ViewerMode::SideBySide => ViewerMode::SideBySide,
-            config::ViewerMode::Inline => ViewerMode::Inline,
-        });
-    let (local_wrap, set_local_wrap) = use_state(scope, || ctx.config.ui.wrap);
-    let handle_toggles_locally = ctx.set_viewer_mode.is_none();
-    let viewer_mode = if ctx.set_viewer_mode.is_some() {
-        ctx.viewer_mode
-    } else {
-        local_viewer_mode
-    };
-    let set_viewer_mode = ctx.set_viewer_mode.unwrap_or(set_local_viewer_mode);
-    let wrap = if ctx.set_wrap.is_some() {
-        ctx.wrap
-    } else {
-        local_wrap
-    };
-    let set_wrap = ctx.set_wrap.unwrap_or(set_local_wrap);
     let (menu_open, set_menu_open) = use_state(scope, || false);
     let has_selection = ctx.directory.is_some() || ctx.file.is_some();
     if !has_selection && menu_open {
@@ -151,18 +123,8 @@ pub fn DiffViewer(scope: &mut Scope) -> Node {
         content.as_deref(),
     );
 
-    let is_diff =
-        ctx.directory.is_some() || matches!(content.as_deref(), Some(DiffContent::Diff(_)));
     let menu_visible = has_selection && menu_open;
-    let toggle = viewer_mode_listener(
-        scope,
-        is_diff,
-        handle_toggles_locally,
-        menu_visible,
-        set_menu_open,
-        set_viewer_mode,
-        set_wrap,
-    );
+    let toggle = viewer_mode_listener(menu_visible, set_menu_open);
 
     let theme = *ctx.theme;
     let message = |text: String| {

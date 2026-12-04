@@ -12,7 +12,7 @@ use loom::{
 use ui::components::border::{Border, BorderProps};
 use ui::components::diff_viewer::{
     DiffCard, DiffCardProps, DiffCards, DiffCardsProps, DiffViewer, DiffViewerContainer,
-    DiffViewerContainerProps, ScrollPosition,
+    DiffViewerContainerProps, DiffViewerProps, ScrollPosition,
 };
 use ui::components::explorer::Explorer;
 use ui::components::revision_header::RevisionHeader;
@@ -83,6 +83,9 @@ pub(super) fn StoryPreview(
     let theme = *context.theme;
     let content = content.as_ref().cloned();
     let scroll_position = use_ref(scope, ScrollPosition::default);
+    let (viewer_mode, set_viewer_mode) =
+        loom::use_state(scope, || file_types::ViewerMode::SideBySide);
+    let (wrap, set_wrap) = loom::use_state(scope, || true);
     let shortcuts = if navigate.is_some() {
         vec![
             Shortcut {
@@ -113,7 +116,9 @@ pub(super) fn StoryPreview(
         }]
     };
     let body = match definition.component {
-        StoryComponent::Welcome => rsx! { DiffViewer {} },
+        StoryComponent::Welcome => {
+            rsx! { DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap } }
+        }
         StoryComponent::Explorer => rsx! { Explorer {} },
         StoryComponent::ExplorerCards => rsx! {
             Row {
@@ -125,7 +130,7 @@ pub(super) fn StoryPreview(
                 }
                 Border {
                     layout: Layout { grow: 1, ..Default::default() },
-                    DiffViewer {}
+                    DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap }
                 }
             }
         },

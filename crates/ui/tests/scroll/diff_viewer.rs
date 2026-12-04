@@ -3,7 +3,10 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 
 use loom::testing::Harness;
-use loom::{Layout, Node, Row, RowProps, Scope, component, rsx};
+use loom::{
+    Bubble, Column, ColumnProps, Layout, Listeners, Node, Row, RowProps, Scope, component, rsx,
+    use_state,
+};
 use ui::Theme;
 use ui::components::diff_viewer::{DiffViewer, DiffViewerProps};
 use ui::components::{Context, Explorer, Ui, UiProps};
@@ -48,6 +51,37 @@ fn with_response(file: file_types::File, content: diff::DiffContent) -> Harness 
     with_response_at(file, content, 60, 10)
 }
 
+#[component]
+fn TestDiffViewerHost(scope: &mut Scope, context: Context) -> Node {
+    let (viewer_mode, set_viewer_mode) = use_state(scope, || match context.config.ui.viewer_mode {
+        config::ViewerMode::SideBySide => file_types::ViewerMode::SideBySide,
+        config::ViewerMode::Inline => file_types::ViewerMode::Inline,
+    });
+    let (wrap, set_wrap) = use_state(scope, || context.config.ui.wrap);
+    let keys = Listeners::new().on_key(move |k| {
+        if k == crokey::key!(t) {
+            set_viewer_mode.update(|mode| *mode = mode.other());
+            Bubble::Stop
+        } else if k == crokey::key!(w) {
+            set_wrap.update(|wrapped| *wrapped = !*wrapped);
+            Bubble::Stop
+        } else {
+            Bubble::Continue
+        }
+    });
+    rsx! {
+        Ui {
+            value: context.clone(),
+            Column {
+                listeners: keys,
+                layout: Layout { grow: 1, ..Default::default() },
+                ..,
+                DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap }
+            }
+        }
+    }
+}
+
 fn with_response_at(
     file: file_types::File,
     content: diff::DiffContent,
@@ -55,13 +89,18 @@ fn with_response_at(
     height: u16,
 ) -> Harness {
     let (diff, pool) = fake_diff(vec![content]);
-    let mut harness =
-        Harness::new::<DiffViewer>(DiffViewerProps {}, width, height).provide::<Ui>(Context {
-            theme: Rc::new(Theme::DARK),
-            file: Some(Rc::new(file)),
-            diff: Some(diff.clone()),
-            ..Context::default()
-        });
+    let mut harness = Harness::new::<TestDiffViewerHost>(
+        TestDiffViewerHostProps {
+            context: Context {
+                theme: Rc::new(Theme::DARK),
+                file: Some(Rc::new(file)),
+                diff: Some(diff.clone()),
+                ..Context::default()
+            },
+        },
+        width,
+        height,
+    );
     wait_pool(&pool, &mut harness);
     harness
 }
@@ -73,7 +112,8 @@ fn ViewerHost(
     diff: Rc<DiffService>,
     watcher: Rc<WatcherService>,
 ) -> Node {
-    let _ = scope;
+    let (viewer_mode, set_viewer_mode) = use_state(scope, || file_types::ViewerMode::SideBySide);
+    let (wrap, set_wrap) = use_state(scope, || true);
     rsx! {
         Ui {
             value: Context {
@@ -83,7 +123,7 @@ fn ViewerHost(
                 watcher: Some(Rc::clone(watcher)),
                 ..Context::default()
             },
-            DiffViewer {}
+            DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap }
         }
     }
 }
@@ -95,7 +135,8 @@ fn ExplorerAndViewerHost(
     diff: Rc<DiffService>,
     watcher: Rc<WatcherService>,
 ) -> Node {
-    let _ = scope;
+    let (viewer_mode, set_viewer_mode) = use_state(scope, || file_types::ViewerMode::SideBySide);
+    let (wrap, set_wrap) = use_state(scope, || true);
     rsx! {
         Ui {
             value: Context {
@@ -109,7 +150,7 @@ fn ExplorerAndViewerHost(
                 layout: Layout { grow: 1, ..Default::default() },
                 ..,
                 Explorer {}
-                DiffViewer {}
+                DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap }
             }
         }
     }
@@ -117,11 +158,16 @@ fn ExplorerAndViewerHost(
 
 #[test]
 fn no_file_shows_welcome() {
-    let mut harness =
-        Harness::new::<DiffViewer>(DiffViewerProps {}, 60, 10).provide::<Ui>(Context {
-            theme: Rc::new(Theme::DARK),
-            ..Context::default()
-        });
+    let mut harness = Harness::new::<TestDiffViewerHost>(
+        TestDiffViewerHostProps {
+            context: Context {
+                theme: Rc::new(Theme::DARK),
+                ..Context::default()
+            },
+        },
+        60,
+        10,
+    );
     let text = harness.screen().join("\n");
 
     assert!(text.contains("Select a file"), "got {text:?}");
@@ -131,13 +177,18 @@ fn no_file_shows_welcome() {
 fn a_file_that_cannot_be_read_says_why() {
     let selected = file("selected.rs");
     let (diff, pool) = fake_diff(Vec::new());
-    let mut harness =
-        Harness::new::<DiffViewer>(DiffViewerProps {}, 60, 10).provide::<Ui>(Context {
-            theme: Rc::new(Theme::DARK),
-            file: Some(Rc::new(selected)),
-            diff: Some(diff.clone()),
-            ..Context::default()
-        });
+    let mut harness = Harness::new::<TestDiffViewerHost>(
+        TestDiffViewerHostProps {
+            context: Context {
+                theme: Rc::new(Theme::DARK),
+                file: Some(Rc::new(selected)),
+                diff: Some(diff.clone()),
+                ..Context::default()
+            },
+        },
+        60,
+        10,
+    );
     wait_pool(&pool, &mut harness);
 
     assert!(

@@ -8,7 +8,7 @@ use loom::testing::Harness;
 use loom::{Basis, Layout, Row, RowProps, Scope, component, rsx, use_state};
 use ui::Theme;
 use ui::components::border::{Border, BorderProps};
-use ui::components::diff_viewer::DiffViewer;
+use ui::components::diff_viewer::{DiffViewer, DiffViewerProps};
 use ui::components::explorer::Explorer;
 use ui::components::{Context, DirectorySelection, Ui, UiProps};
 use ui::services::{DiffService, WorkPool};
@@ -40,11 +40,29 @@ fn single_file(file: File, lines: &[&str]) -> diff::DiffContent {
 }
 
 #[component]
-fn SelectedDiffHost(_scope: &mut Scope, context: Context) -> loom::Node {
+fn SelectedDiffHost(scope: &mut Scope, context: Context) -> loom::Node {
+    let (viewer_mode, set_viewer_mode) = use_state(scope, || file_types::ViewerMode::SideBySide);
+    let (wrap, set_wrap) = use_state(scope, || context.config.ui.wrap);
+    let keys = loom::Listeners::new().on_key(move |k| {
+        if k == loom::crokey::key!(t) {
+            set_viewer_mode.update(|mode| *mode = mode.other());
+            loom::Bubble::Stop
+        } else if k == loom::crokey::key!(w) {
+            set_wrap.update(|wrapped| *wrapped = !*wrapped);
+            loom::Bubble::Stop
+        } else {
+            loom::Bubble::Continue
+        }
+    });
     rsx! {
         Ui {
             value: context.clone(),
-            DiffViewer {}
+            loom::Column {
+                listeners: keys,
+                layout: Layout { grow: 1, ..Default::default() },
+                ..,
+                DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap }
+            }
         }
     }
 }
@@ -58,6 +76,8 @@ fn ExplorerDiffHost(
 ) -> loom::Node {
     let (file, set_file) = use_state(scope, || None::<Rc<File>>);
     let (directory, set_directory) = use_state(scope, || None::<Rc<DirectorySelection>>);
+    let (viewer_mode, set_viewer_mode) = use_state(scope, || file_types::ViewerMode::SideBySide);
+    let (wrap, set_wrap) = use_state(scope, || true);
     rsx! {
         Ui {
             value: Context {
@@ -80,7 +100,7 @@ fn ExplorerDiffHost(
                 }
                 Border {
                     layout: Layout { grow: 1, ..Default::default() },
-                    DiffViewer {}
+                    DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap }
                 }
             }
         }

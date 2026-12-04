@@ -6,7 +6,7 @@ use std::sync::Arc;
 use loom::testing::Harness;
 use loom::{Layout, Node, Row, RowProps, Scope, component, rsx};
 use ui::Theme;
-use ui::components::diff_viewer::DiffViewer;
+use ui::components::diff_viewer::{DiffViewer, DiffViewerProps};
 use ui::components::{Context, Explorer, Ui, UiProps};
 use ui::services::{DiffService, VcsService, WatcherService, WorkPool};
 
@@ -47,6 +47,9 @@ fn ReviewHost(
     initial_file: Rc<file_types::File>,
 ) -> Node {
     let initial_file = Rc::clone(initial_file);
+    let (viewer_mode, set_viewer_mode) =
+        loom::use_state(scope, || file_types::ViewerMode::SideBySide);
+    let (wrap, set_wrap) = loom::use_state(scope, || true);
     let (file, set_file) = loom::use_state(scope, || Some(initial_file));
     rsx! {
         Ui {
@@ -63,7 +66,7 @@ fn ReviewHost(
                 layout: Layout { grow: 1, ..Layout::default() },
                 ..,
                 Explorer {}
-                DiffViewer {}
+                DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap }
             }
         }
     }

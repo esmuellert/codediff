@@ -6,8 +6,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use diff::DiffContent;
+use file_types::ViewerMode;
 use file_types::{CommitHash, File, RepoPath, Revs, Stats};
 use loom::testing::Harness;
+use loom::use_state;
 use loom::{Node, Scope, component, crokey, rsx};
 use ui::Theme;
 use ui::components::diff_viewer::{DiffViewer, DiffViewerProps};
@@ -58,22 +60,29 @@ fn find_in_screen(screen: &[String], label: &str) -> (u16, u16) {
 }
 
 #[component]
-fn ViewerHost(_scope: &mut Scope, context: Context) -> Node {
+fn ViewerHost(scope: &mut Scope, context: Context) -> Node {
+    let (viewer_mode, set_viewer_mode) = use_state(scope, || ViewerMode::SideBySide);
+    let (wrap, set_wrap) = use_state(scope, || true);
     rsx! {
         Ui {
             value: context.clone(),
-            DiffViewer {}
+            DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap }
         }
     }
 }
 
 #[test]
 fn welcome_hides_the_header_and_selected_file_opens_floating_menu_without_shifting_diff_rows() {
-    let mut welcome =
-        Harness::new::<DiffViewer>(DiffViewerProps {}, 90, 12).provide::<Ui>(Context {
-            theme: Rc::new(Theme::DARK),
-            ..Context::default()
-        });
+    let mut welcome = Harness::new::<ViewerHost>(
+        ViewerHostProps {
+            context: Context {
+                theme: Rc::new(Theme::DARK),
+                ..Context::default()
+            },
+        },
+        90,
+        12,
+    );
     let welcome_screen = welcome.screen();
     assert!(
         welcome_screen.join("\n").contains("Select a file"),
