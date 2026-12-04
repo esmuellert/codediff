@@ -175,16 +175,17 @@ pub fn subscribe(
     let watcher = Arc::new(Mutex::new(watcher));
     let worker_watcher = Arc::downgrade(&watcher);
 
-    let mut filter_context = Context {
-        repo_root: repo_root.clone(),
-        worktree_git_dir: worktree_git_dir.clone(),
-        common_git_dir: common_git_dir.clone(),
-        ignorer: ignore_rules::build_matcher(&repo_root, &common_git_dir),
-    };
-
     let _worker = thread::Builder::new()
         .name("watcher-events".to_owned())
         .spawn(move || {
+            // Build ignore rules on the worker thread so large repos do not stall startup.
+            let mut filter_context = Context {
+                ignorer: ignore_rules::build_matcher(&repo_root, &common_git_dir),
+                repo_root,
+                worktree_git_dir,
+                common_git_dir,
+            };
+
             while let Ok(first_event) = event_receiver.recv() {
                 let (mut batch, queue_disconnected) =
                     collect_batch(&event_receiver, first_event, &filter_context, &watch_scope);
@@ -194,11 +195,17 @@ pub fn subscribe(
                     batch.invalidate_all();
                 }
                 if batch.reload_ignore_rules {
-                    filter_context.ignorer =
-                        ignore_rules::build_matcher(&repo_root, &common_git_dir);
+                    filter_context.ignorer = ignore_rules::build_matcher(
+                        &filter_context.repo_root,
+                        &filter_context.common_git_dir,
+                    );
                 }
                 if batch.recompute_scope {
-                    let next_scope = scope::compute(&repo_root, &worktree_git_dir, &common_git_dir);
+                    let next_scope = scope::compute(
+                        &filter_context.repo_root,
+                        &filter_context.worktree_git_dir,
+                        &filter_context.common_git_dir,
+                    );
                     let Some(watcher) = worker_watcher.upgrade() else {
                         break;
                     };
