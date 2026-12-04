@@ -691,3 +691,48 @@ fn wide_pane_preserves_full_long_branch_and_tag_capsules_without_truncation() {
     assert!(line.contains("\u{e0b6}#4201\u{e0b4}"), "{line:?}");
     assert!(line.contains("[ui] preserve full branch"), "{line:?}");
 }
+
+#[test]
+fn capsules_render_rounded_on_truecolor_without_branch_drawing_and_bracketed_on_basic_theme() {
+    let mut head = commit("aaaaaaa", &["bbbbbbb"], "feat: capsule rendering");
+    head.current = true;
+    head.branches = vec!["main".to_owned()];
+    head.tags = vec!["v1.0.0".to_owned()];
+    let base = commit("bbbbbbb", &[], "chore: init");
+
+    let mut rgb_no_branch = mount_picker(
+        PickerFixture {
+            commits: Rc::new(vec![head.clone(), base.clone()]),
+            worktree_files: None,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Left),
+            theme: Theme::DARK,
+            branch_drawing: false,
+            range_log: None,
+            picking_log: None,
+        },
+        100,
+        8,
+    );
+    let rgb_line = rgb_no_branch.screen_line(1);
+    assert!(rgb_line.contains("\u{e0b6}main\u{e0b4}"), "{rgb_line:?}");
+    assert!(rgb_line.contains("\u{e0b6}v1.0.0\u{e0b4}"), "{rgb_line:?}");
+
+    let mut basic = mount_picker(
+        PickerFixture {
+            commits: Rc::new(vec![head, base]),
+            worktree_files: None,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Left),
+            theme: Theme::named("basic-dark").expect("basic-dark theme"),
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        100,
+        8,
+    );
+    let basic_line = basic.screen_line(1);
+    assert!(basic_line.contains("[main]"), "{basic_line:?}");
+    assert!(basic_line.contains("[v1.0.0]"), "{basic_line:?}");
+}

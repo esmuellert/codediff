@@ -204,7 +204,6 @@ fn paint_refs_and_subject(
     theme: &Theme,
     base: Style,
     dimmed: bool,
-    branch_drawing: bool,
 ) {
     let (x, y, budget) = (area.x, area.y, area.width);
     if budget == 0 {
@@ -234,7 +233,6 @@ fn paint_refs_and_subject(
                 theme,
                 base,
                 dimmed,
-                branch_drawing,
             );
             col += written;
             used += written;
@@ -260,7 +258,6 @@ fn paint_refs_and_subject(
                 theme,
                 base,
                 dimmed,
-                branch_drawing,
             );
             col += written;
             used += written;
@@ -352,7 +349,6 @@ fn paint_commit_line(
         theme,
         base,
         dimmed,
-        ctx.branch_drawing,
     );
 
     let now_ts = now_unix_timestamp();
@@ -401,7 +397,6 @@ fn paint_expanded_line(
     pills: &[Capsule],
     theme: &Theme,
     dimmed: bool,
-    branch_drawing: bool,
 ) {
     let base = theme.normal;
     fill_line_background(paint, area, base);
@@ -435,7 +430,6 @@ fn paint_expanded_line(
             theme,
             base,
             dimmed,
-            branch_drawing,
         );
     }
 }
@@ -454,7 +448,6 @@ pub(super) fn CommitEntry(
     let column_widths = *column_widths;
     let ctx = use_context::<Ui>(scope);
     let theme = Rc::clone(&ctx.theme);
-    let branch_drawing = ctx.branch_drawing;
     let base = if *selected {
         theme.normal.patch(theme.cursor_line)
     } else {
@@ -493,7 +486,6 @@ pub(super) fn CommitEntry(
                         pills,
                         &theme,
                         dimmed,
-                        branch_drawing,
                     );
                 }
             }),
