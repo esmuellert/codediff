@@ -32,8 +32,8 @@ fn terminal() {
         None => "unknown".to_owned(),
     };
     let truecolor = match probed.truecolor {
-        Some(true) => "yes (XTGETTCAP)",
-        Some(false) => "no (XTGETTCAP)",
+        Some(true) => "yes",
+        Some(false) => "no",
         None if probed.background.is_some() => "inferred (OSC 11)",
         None => "unprobed",
     };

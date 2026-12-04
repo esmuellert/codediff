@@ -10,7 +10,7 @@ use loom::{
 
 use super::border::{Border, BorderProps};
 use super::context::{Context, DirectorySelection, Ui, UiProps};
-use super::diff_viewer::DiffViewer;
+use super::diff_viewer::{DiffViewer, DiffViewerProps};
 use super::explorer::Explorer;
 use super::revision_header::RevisionHeader;
 use super::revision_picker::RevisionPicker;
@@ -18,13 +18,14 @@ use super::revisions::RevisionSide;
 use crate::RevisionRange;
 use crate::keybindings::{Action, KeyMap};
 use crate::services::{DiffService, SyntaxService, VcsService, WatcherService};
-use crate::theme::{Theme, cached_branch_drawing};
+use crate::theme::{Theme, cached_branch_drawing, cached_probe};
 
 fn configured_theme(name: &str) -> Theme {
+    let auto_theme = || Theme::resolve(cached_probe(), |key| std::env::var(key).ok());
     if name == "auto" {
-        return Theme::from_environment();
+        return auto_theme();
     }
-    Theme::named(name).unwrap_or_else(Theme::from_environment)
+    Theme::named(name).unwrap_or_else(auto_theme)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -109,7 +110,7 @@ pub fn App(
 
     let right_pane = match picking {
         Some(side) => rsx! { RevisionPicker { key: side as u32 } },
-        None => rsx! { DiffViewer {} },
+        None => rsx! { DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap } },
     };
 
     rsx! {
@@ -119,10 +120,6 @@ pub fn App(
                 keybindings: Rc::clone(keybindings),
                 theme,
                 branch_drawing,
-                viewer_mode,
-                set_viewer_mode: Some(set_viewer_mode),
-                wrap,
-                set_wrap: Some(set_wrap),
                 repo_name: repo_name.clone(),
                 revision_range,
                 set_revision_range: Some(set_revision_range),

@@ -498,6 +498,7 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
                             expanded_rows: Rc::clone(expanded_rows),
                             selected: *candidate_index == active_selected,
                             dimmed,
+                            column_widths: list.column_widths,
                         }
                     }
                 }

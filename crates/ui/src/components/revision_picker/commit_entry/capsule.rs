@@ -269,14 +269,12 @@ pub(super) fn paint_capsule(
     theme: &Theme,
     base: Style,
     dimmed: bool,
-    branch_drawing: bool,
 ) -> u16 {
     let (x, y) = (area.x, area.y);
     let fg_color = capsule.color(theme);
     let label_w = cell_width(&capsule.label);
-    if branch_drawing
-        && let (Some(Color::Rgb(fr, fg_g, fb)), Some(Color::Rgb(br, bg_g, bb))) =
-            (Some(fg_color), base.bg.or(theme.normal.bg))
+    if let (Some(Color::Rgb(fr, fg_g, fb)), Some(Color::Rgb(br, bg_g, bb))) =
+        (Some(fg_color), base.bg.or(theme.normal.bg))
     {
         let fg_rgb = Rgb(fr, fg_g, fb);
         let bg_rgb = Rgb(br, bg_g, bb);
