@@ -52,8 +52,28 @@ impl Trunk {
 }
 
 fn find_default_branch_index(commits: &[Commit]) -> Option<usize> {
-    let main_index = topmost_ref_index(commits, "main", "origin/main");
-    main_index.or_else(|| topmost_ref_index(commits, "master", "origin/master"))
+    if let Some(origin_head_index) = commits.iter().position(|commit| commit.origin_head) {
+        let mut best_index = origin_head_index;
+        for remote in &commits[origin_head_index].remotes {
+            if let Some(local_name) = remote.strip_prefix("origin/")
+                && let Some(idx) = topmost_ref_index(commits, local_name, remote)
+                && idx < best_index
+            {
+                best_index = idx;
+            }
+        }
+        return Some(best_index);
+    }
+
+    [
+        ("main", "origin/main"),
+        ("master", "origin/master"),
+        ("dev", "origin/dev"),
+        ("develop", "origin/develop"),
+        ("trunk", "origin/trunk"),
+    ]
+    .into_iter()
+    .find_map(|(local, remote)| topmost_ref_index(commits, local, remote))
 }
 
 fn topmost_ref_index(commits: &[Commit], local_name: &str, remote_name: &str) -> Option<usize> {
@@ -128,10 +148,13 @@ fn is_short_topic_branch<'a>(
             return false;
         };
         let commit = &commits[index];
-        let carries_mainline_or_release = commit
-            .branches
-            .iter()
-            .any(|branch| branch == "main" || branch == "master")
+        let carries_mainline_or_release = commit.origin_head
+            || commit.branches.iter().any(|branch| {
+                matches!(
+                    branch.as_str(),
+                    "main" | "master" | "dev" | "develop" | "trunk"
+                )
+            })
             || commit.tags.iter().any(|tag| tag.starts_with('v'));
         if visited_count > FOXTROT_MAX_TOPIC_COMMITS
             || index >= max_convergence_index

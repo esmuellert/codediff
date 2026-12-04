@@ -993,6 +993,7 @@ fn invalidate_commits_discards_stale_in_flight_prefetch_commits() {
                 hash: CommitHash::new(format!("{v:07x}")),
                 parents: Vec::new(),
                 current: true,
+                origin_head: false,
                 branches: vec!["main".to_owned()],
                 remotes: Vec::new(),
                 tags: Vec::new(),

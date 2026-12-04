@@ -136,6 +136,7 @@ mod tests {
             hash: CommitHash::new(hash),
             parents: Vec::new(),
             current: branches.contains(&"main"),
+            origin_head: false,
             branches: branches.iter().map(|s| (*s).to_owned()).collect(),
             remotes: Vec::new(),
             tags: tags.iter().map(|s| (*s).to_owned()).collect(),

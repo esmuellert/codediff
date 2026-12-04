@@ -34,6 +34,7 @@ fn commit(hash: &str, parents: &[&str], subject: &str) -> Commit {
         hash: CommitHash::new(hash),
         parents: parents.iter().map(|p| CommitHash::new(*p)).collect(),
         current: false,
+        origin_head: false,
         branches: Vec::new(),
         remotes: Vec::new(),
         tags: Vec::new(),

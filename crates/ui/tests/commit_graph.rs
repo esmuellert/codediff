@@ -14,6 +14,7 @@ fn commit(hash: &str, parents: &[&str]) -> Commit {
         hash: CommitHash::new(hash),
         parents: parents.iter().copied().map(CommitHash::new).collect(),
         current: false,
+        origin_head: false,
         branches: Vec::new(),
         remotes: Vec::new(),
         tags: Vec::new(),
@@ -1045,4 +1046,26 @@ fn pass_through_cells_match_parent_commit_author_color_on_trunk() {
     let drawer_cells = graph.pass_through_cells(0, 100, &Spotlight::NONE, SymbolSet::BranchDrawing);
     assert_eq!(head_cells[0].node_color, GraphColor::Author(11));
     assert_eq!(drawer_cells[0].node_color, head_cells[0].node_color);
+}
+
+#[test]
+fn origin_head_pins_non_main_default_branch_to_lane_zero() {
+    let mut feat = commit("feat_tip", &["dev_base"]);
+    feat.current = true;
+    feat.branches = vec!["feat/work".to_owned()];
+
+    let mut origin_dev = commit("origin_dev", &["dev_base"]);
+    origin_dev.origin_head = true;
+    origin_dev.branches = vec!["dev".to_owned()];
+    origin_dev.remotes = vec!["origin/dev".to_owned()];
+
+    let dev_base = commit("dev_base", &[]);
+
+    let commits = vec![feat, origin_dev, dev_base];
+    let graph = CommitGraph::new(&commits);
+    verify_graph_topology(&graph, &commits);
+
+    assert_eq!(graph.commit_lane(0), Some(1));
+    assert_eq!(graph.commit_lane(1), Some(0));
+    assert_eq!(graph.commit_lane(2), Some(0));
 }
