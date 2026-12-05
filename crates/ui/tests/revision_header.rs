@@ -338,3 +338,152 @@ fn resolves_old_tag_and_branch_beyond_first_five_hundred_commits() {
     );
     assert!(line.contains("codediff  \u{f418} main"), "{line:?}");
 }
+
+#[test]
+fn pr_number_in_subject_renders_when_commit_has_no_refs_and_loses_to_branch_or_tag() {
+    let commits = vec![
+        Commit {
+            hash: CommitHash::new("aaa11110000000000000000"),
+            parents: vec![CommitHash::new("bbb22220000000000000000")],
+            current: true,
+            origin_head: false,
+            branches: Vec::new(),
+            remotes: Vec::new(),
+            tags: Vec::new(),
+            subject: "Merge pull request #42 from user/topic".to_owned(),
+            author: "Alex".to_owned(),
+            date: "1h ago".to_owned(),
+            timestamp: 0,
+        },
+        Commit {
+            hash: CommitHash::new("bbb22220000000000000000"),
+            parents: vec![CommitHash::new("ccc33330000000000000000")],
+            current: false,
+            origin_head: false,
+            branches: Vec::new(),
+            remotes: Vec::new(),
+            tags: Vec::new(),
+            subject: "fix: handle edge case (#42)".to_owned(),
+            author: "Alex".to_owned(),
+            date: "2h ago".to_owned(),
+            timestamp: 0,
+        },
+        Commit {
+            hash: CommitHash::new("ccc33330000000000000000"),
+            parents: vec![CommitHash::new("ddd44440000000000000000")],
+            current: false,
+            origin_head: false,
+            branches: vec!["feat/topic".to_owned()],
+            remotes: Vec::new(),
+            tags: Vec::new(),
+            subject: "fix: handle edge case (#42)".to_owned(),
+            author: "Alex".to_owned(),
+            date: "3h ago".to_owned(),
+            timestamp: 0,
+        },
+        Commit {
+            hash: CommitHash::new("ddd44440000000000000000"),
+            parents: vec![CommitHash::new("eee55550000000000000000")],
+            current: false,
+            origin_head: false,
+            branches: Vec::new(),
+            remotes: Vec::new(),
+            tags: vec!["v1.0.0".to_owned()],
+            subject: "Merge pull request #42 from user/topic".to_owned(),
+            author: "Alex".to_owned(),
+            date: "4h ago".to_owned(),
+            timestamp: 0,
+        },
+        Commit {
+            hash: CommitHash::new("eee55550000000000000000"),
+            parents: Vec::new(),
+            current: false,
+            origin_head: false,
+            branches: Vec::new(),
+            remotes: Vec::new(),
+            tags: Vec::new(),
+            subject: "chore: plain commit".to_owned(),
+            author: "Alex".to_owned(),
+            date: "5h ago".to_owned(),
+            timestamp: 0,
+        },
+    ];
+
+    let (mut merge_harness, _pool) = mount_with_commits(
+        RevisionRange::Between("bbb2222".to_owned(), "aaa1111".to_owned()),
+        None,
+        commits.clone(),
+        110,
+    );
+    let merge_line = merge_harness.screen_line(0);
+    assert_eq!(
+        merge_line.matches("\u{e0b6}\u{f407} #42 ▾\u{e0b4}").count(),
+        2,
+        "{merge_line:?}"
+    );
+    assert_eq!(
+        merge_harness
+            .style_at(col_of(&merge_line, "\u{f407}"), 0)
+            .fg,
+        Some(Theme::DARK.code.keyword)
+    );
+
+    let (mut ref_priority, _pool) = mount_with_commits(
+        RevisionRange::Between("ddd4444".to_owned(), "ccc3333".to_owned()),
+        None,
+        commits.clone(),
+        110,
+    );
+    let ref_line = ref_priority.screen_line(0);
+    assert!(
+        ref_line.contains("\u{e0b6}\u{f412} v1.0.0 ▾\u{e0b4}"),
+        "{ref_line:?}"
+    );
+    assert!(
+        ref_line.contains("\u{e0b6}\u{f418} feat/topic ▾\u{e0b4}"),
+        "{ref_line:?}"
+    );
+    assert!(!ref_line.contains("#42"), "{ref_line:?}");
+
+    let (mut plain, _pool) = mount_with_commits(
+        RevisionRange::Between("eee5555".to_owned(), "aaa1111".to_owned()),
+        None,
+        commits,
+        110,
+    );
+    let plain_line = plain.screen_line(0);
+    assert!(
+        plain_line.contains("\u{e0b6}\u{f417} eee5555 ▾\u{e0b4}"),
+        "{plain_line:?}"
+    );
+    assert!(
+        plain_line.contains("\u{e0b6}\u{f407} #42 ▾\u{e0b4}"),
+        "{plain_line:?}"
+    );
+}
+
+#[test]
+fn remote_branch_takes_priority_over_tag_when_formatting_commit() {
+    let commits = vec![Commit {
+        hash: CommitHash::new("fff66660000000000000000"),
+        parents: Vec::new(),
+        current: true,
+        origin_head: false,
+        branches: Vec::new(),
+        remotes: vec!["origin/main".to_owned()],
+        tags: vec!["v0.48.0".to_owned()],
+        subject: "release: v0.48.0 (#42)".to_owned(),
+        author: "Alex".to_owned(),
+        date: "1h ago".to_owned(),
+        timestamp: 0,
+    }];
+
+    let (mut harness, _pool) = mount_with_commits(RevisionRange::Worktree, None, commits, 110);
+    let line = harness.screen_line(0);
+    assert!(
+        line.contains("\u{e0b6}\u{f418} origin/main ▾\u{e0b4}"),
+        "{line:?}"
+    );
+    assert!(!line.contains("v0.48.0"), "{line:?}");
+    assert!(!line.contains("#42"), "{line:?}");
+}
