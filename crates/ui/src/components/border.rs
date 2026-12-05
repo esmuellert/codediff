@@ -97,7 +97,7 @@ pub fn Border(scope: &mut Scope, layout: Layout, children: loom::Children) -> No
                     || mouse.local.y + 1 == area.height;
                 if on_edge {
                     handle.focus_tab_stop();
-                    return Bubble::Stop;
+                    return Bubble::Continue;
                 }
             }
             Bubble::Continue

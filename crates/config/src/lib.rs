@@ -54,6 +54,9 @@ impl Config {
         if self.ui.explorer_width < 8 {
             return Err("ui.explorer_width must be at least 8".to_owned());
         }
+        if self.ui.inspector_width < 8 {
+            return Err("ui.inspector_width must be at least 8".to_owned());
+        }
         self.keybindings.validate()
     }
 }
@@ -104,6 +107,9 @@ pub struct UiConfig {
     /// Width requested for the explorer pane before its border frame.
     #[serde(default = "default_explorer_width")]
     pub explorer_width: u16,
+    /// Width requested for the commit inspector pane before its border frame.
+    #[serde(default = "default_inspector_width")]
+    pub inspector_width: u16,
     #[serde(default)]
     pub explorer_mode: ExplorerMode,
     /// Which glyph set commit graphs use (`auto`, `advanced`, or `native`).
@@ -118,6 +124,7 @@ impl Default for UiConfig {
             wrap: default_wrap(),
             theme: default_theme(),
             explorer_width: default_explorer_width(),
+            inspector_width: default_inspector_width(),
             explorer_mode: ExplorerMode::default(),
             graph_style: GraphStyle::default(),
         }
@@ -133,6 +140,10 @@ fn default_theme() -> String {
 }
 
 fn default_explorer_width() -> u16 {
+    40
+}
+
+fn default_inspector_width() -> u16 {
     40
 }
 
@@ -217,6 +228,7 @@ mod tests {
         assert!(config.ui.wrap);
         assert_eq!(config.ui.theme, "auto");
         assert_eq!(config.ui.explorer_width, 40);
+        assert_eq!(config.ui.inspector_width, 40);
         assert_eq!(config.ui.explorer_mode, ExplorerMode::Tree);
         assert!(!config.diff.ignore_trim_whitespace);
         assert_eq!(config.keybindings.quit, ["q"]);
@@ -230,6 +242,7 @@ mod tests {
                 .unwrap();
         assert_eq!(config.ui.viewer_mode, ViewerMode::Inline);
         assert_eq!(config.ui.explorer_width, 40);
+        assert_eq!(config.ui.inspector_width, 40);
         assert_eq!(config.keybindings.quit, ["x"]);
         assert_eq!(config.keybindings.move_down, ["j", "down"]);
         assert!(config.validate().is_ok());
@@ -239,6 +252,10 @@ mod tests {
     fn invalid_dimensions_are_rejected() {
         let mut config = Config::default();
         config.ui.explorer_width = 7;
+        assert!(config.validate().is_err());
+
+        let mut config = Config::default();
+        config.ui.inspector_width = 7;
         assert!(config.validate().is_err());
     }
 

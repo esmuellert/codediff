@@ -56,6 +56,7 @@ fn mount_app(
     let mut config = Config::default();
     config.ui.wrap = wrap;
     config.ui.explorer_width = 24;
+    config.ui.inspector_width = 24;
     config.ui.theme = "catppuccin-mocha".to_owned();
     mount_app_with_config(files, diffs, commits, config, width, height)
 }
@@ -425,6 +426,7 @@ fn all_four_panes_honor_unified_vertical_and_horizontal_navigation() {
 fn toggle_spotlight_is_independent_of_stage() {
     let mut config = Config::default();
     config.ui.explorer_width = 24;
+    config.ui.inspector_width = 24;
     config.ui.theme = "catppuccin-mocha".to_owned();
     config.keybindings.stage = vec!["x".to_owned()];
     config.keybindings.toggle_spotlight = vec!["s".to_owned()];
