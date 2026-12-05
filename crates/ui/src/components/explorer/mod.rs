@@ -1,7 +1,7 @@
 //! The explorer.
 
 pub mod build;
-mod entry;
+pub(crate) mod entry;
 
 use std::collections::HashSet;
 use std::rc::Rc;

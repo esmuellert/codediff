@@ -12,6 +12,13 @@ pub enum RevisionSide {
     Right,
 }
 
+/// Which item the revision picker is currently highlighting for inspection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InspectedRev {
+    Worktree,
+    Commit(Box<Commit>),
+}
+
 /// Revision names needed to resolve `HEAD` and the active revisions of `range`.
 pub fn range_revs(range: &RevisionRange) -> Vec<String> {
     let mut revs = vec!["HEAD".to_owned()];

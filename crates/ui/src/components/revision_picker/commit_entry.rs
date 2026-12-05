@@ -1,8 +1,4 @@
-//! Right-hand commit entry rendering and domain modules for [`super::RevisionPicker`].
-
-mod author;
-mod capsule;
-mod date;
+//! Right-hand commit entry rendering for [`super::RevisionPicker`].
 
 use std::rc::Rc;
 
@@ -10,16 +6,32 @@ use loom::{
     Basis, Canvas, CanvasProps, Layout, Node as LoomNode, Paint, Scope, component, rsx, use_context,
 };
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 
-use self::author::{author_color, author_initials, compact_author_name};
-pub(super) use self::author::{author_graph_color, graph_color_to_ratatui};
-pub(super) use self::capsule::{
-    Capsule, CapsuleKind, cell_width, expanded_capsule_rows, has_overflow_refs,
+use super::commit_graph::{GraphCell, GraphColor, paint_graph_cells};
+use crate::components::commit_format::author::{
+    author_color, author_initials, author_seed, compact_author_name, seed_color,
 };
-use self::capsule::{fg_style, layout_entry_refs, overflow_capsule_at, paint_capsule, truncate};
-use self::date::{format_relative_age, format_smart_date, now_unix_timestamp};
-use super::commit_graph::{GraphCell, paint_graph_cells};
+pub(super) use crate::components::commit_format::capsule::{Capsule, CapsuleType};
+pub(super) use crate::components::commit_format::text::cell_width;
+use crate::components::commit_format::text::{extract_pr_and_subject, truncate};
+use crate::theme::{Rgb, blend};
+
+const SPOTLIGHT_DIM_ALPHA: u32 = 30;
+use crate::components::commit_format::date::{
+    format_relative_age, format_smart_date, now_unix_timestamp,
+};
+
+pub(super) fn author_graph_color(raw: &str) -> GraphColor {
+    GraphColor::Author(author_seed(raw))
+}
+
+pub(super) fn graph_color_to_ratatui(color: GraphColor, theme: &Theme) -> Color {
+    match color {
+        GraphColor::Default => theme.tree.marker,
+        GraphColor::Author(seed) => seed_color(seed, theme),
+    }
+}
 use crate::Commit;
 use crate::components::context::Ui;
 use crate::theme::Theme;
@@ -210,7 +222,7 @@ fn paint_refs_and_subject(
         return;
     }
 
-    let (ref_capsules, pr_number, clean_subject) = layout_entry_refs(commit, budget);
+    let (ref_capsules, pr_number, clean_subject) = entry_capsules_and_subject(commit, budget);
 
     let mut col = x;
     let mut used = 0u16;
@@ -226,14 +238,7 @@ fn paint_refs_and_subject(
                 col += paint.write(col, y, " ", base);
                 used += 1;
             }
-            let written = paint_capsule(
-                paint,
-                Rect::new(col, y, cap_w, 1),
-                capsule,
-                theme,
-                base,
-                dimmed,
-            );
+            let written = capsule.paint(paint, Rect::new(col, y, cap_w, 1), theme, base, dimmed);
             col += written;
             used += written;
         }
@@ -242,7 +247,7 @@ fn paint_refs_and_subject(
     if let Some(pr_label) = pr_number {
         let pr_capsule = Capsule {
             label: pr_label,
-            kind: CapsuleKind::Pr,
+            capsule_type: CapsuleType::Pr,
         };
         let cap_w = 2 + cell_width(&pr_capsule.label);
         let gap = u16::from(used > 0);
@@ -251,14 +256,7 @@ fn paint_refs_and_subject(
                 col += paint.write(col, y, " ", base);
                 used += 1;
             }
-            let written = paint_capsule(
-                paint,
-                Rect::new(col, y, cap_w, 1),
-                &pr_capsule,
-                theme,
-                base,
-                dimmed,
-            );
+            let written = pr_capsule.paint(paint, Rect::new(col, y, cap_w, 1), theme, base, dimmed);
             col += written;
             used += written;
         }
@@ -423,14 +421,7 @@ fn paint_expanded_line(
         if gap > 0 {
             col += paint.write(col, area.y, " ", base);
         }
-        col += paint_capsule(
-            paint,
-            Rect::new(col, area.y, cap_w, 1),
-            capsule,
-            theme,
-            base,
-            dimmed,
-        );
+        col += capsule.paint(paint, Rect::new(col, area.y, cap_w, 1), theme, base, dimmed);
     }
 }
 
@@ -511,4 +502,99 @@ pub(super) fn CommitEntry(
             ..
         }
     }
+}
+
+fn fg_style(base: Style, fg: Color, dimmed: bool) -> Style {
+    if !dimmed {
+        return base.fg(fg);
+    }
+    match (fg, base.bg) {
+        (Color::Rgb(fr, fg_g, fb), Some(Color::Rgb(br, bg_g, bb))) => {
+            let blended = blend(Rgb(fr, fg_g, fb), Rgb(br, bg_g, bb), SPOTLIGHT_DIM_ALPHA);
+            base.fg(Color::from(blended))
+        }
+        _ => base.fg(fg).add_modifier(Modifier::DIM),
+    }
+}
+
+fn split_inline_and_overflow_refs(commit: &Commit) -> (Vec<Capsule>, Vec<Capsule>) {
+    let all = Capsule::from_commit(commit);
+    if all.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let primary_branch_idx = all.iter().position(|c| c.capsule_type.is_branch());
+    let primary_tag_idx = all.iter().position(|c| c.capsule_type == CapsuleType::Tag);
+
+    let mut inline = Vec::new();
+    if let Some(idx) = primary_branch_idx {
+        inline.push(all[idx].clone());
+    }
+    if let Some(idx) = primary_tag_idx {
+        inline.push(all[idx].clone());
+    }
+    let overflow = all
+        .into_iter()
+        .enumerate()
+        .filter(|(idx, _)| Some(*idx) != primary_branch_idx && Some(*idx) != primary_tag_idx)
+        .map(|(_, c)| c)
+        .collect();
+    (inline, overflow)
+}
+
+pub(super) fn has_overflow_refs(commit: &Commit) -> bool {
+    !split_inline_and_overflow_refs(commit).1.is_empty()
+}
+
+pub(super) fn expanded_capsule_rows(commit: &Commit, wrap_budget: u16) -> Vec<Vec<Capsule>> {
+    let (_, overflow_pills) = split_inline_and_overflow_refs(commit);
+    Capsule::wrap_lines(&overflow_pills, wrap_budget)
+}
+
+fn entry_capsules_and_subject(
+    commit: &Commit,
+    budget: u16,
+) -> (Vec<Capsule>, Option<String>, &str) {
+    let (pr_number, clean_subject) = extract_pr_and_subject(&commit.subject);
+    let (mut ref_capsules, overflow) = split_inline_and_overflow_refs(commit);
+    if !overflow.is_empty() {
+        ref_capsules.push(Capsule {
+            label: format!("+{}", overflow.len()),
+            capsule_type: CapsuleType::Overflow,
+        });
+    }
+    if !ref_capsules.is_empty() {
+        let pr_w = pr_number.as_ref().map_or(0, |pr| 1 + 2 + cell_width(pr));
+        let subject_w = if clean_subject.is_empty() {
+            0
+        } else {
+            1 + cell_width(clean_subject)
+        };
+        let min_subject_reserve = (pr_w + subject_w).min(36).min(budget / 2);
+        Capsule::fit_within(
+            &mut ref_capsules,
+            budget.saturating_sub(min_subject_reserve),
+        );
+    }
+    (ref_capsules, pr_number, clean_subject)
+}
+
+fn overflow_capsule_at(commit: &Commit, text_budget: u16, rel_x: u16) -> bool {
+    if text_budget == 0 {
+        return false;
+    }
+    let (ref_capsules, _, _) = entry_capsules_and_subject(commit, text_budget);
+    let mut used = 0u16;
+    for (index, capsule) in ref_capsules.iter().enumerate() {
+        let cap_w = 2 + cell_width(&capsule.label);
+        let gap = u16::from(index > 0);
+        if used + gap + cap_w > text_budget {
+            break;
+        }
+        used += gap;
+        if capsule.capsule_type == CapsuleType::Overflow {
+            return rel_x >= used && rel_x < used + cap_w;
+        }
+        used += cap_w;
+    }
+    false
 }
