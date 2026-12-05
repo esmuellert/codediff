@@ -29,6 +29,7 @@ pub(crate) struct FrameNode {
     pub host_desc: std::rc::Rc<HostDesc>,
     pub listeners: Listeners,
     pub focusable: bool,
+    pub tab_stop: bool,
     pub auto_focus: bool,
     pub sticky_scroll: Option<usize>,
 }
@@ -236,6 +237,7 @@ fn lay_out(
         host_desc: std::rc::Rc::clone(&node.host_desc),
         listeners: node.host_desc.listeners.clone(),
         focusable: node.host_desc.focusable,
+        tab_stop: node.host_desc.tab_stop,
         auto_focus: node.host_desc.auto_focus,
         sticky_scroll: state.active_sticky_scroll,
     });

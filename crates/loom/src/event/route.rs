@@ -288,13 +288,15 @@ fn ancestry(held: &RuntimeRef, node: Option<NodeHandle>) -> Vec<NodeHandle> {
         .collect()
 }
 
-/// Focus order is paint order, and it wraps.
+/// Focus order is paint order among `tab_stop` nodes, and it wraps.
+/// When focus is inside a `tab_stop: false` descendant, stepping advances
+/// from its nearest `tab_stop` ancestor.
 pub(crate) fn step_focus(held: &RuntimeRef, by: i32) {
     let order: Vec<NodeHandle> = {
         let rt = held.borrow();
         rt.placed
             .iter()
-            .filter(|p| p.focusable)
+            .filter(|p| p.focusable && p.tab_stop)
             .map(|p| NodeHandle {
                 scope: p.scope,
                 nth: p.nth,
@@ -305,10 +307,10 @@ pub(crate) fn step_focus(held: &RuntimeRef, by: i32) {
         return;
     }
 
-    let at = held
-        .borrow()
-        .focused
-        .and_then(|f| order.iter().position(|&n| n == f));
+    let focused = held.borrow().focused;
+    let at = ancestry(held, focused)
+        .into_iter()
+        .find_map(|ancestor| order.iter().position(|&n| n == ancestor));
     let next = match at {
         Some(at) => {
             let len = order.len() as i32;

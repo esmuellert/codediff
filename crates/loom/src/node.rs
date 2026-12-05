@@ -41,6 +41,7 @@ pub struct Host {
     pub measure: Option<MeasureFn<Host>>,
     pub listeners: Listeners,
     pub focusable: bool,
+    pub tab_stop: bool,
     pub auto_focus: bool,
     /// Where to write this node's handle once it has a rectangle.
     pub node_ref: Option<Ref<Option<NodeHandle>>>,
@@ -76,6 +77,7 @@ impl Default for Host {
             measure: None,
             listeners: Listeners::default(),
             focusable: false,
+            tab_stop: true,
             auto_focus: false,
             node_ref: None,
             too_small: None,

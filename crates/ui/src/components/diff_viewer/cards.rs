@@ -199,7 +199,17 @@ pub fn DiffCards(
 
     let keybindings = ctx.keybindings;
     let listeners = Listeners::new().on_key(move |key| {
-        if keybindings.scroll_vertical(key, &scroll) {
+        if key == loom::crokey::key!(esc)
+            && node_ref
+                .current()
+                .as_ref()
+                .is_some_and(|outer| !outer.has_focus())
+        {
+            if let Some(outer) = node_ref.current().as_ref() {
+                outer.focus();
+            }
+            Bubble::Stop
+        } else if keybindings.scroll_vertical(key, &scroll) {
             Bubble::Stop
         } else if keybindings.matches(Action::MoveLeft, key) {
             set_scroll_x.update(|x| *x = x.saturating_sub(1));
