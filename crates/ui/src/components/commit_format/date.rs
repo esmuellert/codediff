@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{Datelike, Local, TimeZone, Timelike};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DateOrder {
+pub(crate) enum DateOrder {
     Mdy,
     Dmy,
     Ymd,
@@ -14,7 +14,7 @@ pub(super) enum DateOrder {
 
 static CACHED_DATE_ORDER: OnceLock<DateOrder> = OnceLock::new();
 
-pub(super) fn cached_date_order() -> DateOrder {
+pub(crate) fn cached_date_order() -> DateOrder {
     *CACHED_DATE_ORDER.get_or_init(detect_date_order)
 }
 
@@ -35,7 +35,7 @@ fn is_c_or_posix_locale(tag: &str) -> bool {
     base.eq_ignore_ascii_case("c") || base.eq_ignore_ascii_case("posix")
 }
 
-pub(super) fn parse_date_order(tag: Option<&str>) -> DateOrder {
+pub(crate) fn parse_date_order(tag: Option<&str>) -> DateOrder {
     let Some(raw) = tag else {
         return DateOrder::Ymd;
     };
@@ -101,13 +101,13 @@ pub(super) fn parse_date_order(tag: Option<&str>) -> DateOrder {
     DateOrder::Ymd
 }
 
-pub(super) fn now_unix_timestamp() -> i64 {
+pub(crate) fn now_unix_timestamp() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-pub(super) fn short_date(date: &str) -> &str {
+pub(crate) fn short_date(date: &str) -> &str {
     let bytes = date.as_bytes();
     if bytes.len() == 10 && bytes[4] == b'-' && bytes[7] == b'-' {
         &date[5..]
@@ -116,11 +116,11 @@ pub(super) fn short_date(date: &str) -> &str {
     }
 }
 
-pub(super) fn format_smart_date(timestamp: i64, fallback: &str, now_ts: i64) -> String {
+pub(crate) fn format_smart_date(timestamp: i64, fallback: &str, now_ts: i64) -> String {
     format_smart_date_with_order(timestamp, fallback, now_ts, cached_date_order())
 }
 
-pub(super) fn format_smart_date_with_order(
+pub(crate) fn format_smart_date_with_order(
     timestamp: i64,
     fallback: &str,
     now_ts: i64,
@@ -169,7 +169,49 @@ pub(super) fn format_smart_date_with_order(
     }
 }
 
-pub(super) fn format_relative_age(timestamp: i64, fallback: &str, now_ts: i64) -> String {
+pub(crate) fn format_local_datetime(timestamp: i64, fallback: &str) -> String {
+    format_local_datetime_with_order(timestamp, fallback, cached_date_order())
+}
+
+pub(crate) fn format_local_datetime_with_order(
+    timestamp: i64,
+    fallback: &str,
+    order: DateOrder,
+) -> String {
+    if timestamp <= 0 {
+        return fallback.to_owned();
+    }
+    let Some(dt) = Local.timestamp_opt(timestamp, 0).single() else {
+        return fallback.to_owned();
+    };
+    let month = month_abbr(dt.month() as u8);
+    match order {
+        DateOrder::Ymd => format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            dt.year(),
+            dt.month(),
+            dt.day(),
+            dt.hour(),
+            dt.minute()
+        ),
+        DateOrder::Mdy => format!(
+            "{month} {}, {:04} {:02}:{:02}",
+            dt.day(),
+            dt.year(),
+            dt.hour(),
+            dt.minute()
+        ),
+        DateOrder::Dmy => format!(
+            "{} {month} {:04} {:02}:{:02}",
+            dt.day(),
+            dt.year(),
+            dt.hour(),
+            dt.minute()
+        ),
+    }
+}
+
+pub(crate) fn format_relative_age(timestamp: i64, fallback: &str, now_ts: i64) -> String {
     if timestamp <= 0 || now_ts <= 0 {
         return short_date(fallback).to_owned();
     }
@@ -352,6 +394,36 @@ mod tests {
         assert_eq!(
             format_smart_date_with_order(older_year, "fallback", now, DateOrder::Ymd),
             "2025-08-21"
+        );
+    }
+
+    #[test]
+    fn format_local_datetime_respects_date_order_and_falls_back_on_invalid_timestamp() {
+        let ts = Local
+            .with_ymd_and_hms(2026, 12, 3, 18, 42, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+
+        assert_eq!(
+            format_local_datetime_with_order(ts, "2026-12-03", DateOrder::Ymd),
+            "2026-12-03 18:42"
+        );
+        assert_eq!(
+            format_local_datetime_with_order(ts, "2026-12-03", DateOrder::Mdy),
+            "Dec 3, 2026 18:42"
+        );
+        assert_eq!(
+            format_local_datetime_with_order(ts, "2026-12-03", DateOrder::Dmy),
+            "3 Dec 2026 18:42"
+        );
+        assert_eq!(
+            format_local_datetime_with_order(0, "2026-12-03", DateOrder::Mdy),
+            "2026-12-03"
+        );
+        assert_eq!(
+            format_local_datetime_with_order(-5, "2026-12-03", DateOrder::Ymd),
+            "2026-12-03"
         );
     }
 }

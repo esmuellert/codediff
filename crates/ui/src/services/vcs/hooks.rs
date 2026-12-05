@@ -2,9 +2,9 @@
 
 use std::rc::Rc;
 
-use file_types::File;
+use file_types::{CommitHash, File};
 use loom::{Resolver, Scope, promise, use_effect, use_memo, use_state};
-use vcs::{Commit, CommitScope, RevisionRange};
+use vcs::{Commit, CommitDetail, CommitScope, RevisionRange};
 
 use super::{VcsService, range_matches_refresh};
 use crate::services::WatcherService;
@@ -274,6 +274,36 @@ impl VcsService {
         )
         .0
     }
+
+    /// Loads full commit metadata, message body, and changed files for `hash`.
+    pub fn use_commit_detail(
+        scope: &mut Scope,
+        vcs: Option<&Rc<Self>>,
+        watcher: Option<&Rc<WatcherService>>,
+        hash: Option<CommitHash>,
+    ) -> (Option<Rc<CommitDetail>>, Option<String>) {
+        let target = hash.clone();
+        let (detail, matched_key, error) = use_vcs_query(
+            scope,
+            hash,
+            vcs,
+            watcher,
+            |refresh, _| refresh.head || refresh.refs,
+            |vcs, key| key.as_ref().and_then(|h| vcs.cached_commit_detail(h)),
+            |vcs, key, resolver| {
+                if let Some(h) = key {
+                    vcs.commit_detail(h.clone(), resolver);
+                }
+            },
+        );
+        match target {
+            Some(h) => {
+                let matched = matched_key.as_ref() == Some(&Some(h));
+                (matched.then_some(detail).flatten(), error)
+            }
+            None => (None, None),
+        }
+    }
 }
 
 fn use_vcs_query<T: Clone + PartialEq + Send + 'static, K: Clone + PartialEq + 'static>(
@@ -286,7 +316,7 @@ fn use_vcs_query<T: Clone + PartialEq + Send + 'static, K: Clone + PartialEq + '
     fetch: impl FnOnce(&VcsService, &K, Resolver<Result<T, String>>) + 'static,
 ) -> (Option<Rc<T>>, Option<K>, Option<String>) {
     let (loaded, set_loaded) = use_state(scope, || (None::<K>, None::<Rc<T>>, None::<u32>));
-    let (error, set_error) = use_state(scope, || None::<String>);
+    let (error, set_error) = use_state(scope, || None::<(K, String)>);
 
     let vcs_for_watcher = vcs.map(Rc::clone);
     let key_for_watcher = key.clone();
@@ -312,6 +342,14 @@ fn use_vcs_query<T: Clone + PartialEq + Send + 'static, K: Clone + PartialEq + '
         matched_key = Some(key.clone());
         effective = Some(next);
     }
+
+    let active_error = (!cache_hit)
+        .then(|| {
+            error
+                .as_ref()
+                .and_then(|(err_key, msg)| (err_key == &key).then(|| msg.clone()))
+        })
+        .flatten();
 
     let vcs_for_effect = vcs.map(Rc::clone);
     let key_for_effect = key;
@@ -341,14 +379,14 @@ fn use_vcs_query<T: Clone + PartialEq + Send + 'static, K: Clone + PartialEq + '
                     });
                 }
                 Err(err) => {
-                    set_error.set(Some(err));
+                    set_error.set(Some((settled_key, err)));
                 }
             });
             fetch(&vcs, &key_for_effect, resolver);
         },
     );
 
-    (effective, matched_key, error)
+    (effective, matched_key, active_error)
 }
 
 fn use_vcs_commits<K: Clone + PartialEq + 'static>(

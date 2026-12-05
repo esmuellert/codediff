@@ -2,11 +2,10 @@
 
 use ratatui::style::Color;
 
-use super::super::commit_graph::GraphColor;
-use super::capsule::{cell_width, truncate};
+use super::text::{cell_width, truncate};
 use crate::theme::Theme;
 
-pub(super) fn clean_author(raw: &str) -> String {
+pub(crate) fn clean_author(raw: &str) -> String {
     let mut s = raw.trim();
     if let Some(stripped) = s.strip_suffix("[bot]").or_else(|| s.strip_suffix("[Bot]")) {
         let trimmed = stripped.trim_end();
@@ -41,7 +40,7 @@ fn strip_trailing_tag(s: &str, open: char, close: char) -> Option<&str> {
     (idx > 0 && inner[..idx].ends_with(char::is_whitespace)).then_some(&inner[..idx])
 }
 
-pub(super) fn author_initials(raw: &str) -> String {
+pub(crate) fn author_initials(raw: &str) -> String {
     let cleaned = clean_author(raw);
     let words: Vec<&str> = cleaned
         .split(|c: char| c.is_whitespace() || c == '-')
@@ -87,7 +86,7 @@ pub(super) fn author_initials(raw: &str) -> String {
     out
 }
 
-pub(super) fn compact_author_name(raw: &str, max_cells: u16) -> String {
+pub(crate) fn compact_author_name(raw: &str, max_cells: u16) -> String {
     let cleaned = clean_author(raw);
     if cell_width(&cleaned) <= max_cells {
         return cleaned;
@@ -106,7 +105,7 @@ pub(super) fn compact_author_name(raw: &str, max_cells: u16) -> String {
     truncate(&cleaned, max_cells)
 }
 
-pub(super) fn author_seed(raw: &str) -> u16 {
+pub(crate) fn author_seed(raw: &str) -> u16 {
     let cleaned = clean_author(raw);
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for ch in cleaned.chars().filter(|c| !c.is_whitespace()) {
@@ -121,36 +120,24 @@ pub(super) fn author_seed(raw: &str) -> u16 {
     (hash % 3600) as u16
 }
 
-pub(in crate::components::revision_picker) fn author_graph_color(raw: &str) -> GraphColor {
-    GraphColor::Author(author_seed(raw))
+pub(crate) fn author_color(raw: &str, theme: &Theme) -> Color {
+    seed_color(author_seed(raw), theme)
 }
 
-pub(super) fn author_color(raw: &str, theme: &Theme) -> Color {
-    graph_color_to_ratatui(author_graph_color(raw), theme)
-}
-
-pub(in crate::components::revision_picker) fn graph_color_to_ratatui(
-    color: GraphColor,
-    theme: &Theme,
-) -> Color {
-    match color {
-        GraphColor::Default => theme.tree.marker,
-        GraphColor::Author(seed) => {
-            if matches!(theme.normal.bg, Some(Color::Rgb(..))) {
-                let l = if theme.dark { 0.74 } else { 0.44 };
-                oklch_to_srgb(l, 0.125, (seed % 360) as f32)
-            } else {
-                let palette = [
-                    theme.border_focused.fg.unwrap_or(theme.tree.marker),
-                    theme.change.gained,
-                    theme.change.modified,
-                    theme.code.keyword,
-                    theme.code.property,
-                    theme.change.untracked,
-                ];
-                palette[usize::from(seed) % palette.len()]
-            }
-        }
+pub(crate) fn seed_color(seed: u16, theme: &Theme) -> Color {
+    if matches!(theme.normal.bg, Some(Color::Rgb(..))) {
+        let l = if theme.dark { 0.74 } else { 0.44 };
+        oklch_to_srgb(l, 0.125, (seed % 360) as f32)
+    } else {
+        let palette = [
+            theme.border_focused.fg.unwrap_or(theme.tree.marker),
+            theme.change.gained,
+            theme.change.modified,
+            theme.code.keyword,
+            theme.code.property,
+            theme.change.untracked,
+        ];
+        palette[usize::from(seed) % palette.len()]
     }
 }
 

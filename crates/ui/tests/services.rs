@@ -20,7 +20,7 @@ use ui::Theme;
 use ui::components::diff_viewer::{DiffViewer, DiffViewerProps};
 use ui::components::{Context, Ui, UiProps};
 use ui::services::{DiffService, SyntaxService, VcsService, WatcherService, WorkPool};
-use vcs::RevisionRange;
+use vcs::{Commit, RevisionRange};
 
 fn file(path: &str) -> File {
     File::unchanged_path(
@@ -1359,4 +1359,247 @@ fn large_file_populates_viewport_syntax_prefix_synchronously_on_frame_zero() {
     assert_eq!(full[0].len(), 1_500);
     assert_eq!(full[1].len(), 1_500);
     assert!(!full[1][1_499].is_empty());
+}
+#[test]
+fn vcs_service_caches_file_listings_and_invalidates_mutable_ranges_selectively() {
+    let pool = WorkPool::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_worker = Arc::clone(&calls);
+    let vcs = Rc::new(VcsService::fake(
+        pool.clone(),
+        move |range| {
+            calls_in_worker.fetch_add(1, Ordering::SeqCst);
+            Ok(match range {
+                RevisionRange::Worktree => vec![file("worktree.rs")],
+                RevisionRange::Between(_, _) => vec![file("between.rs")],
+                _ => Vec::new(),
+            })
+        },
+        |_, _| Ok(Vec::new()),
+    ));
+
+    #[component]
+    fn FilesProbe(
+        scope: &mut Scope,
+        vcs: Rc<VcsService>,
+        range: RevisionRange,
+        out: Rc<RefCell<Vec<String>>>,
+    ) -> Node {
+        let (files, _) = VcsService::use_files(scope, Some(vcs), None, range.clone());
+        *out.borrow_mut() = files.iter().map(|f| f.path().as_str().to_owned()).collect();
+        rsx! { Column {} }
+    }
+
+    let between = RevisionRange::Between("c1".to_owned(), "c2".to_owned());
+    let out = Rc::new(RefCell::new(Vec::new()));
+    let mut h = Harness::new::<FilesProbe>(
+        FilesProbeProps {
+            vcs: Rc::clone(&vcs),
+            range: RevisionRange::Worktree,
+            out: Rc::clone(&out),
+        },
+        1,
+        1,
+    );
+    wait_harness(&pool, &mut h);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(*out.borrow(), vec!["worktree.rs"]);
+
+    h.set_props::<FilesProbe>(FilesProbeProps {
+        vcs: Rc::clone(&vcs),
+        range: between.clone(),
+        out: Rc::clone(&out),
+    });
+    wait_harness(&pool, &mut h);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(*out.borrow(), vec!["between.rs"]);
+
+    // Revisiting Worktree populates Frame 0 synchronously from cache.
+    let out_cached = Rc::new(RefCell::new(Vec::new()));
+    let mut h_cached = Harness::new::<FilesProbe>(
+        FilesProbeProps {
+            vcs: Rc::clone(&vcs),
+            range: RevisionRange::Worktree,
+            out: Rc::clone(&out_cached),
+        },
+        1,
+        1,
+    );
+    h_cached.force_draw();
+    assert_eq!(*out_cached.borrow(), vec!["worktree.rs"]);
+    wait_harness(&pool, &mut h_cached);
+
+    // Worktree refresh invalidates Worktree only, leaving Between cached on Frame 0.
+    vcs.invalidate(watcher::Refresh {
+        worktree: true,
+        ..watcher::Refresh::default()
+    });
+    let out_between = Rc::new(RefCell::new(Vec::new()));
+    let mut h_between = Harness::new::<FilesProbe>(
+        FilesProbeProps {
+            vcs: Rc::clone(&vcs),
+            range: between,
+            out: Rc::clone(&out_between),
+        },
+        1,
+        1,
+    );
+    h_between.force_draw();
+    assert_eq!(*out_between.borrow(), vec!["between.rs"]);
+    wait_harness(&pool, &mut h_between);
+
+    let calls_before_reload = calls.load(Ordering::SeqCst);
+    let out_reloaded = Rc::new(RefCell::new(Vec::new()));
+    let mut h_reloaded = Harness::new::<FilesProbe>(
+        FilesProbeProps {
+            vcs: Rc::clone(&vcs),
+            range: RevisionRange::Worktree,
+            out: Rc::clone(&out_reloaded),
+        },
+        1,
+        1,
+    );
+    h_reloaded.force_draw();
+    assert!(out_reloaded.borrow().is_empty());
+    wait_harness(&pool, &mut h_reloaded);
+    assert_eq!(calls.load(Ordering::SeqCst), calls_before_reload + 1);
+    assert_eq!(*out_reloaded.borrow(), vec!["worktree.rs"]);
+}
+
+fn test_vcs_commit(hash: &str, parent: Option<&str>, subject: &str) -> Commit {
+    Commit {
+        hash: CommitHash::new(hash),
+        parents: parent.into_iter().map(CommitHash::new).collect(),
+        current: false,
+        origin_head: false,
+        branches: Vec::new(),
+        remotes: Vec::new(),
+        tags: Vec::new(),
+        subject: subject.to_owned(),
+        author: "Alice Chen".to_owned(),
+        date: "2026-12-03".to_owned(),
+        timestamp: 100,
+    }
+}
+
+#[test]
+fn use_commit_detail_caches_in_32_entry_lru_and_preserves_across_worktree_refresh() {
+    let pool = WorkPool::new();
+    let file_calls = Arc::new(AtomicUsize::new(0));
+    let file_calls_worker = Arc::clone(&file_calls);
+    let history = vec![
+        test_vcs_commit("aaaa1111", None, "root"),
+        test_vcs_commit("bbbb2222", Some("aaaa1111"), "second"),
+    ];
+    let vcs = Rc::new(VcsService::fake(
+        pool.clone(),
+        move |range| {
+            file_calls_worker.fetch_add(1, Ordering::SeqCst);
+            let path = match range {
+                RevisionRange::Between(_, to) => format!("{to}.rs"),
+                _ => "other.rs".to_owned(),
+            };
+            Ok(vec![file(&path)])
+        },
+        move |_, _| Ok(history.clone()),
+    ));
+
+    type SeenDetail = Arc<Mutex<Option<(Option<String>, Option<String>)>>>;
+    let last_seen: SeenDetail = Arc::new(Mutex::new(None));
+
+    #[component]
+    fn InspectorProbe(
+        scope: &mut Scope,
+        vcs: Rc<VcsService>,
+        hash: Option<CommitHash>,
+        out: SeenDetail,
+    ) -> Node {
+        let (detail, err) = VcsService::use_commit_detail(scope, Some(vcs), None, hash.clone());
+        *out.lock().unwrap() = Some((detail.map(|d| d.commit.hash.as_str().to_owned()), err));
+        rsx! { Column {} }
+    }
+
+    let mut h = Harness::new::<InspectorProbe>(
+        InspectorProbeProps {
+            vcs: Rc::clone(&vcs),
+            hash: Some(CommitHash::new("aaaa1111")),
+            out: Arc::clone(&last_seen),
+        },
+        1,
+        1,
+    );
+    wait_harness(&pool, &mut h);
+    assert_eq!(
+        *last_seen.lock().unwrap(),
+        Some((Some("aaaa1111".to_owned()), None))
+    );
+    assert_eq!(file_calls.load(Ordering::SeqCst), 1);
+
+    // Worktree-only refresh keeps the cached detail intact.
+    vcs.invalidate(watcher::Refresh {
+        worktree: true,
+        ..watcher::Refresh::default()
+    });
+
+    // Switching to bbbb2222 clears stale aaaa1111 immediately on Frame 0 while loading.
+    h.set_props::<InspectorProbe>(InspectorProbeProps {
+        vcs: Rc::clone(&vcs),
+        hash: Some(CommitHash::new("bbbb2222")),
+        out: Arc::clone(&last_seen),
+    });
+    h.force_draw();
+    assert_eq!(*last_seen.lock().unwrap(), Some((None, None)));
+    wait_harness(&pool, &mut h);
+    assert_eq!(
+        *last_seen.lock().unwrap(),
+        Some((Some("bbbb2222".to_owned()), None))
+    );
+    assert_eq!(file_calls.load(Ordering::SeqCst), 2);
+
+    // Revisiting aaaa1111 hits the Frame-0 synchronous cache without querying backend.
+    h.set_props::<InspectorProbe>(InspectorProbeProps {
+        vcs: Rc::clone(&vcs),
+        hash: Some(CommitHash::new("aaaa1111")),
+        out: Arc::clone(&last_seen),
+    });
+    h.force_draw();
+    assert_eq!(
+        *last_seen.lock().unwrap(),
+        Some((Some("aaaa1111".to_owned()), None))
+    );
+    wait_harness(&pool, &mut h);
+    assert_eq!(file_calls.load(Ordering::SeqCst), 2);
+
+    // Switching to None returns (None, None) without spawning.
+    h.set_props::<InspectorProbe>(InspectorProbeProps {
+        vcs: Rc::clone(&vcs),
+        hash: None,
+        out: Arc::clone(&last_seen),
+    });
+    h.force_draw();
+    assert_eq!(*last_seen.lock().unwrap(), Some((None, None)));
+    assert_eq!(file_calls.load(Ordering::SeqCst), 2);
+
+    // Refs refresh invalidates the detail cache and forces a backend reload on revisit.
+    vcs.invalidate(watcher::Refresh {
+        refs: true,
+        ..watcher::Refresh::default()
+    });
+    let mut h_after_refs = Harness::new::<InspectorProbe>(
+        InspectorProbeProps {
+            vcs: Rc::clone(&vcs),
+            hash: Some(CommitHash::new("aaaa1111")),
+            out: Arc::clone(&last_seen),
+        },
+        1,
+        1,
+    );
+    h_after_refs.force_draw();
+    assert_eq!(*last_seen.lock().unwrap(), Some((None, None)));
+    wait_harness(&pool, &mut h_after_refs);
+    assert_eq!(
+        *last_seen.lock().unwrap(),
+        Some((Some("aaaa1111".to_owned()), None))
+    );
+    assert_eq!(file_calls.load(Ordering::SeqCst), 3);
 }

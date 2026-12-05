@@ -566,7 +566,7 @@ fn single_owner_spotlight_dims_unrelated_branches_via_blend_and_never_fights_sta
     use loom::{Node, Scope, Tree, component, rsx};
     use ratatui::buffer::Buffer as Cells;
     use ratatui::layout::Rect;
-    use ui::components::{Context, RevisionPicker, Ui, UiProps};
+    use ui::components::{Context, RevisionPicker, RevisionPickerProps, Ui, UiProps};
     use ui::theme::{Rgb, blend};
 
     // Build two branches:
@@ -606,7 +606,7 @@ fn single_owner_spotlight_dims_unrelated_branches_via_blend_and_never_fights_sta
                     watcher: Some(Rc::clone(watcher)),
                     ..Context::default()
                 },
-                RevisionPicker {}
+                RevisionPicker { on_highlight: None }
             }
         }
     }

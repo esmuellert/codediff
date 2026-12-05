@@ -238,13 +238,16 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
     // 4. Open left picker again, select v0.1.0 (initial v1)
     app.send(b"a");
     app.wait_for("left picker reopened", |s| s.contains("v0.1.0"));
-    app.send(b"/v0.1.0\r");
+    app.send(b"/v0.1.0");
     app.wait_for("left picker filtered to v0.1.0", |s| {
         s.contains("initial v1")
     });
     app.send(b"\r");
     let against = app.wait_for("against v0.1.0", |s| {
-        s.contains("v0.1.0") && s.contains("Working tree ▾") && s.contains("beta.txt")
+        s.contains("v0.1.0 ▾")
+            && s.contains("Working tree ▾")
+            && s.contains("beta.txt")
+            && !s.contains("git log")
     });
     assert!(
         !against.contains("⇄"),
@@ -266,7 +269,7 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
         "expected worktree summary:
 {right_picker}"
     );
-    app.send(b"/second v2\r");
+    app.send(b"/second v2");
     app.wait_for("right picker filtered to second v2", |s| {
         s.contains("second v2")
     });

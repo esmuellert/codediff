@@ -3,12 +3,12 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use file_types::File;
+use file_types::{CommitHash, File};
 
 use crate::error::Error;
 use crate::repo::Repo;
 
-use super::{Commit, CommitScope, Repository, RevisionRange, Source, find_commit};
+use super::{Commit, CommitDetail, CommitScope, Repository, RevisionRange, Source, find_commit};
 
 type FilesCallback =
     Box<dyn FnMut(&RevisionRange) -> std::result::Result<Vec<File>, String> + Send + 'static>;
@@ -93,6 +93,28 @@ impl Fake {
             }
         }
         Ok(out)
+    }
+
+    pub(super) fn commit_detail(&self, hash: &CommitHash) -> crate::Result<CommitDetail> {
+        let all =
+            (self.commits.lock().unwrap())(CommitScope::All, usize::MAX).map_err(Error::Fake)?;
+        let found = find_commit(hash.as_str(), &all).ok_or_else(|| Error::UnknownRevision {
+            rev: hash.as_str().to_owned(),
+        })?;
+        let base = found
+            .parents
+            .first()
+            .map(|parent| parent.as_str().to_owned())
+            .unwrap_or_else(|| crate::git::rev_parse::EMPTY_TREE.to_owned());
+        let range = RevisionRange::Between(base, found.hash.as_str().to_owned());
+        let files = self.list_files(&range)?;
+        Ok(CommitDetail {
+            commit: found.clone(),
+            full_hash: found.hash.clone(),
+            author_email: String::new(),
+            body: String::new(),
+            files,
+        })
     }
 }
 
