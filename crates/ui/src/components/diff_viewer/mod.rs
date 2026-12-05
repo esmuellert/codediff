@@ -125,6 +125,12 @@ pub fn DiffViewer(
 
     let menu_visible = has_selection && menu_open;
     let toggle = viewer_mode_listener(menu_visible, set_menu_open);
+    let content_ref = use_ref(scope, || None::<loom::NodeHandle>);
+    let focus_container: Rc<dyn Fn()> = Rc::new(move || {
+        if let Some(handle) = content_ref.current().as_ref() {
+            handle.focus_tab_stop();
+        }
+    });
 
     let theme = *ctx.theme;
     let message = |text: String| {
@@ -186,11 +192,13 @@ pub fn DiffViewer(
             ..,
             Column {
                 key: 0u32,
+                ref: Some(content_ref),
                 layout: Layout { grow: 1, ..Default::default() },
                 ..,
                 DiffHeader {
                     menu_open: menu_visible,
                     set_menu_open,
+                    on_focus: Some(Rc::clone(&focus_container)),
                 }
                 { view }
             }

@@ -3,7 +3,10 @@
 mod hit;
 mod route;
 
-pub(crate) use route::{focusable, key as route_key, mouse as route_mouse, move_focus};
+pub(crate) use route::{
+    find_tab_stop, focusable, key as route_key, mouse as route_mouse, move_focus,
+    surviving_focus_ancestor,
+};
 
 use std::rc::Rc;
 

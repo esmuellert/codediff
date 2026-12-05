@@ -763,7 +763,7 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
     assert_ne!(harness.style_at(card_x + 4, 4).bg, theme.status.bg);
     assert_eq!(harness.style_at(card_x + 4, 4).fg, Some(theme.tree.name));
 
-    // 2. Strictly two-pane focus (`Explorer` <-> `DiffCards`):
+    // 2. Two-pane Tab focus (`Explorer` <-> `DiffCards`) + click-to-focus individual `DiffCard`:
     //    - Initially Explorer has focus (`(0, 1)` focused, outer right `(outer_x, 1)` calm, Card 0 `(card_x, 3)` calm).
     assert_eq!(harness.style_at(0, 1).fg, focused_fg);
     assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
@@ -776,19 +776,26 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
     assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
     assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
 
-    //    - Clicking inside Card 0 does NOT steal focus from `DiffCards`'s outer `<Border>`:
-    harness.click(card_x + 4, 5).force_draw();
-    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
-    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
-
-    //    - Pressing Tab AGAIN returns directly to Explorer in 1 press (never trapped inside cards)!
+    //    - Pressing Tab AGAIN returns directly to Explorer in 1 press!
     harness.press(loom::crokey::key!(tab)).force_draw();
     assert_eq!(harness.style_at(0, 1).fg, focused_fg);
     assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
 
-    //    - Tab back to `DiffCards` for scrolling:
-    harness.press(loom::crokey::key!(tab)).force_draw();
+    //    - Clicking inside Card 0 focuses ONLY Card 0 (`focused_fg`), while outer `<Border>` turns calm:
+    harness.click(card_x + 4, 5).force_draw();
+    assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
+
+    //    - Pressing Esc inside Card 0 steps focus back out to `DiffCards`'s outer `<Border>`:
+    harness.press(loom::crokey::key!(esc)).force_draw();
     assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
+
+    //    - Clicking Card 0 again re-focuses Card 0:
+    harness.click(card_x + 4, 5).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
 
     // 3. CSS-sticky inner card header + 1-row push-off:
     //    Card 0 has 8 diff lines -> height = 11 (`start_y = 0`, `bottom_y = 10`).
@@ -801,8 +808,8 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
     }
     harness.force_draw();
     assert_eq!(harness.cells().cell((card_x, 3)).unwrap().symbol(), "╭");
-    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
-    assert_eq!(harness.style_at(outer_x, 3).fg, focused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
+    assert_eq!(harness.style_at(outer_x, 3).fg, unfocused_fg);
     assert!(harness.screen_line(4).contains(" M src/alpha.rs"));
     assert_eq!(harness.style_at(card_x + 4, 4).bg, theme.normal.bg);
     assert!(harness.screen_line(5).contains("old_a_05"));
@@ -819,6 +826,28 @@ fn app_folder_view_isolates_inner_card_focus_aligns_header_and_pins_sticky_heade
     assert_eq!(harness.cells().cell((card_x, 4)).unwrap().symbol(), "╰");
     assert_eq!(harness.cells().cell((card_x, 5)).unwrap().symbol(), "╭");
     assert_eq!(harness.style_at(card_x, 5).fg, unfocused_fg);
+
+    //    Clicking inside Card 1 moves focus to Card 1 (`y = 5` lights up, Card 0 at `y = 3` turns calm):
+    harness.click(card_x + 4, 7).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 5).fg, focused_fg);
+
+    //    Pressing Tab while Card 1 is focused jumps directly to Explorer in 1 press (never trapped inside cards)!
+    harness.press(loom::crokey::key!(tab)).force_draw();
+    assert_eq!(harness.style_at(0, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+
+    //    Resize taller (`100x30`) so empty space appears below Card 1, click Card 0, then click below Card 1:
+    //    clicking blank space below the last card focuses `DiffCards`'s outer `<Border>`!
+    harness.resize(100, 30).force_draw();
+    harness.click(card_x + 4, 5).force_draw();
+    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
+    harness.click(card_x + 4, 27).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 14).fg, unfocused_fg);
+    harness.resize(100, 16).force_draw();
 
     //    Single-file mode still lights up the outer right `<Border>` when focused!
     harness.press(loom::crokey::key!(tab)).force_draw();
@@ -1005,4 +1034,243 @@ fn explorer_neighbor_prefetch_renders_adjacent_files_and_directories_on_frame_ze
     let a1_screen = app.screen().join("\n");
     assert!(!a1_screen.contains("Loading file"), "{a1_screen}");
     assert!(a1_screen.contains("pub fn a1()"), "{a1_screen}");
+}
+
+#[test]
+fn clicking_diff_card_scrolls_only_that_card_horizontally() {
+    let long_line = |prefix: &str| format!("{prefix}_{}", "z".repeat(80));
+    let first = file("src/alpha.rs");
+    let second = file("src/beta.rs");
+    let files = vec![first.clone(), second.clone()];
+    let services = fake_services(
+        vec![files],
+        vec![
+            make_diff(first, &long_line("LEFT_ALPHA"), &long_line("RIGHT_ALPHA")),
+            make_diff(second, &long_line("LEFT_BETA"), &long_line("RIGHT_BETA")),
+        ],
+    );
+    let mut config = config::Config::default();
+    config.ui.explorer_width = 24;
+    config.ui.wrap = false;
+    let mut harness = Harness::new::<ui::components::App>(
+        ui::components::AppProps {
+            repo_name: Some(Rc::from("repo")),
+            revision_range: ui::RevisionRange::Worktree,
+            config: Rc::new(config),
+            keybindings: Rc::new(ui::KeyMap::default()),
+            vcs: Rc::clone(&services.vcs),
+            diff: Rc::clone(&services.diff),
+            syntax: Rc::clone(&services.syntax),
+            watcher: Rc::new(ui::services::WatcherService::fake()),
+        },
+        100,
+        16,
+    );
+    wait(&services, &mut harness);
+
+    harness.press(loom::crokey::key!(j)).force_draw();
+    wait(&services, &mut harness);
+
+    let before = harness.screen().join("\n");
+    assert!(before.contains("LEFT_ALPHA"), "{before}");
+    assert!(before.contains("LEFT_BETA"), "{before}");
+
+    // Click inside Card 0 (`src/alpha.rs`, row 5) and press `l` to scroll horizontally:
+    // only Card 0 scrolls; Card 1 (`LEFT_BETA`) stays at `x = 0`!
+    harness.click(30, 5).force_draw();
+    for _ in 0..12 {
+        harness.press(loom::crokey::key!(l));
+    }
+    harness.force_draw();
+    let scrolled = harness.screen().join("\n");
+    assert!(!scrolled.contains("LEFT_ALPHA"), "{scrolled}");
+    assert!(scrolled.contains("LEFT_BETA"), "{scrolled}");
+
+    // `h` scrolls Card 0 back to `x = 0`.
+    for _ in 0..12 {
+        harness.press(loom::crokey::key!(h));
+    }
+    harness.force_draw();
+    let restored = harness.screen().join("\n");
+    assert!(restored.contains("LEFT_ALPHA"), "{restored}");
+}
+
+#[test]
+fn clicking_diff_header_and_border_focuses_right_container_and_revision_header_keeps_focus() {
+    let lines = |marker: &str, count: usize| {
+        (1..=count)
+            .map(|line| format!("{marker}_{line:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let first = file("src/alpha.rs").set_stats(Stats::new(30, 30));
+    let second = file("src/beta.rs").set_stats(Stats::new(8, 8));
+    let files = vec![first.clone(), second.clone()];
+    let services = fake_services(
+        vec![files],
+        vec![
+            make_diff(first, &lines("old_a", 30), &lines("new_a", 30)),
+            make_diff(second, &lines("old_b", 8), &lines("new_b", 8)),
+        ],
+    );
+    let mut config = config::Config::default();
+    config.ui.explorer_width = 30;
+    config.ui.theme = "catppuccin-mocha".to_owned();
+    let mut harness = Harness::new::<ui::components::App>(
+        ui::components::AppProps {
+            repo_name: Some(Rc::from("repo")),
+            revision_range: ui::RevisionRange::Worktree,
+            config: Rc::new(config),
+            keybindings: Rc::new(ui::KeyMap::default()),
+            vcs: Rc::clone(&services.vcs),
+            diff: Rc::clone(&services.diff),
+            syntax: Rc::clone(&services.syntax),
+            watcher: Rc::new(ui::services::WatcherService::fake()),
+        },
+        100,
+        16,
+    );
+    wait(&services, &mut harness);
+
+    let theme = Theme::named("catppuccin-mocha").unwrap();
+    let focused_fg = theme.normal.patch(theme.border_focused).fg;
+    let unfocused_fg = theme.normal.patch(theme.border).fg;
+    let outer_x: u16 = 34;
+    let card_x: u16 = 35;
+
+    // Select `src` directory -> folder mode. Explorer is initially focused.
+    harness.press(loom::crokey::key!(j)).force_draw();
+    wait(&services, &mut harness);
+    assert_eq!(harness.style_at(0, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+
+    // 1. Clicking `DiffHeader` (`y = 2`) from Explorer focuses outer `DiffCards`:
+    //    outer right border lights up, Explorer blurs, and `j` scrolls `DiffCards`!
+    harness.click(outer_x + 4, 2).force_draw();
+    assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
+    harness.press(loom::crokey::key!(j)).force_draw();
+    assert!(!harness.screen_line(5).contains("old_a_01"));
+
+    // 2. Click inside Card 0 -> Card 0 lights up, outer border turns calm;
+    //    then click `DiffHeader` (`y = 2`) -> focus returns to outer `DiffCards`!
+    harness.click(card_x + 4, 5).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
+
+    harness.click(outer_x + 4, 2).force_draw();
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(card_x, 3).fg, unfocused_fg);
+
+    // 3. Click non-focusable `RevisionHeader` (`y = 0`): focus stays on `DiffCards`, NOT Explorer!
+    harness.click(60, 0).force_draw();
+    assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+
+    // 4. Click Explorer, then click outer right `<Border>` 1-cell top edge (`y = 1`):
+    //    focuses `DiffCards`!
+    harness.click(2, 2).force_draw();
+    assert_eq!(harness.style_at(0, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+
+    harness.click(outer_x + 4, 1).force_draw();
+    assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+
+    // 5. Single-file mode: from Explorer focus, click `DiffHeader` (`y = 2`) -> focuses file viewer;
+    //    also from Explorer focus, clicking `View ▾` pill opens menu AND focuses right pane so `Esc` closes it!
+    harness.click(2, 4).force_draw();
+    wait(&services, &mut harness);
+    assert_eq!(harness.style_at(0, 1).fg, focused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+
+    harness.click(outer_x + 4, 2).force_draw();
+    assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+    harness.press(loom::crokey::key!(j)).force_draw();
+    assert!(
+        harness.screen_line(3).contains("old_a_02"),
+        "{}",
+        harness.screen().join("\n")
+    );
+
+    harness.click(2, 4).force_draw();
+    assert_eq!(harness.style_at(0, 1).fg, focused_fg);
+    let line2 = harness.screen_line(2);
+    let view_byte = line2.find("View").expect("View pill");
+    let view_x = line2[..view_byte].chars().count() as u16;
+    harness.click(view_x + 1, 2).force_draw();
+    assert!(harness.screen().iter().any(|l| l.contains("Side by side")));
+    assert_eq!(harness.style_at(outer_x, 1).fg, focused_fg);
+
+    harness.press(loom::crokey::key!(esc)).force_draw();
+    assert!(!harness.screen().iter().any(|l| l.contains("Side by side")));
+}
+
+#[test]
+fn scrolling_focused_diff_card_out_of_view_falls_back_to_diff_cards() {
+    let lines = |marker: &str, count: usize| {
+        (1..=count)
+            .map(|line| format!("{marker}_{line:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let first = file("src/alpha.rs").set_stats(Stats::new(8, 8));
+    let second = file("src/beta.rs").set_stats(Stats::new(20, 20));
+    let files = vec![first.clone(), second.clone()];
+    let services = fake_services(
+        vec![files],
+        vec![
+            make_diff(first, &lines("old_a", 8), &lines("new_a", 8)),
+            make_diff(second, &lines("old_b", 20), &lines("new_b", 20)),
+        ],
+    );
+    let mut config = config::Config::default();
+    config.ui.explorer_width = 30;
+    config.ui.theme = "catppuccin-mocha".to_owned();
+    let mut harness = Harness::new::<ui::components::App>(
+        ui::components::AppProps {
+            repo_name: Some(Rc::from("repo")),
+            revision_range: ui::RevisionRange::Worktree,
+            config: Rc::new(config),
+            keybindings: Rc::new(ui::KeyMap::default()),
+            vcs: Rc::clone(&services.vcs),
+            diff: Rc::clone(&services.diff),
+            syntax: Rc::clone(&services.syntax),
+            watcher: Rc::new(ui::services::WatcherService::fake()),
+        },
+        100,
+        16,
+    );
+    wait(&services, &mut harness);
+
+    let theme = Theme::named("catppuccin-mocha").unwrap();
+    let focused_fg = theme.normal.patch(theme.border_focused).fg;
+    let unfocused_fg = theme.normal.patch(theme.border).fg;
+    let outer_x: u16 = 34;
+    let card_x: u16 = 35;
+
+    harness.press(loom::crokey::key!(j)).force_draw();
+    wait(&services, &mut harness);
+
+    // Click inside Card 0 -> Card 0 focused.
+    harness.click(card_x + 4, 5).force_draw();
+    assert_eq!(harness.style_at(card_x, 3).fg, focused_fg);
+    assert_eq!(harness.style_at(outer_x, 1).fg, unfocused_fg);
+
+    // Scroll Card 0 completely off-screen (Card 0 height = 11, wheel_step = 3 -> 4 wheel ticks = y 12).
+    // First tick loads Card 1; subsequent ticks unmount Card 0.
+    harness.wheel(outer_x + 4, 5, 1).force_draw();
+    wait(&services, &mut harness);
+    for _ in 0..4 {
+        harness.wheel(outer_x + 4, 5, 1).force_draw();
+    }
+    assert!(!harness.screen().iter().any(|l| l.contains("src/alpha.rs")));
+
+    // Focus stays in the right pane (NOT jumping to `Explorer`), and `j` still scrolls `DiffCards`!
+    assert_eq!(harness.style_at(0, 1).fg, unfocused_fg);
+    let before_j = harness.screen().join("\n");
+    harness.press(loom::crokey::key!(j)).force_draw();
+    assert_ne!(harness.screen().join("\n"), before_j);
 }

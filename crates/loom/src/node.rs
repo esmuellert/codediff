@@ -41,6 +41,7 @@ pub struct Host {
     pub measure: Option<MeasureFn<Host>>,
     pub listeners: Listeners,
     pub focusable: bool,
+    pub tab_stop: bool,
     pub auto_focus: bool,
     /// Where to write this node's handle once it has a rectangle.
     pub node_ref: Option<Ref<Option<NodeHandle>>>,
@@ -76,6 +77,7 @@ impl Default for Host {
             measure: None,
             listeners: Listeners::default(),
             focusable: false,
+            tab_stop: true,
             auto_focus: false,
             node_ref: None,
             too_small: None,
@@ -246,6 +248,16 @@ impl NodeHandle {
             crate::current::with(|rt| crate::event::focusable(rt, self)).unwrap_or(false);
         if focusable && let Some(held) = crate::current::held() {
             crate::event::move_focus(&held, Some(self));
+        }
+    }
+    /// Focus the first `focusable && tab_stop` node at or inside this handle,
+    /// falling back to the first `focusable` descendant.
+    pub fn focus_tab_stop(self) {
+        let target = crate::current::with(|rt| crate::event::find_tab_stop(rt, self)).flatten();
+        if let Some(target) = target
+            && let Some(held) = crate::current::held()
+        {
+            crate::event::move_focus(&held, Some(target));
         }
     }
     pub fn has_focus(self) -> bool {

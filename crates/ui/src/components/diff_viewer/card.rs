@@ -17,6 +17,7 @@ use super::side_by_side::{SideBySide, SideBySideProps, side_by_side_geometry};
 use super::single_file::{SingleFile, SingleFileProps, single_file_geometry};
 use crate::components::border::{Border, BorderProps};
 use crate::components::context::Ui;
+use crate::keybindings::Action;
 use crate::services::SyntaxService;
 
 pub(super) fn card_height(
@@ -44,15 +45,28 @@ pub(super) fn card_height(
         .min(u32::from(u16::MAX)) as u16
 }
 
-fn horizontal_wheel(scroll: loom::ScrollHandle) -> Listeners {
-    Listeners::new().on_wheel(move |wheel| {
-        if wheel.horizontal == 0 {
-            Bubble::Continue
-        } else {
-            scroll.scroll_x_by(wheel.horizontal.saturating_mul(3));
-            Bubble::Stop
-        }
-    })
+fn horizontal_listeners(scope: &mut Scope, scroll: loom::ScrollHandle) -> Listeners {
+    let keybindings = use_context::<Ui>(scope).keybindings;
+    Listeners::new()
+        .on_key(move |key| {
+            if keybindings.matches(Action::MoveLeft, key) {
+                scroll.scroll_x_by(-1);
+                Bubble::Stop
+            } else if keybindings.matches(Action::MoveRight, key) {
+                scroll.scroll_x_by(1);
+                Bubble::Stop
+            } else {
+                Bubble::Continue
+            }
+        })
+        .on_wheel(move |wheel| {
+            if wheel.horizontal == 0 {
+                Bubble::Continue
+            } else {
+                scroll.scroll_x_by(wheel.horizontal.saturating_mul(3));
+                Bubble::Stop
+            }
+        })
 }
 
 #[component]
@@ -87,7 +101,7 @@ pub fn DiffCard(
     );
 
     let (scroll_view, scroll_handle) = use_scroll(scope, loom::ScrollOffset::default);
-    let listeners = horizontal_wheel(scroll_handle);
+    let listeners = horizontal_listeners(scope, scroll_handle);
     let horizontal_view = scroll_view.axes(true, false).with_added_x(*scroll_x);
     let terminal_line_count = geometry.terminal_line_count() as usize;
     let visible_terminal_line_count = usize::from(size.height.saturating_sub(1));
@@ -205,6 +219,8 @@ pub fn DiffCard(
             layout: border_layout,
             Column {
                 ref: Some(node_ref),
+                focusable: true,
+                tab_stop: false,
                 listeners,
                 layout: Layout { grow: 1, ..Default::default() },
                 ..,

@@ -19,15 +19,30 @@ macro_rules! container {
         #[doc = $doc]
         pub struct $name;
 
-        #[derive(Default)]
         pub struct $props {
             pub layout: Layout,
             pub listeners: Listeners,
             pub focusable: bool,
+            pub tab_stop: bool,
             pub auto_focus: bool,
             pub too_small: Option<Node>,
             pub node_ref: NodeRef,
             pub children: Children,
+        }
+
+        impl Default for $props {
+            fn default() -> Self {
+                Self {
+                    layout: Layout::default(),
+                    listeners: Listeners::default(),
+                    focusable: false,
+                    tab_stop: true,
+                    auto_focus: false,
+                    too_small: None,
+                    node_ref: None,
+                    children: Vec::new(),
+                }
+            }
         }
 
         impl Element for $name {
@@ -39,6 +54,7 @@ macro_rules! container {
                     layout: props.layout,
                     listeners: props.listeners,
                     focusable: props.focusable,
+                    tab_stop: props.tab_stop,
                     auto_focus: props.auto_focus,
                     node_ref: props.node_ref,
                     too_small: props.too_small.map(Box::new),
@@ -83,6 +99,7 @@ pub struct ScrollProps {
     pub write_metrics: bool,
     pub listeners: Listeners,
     pub focusable: bool,
+    pub tab_stop: bool,
     pub auto_focus: bool,
     pub node_ref: NodeRef,
     pub children: Children,
@@ -104,6 +121,7 @@ impl Default for ScrollProps {
             write_metrics: true,
             listeners: Listeners::default(),
             focusable: false,
+            tab_stop: true,
             auto_focus: false,
             node_ref: None,
             children: Vec::new(),
@@ -145,6 +163,7 @@ impl Element for Scroll {
             layout: props.layout,
             listeners: props.listeners,
             focusable: props.focusable,
+            tab_stop: props.tab_stop,
             auto_focus: props.auto_focus,
             node_ref: props.node_ref,
             children: props.children,
@@ -263,6 +282,7 @@ pub struct CanvasProps {
     pub layout: Layout,
     pub listeners: Listeners,
     pub focusable: bool,
+    pub tab_stop: bool,
     pub auto_focus: bool,
     pub node_ref: NodeRef,
     pub paint: Rc<dyn Fn(&mut Paint<'_>)>,
@@ -278,6 +298,7 @@ impl Default for CanvasProps {
             },
             listeners: Listeners::default(),
             focusable: false,
+            tab_stop: true,
             auto_focus: false,
             node_ref: None,
             paint: Rc::new(|_| {}),
@@ -294,6 +315,7 @@ impl Element for Canvas {
             layout: props.layout,
             listeners: props.listeners,
             focusable: props.focusable,
+            tab_stop: props.tab_stop,
             auto_focus: props.auto_focus,
             node_ref: props.node_ref,
             paint: Some(props.paint),
