@@ -183,7 +183,7 @@ fn cjk_query_backspace_enter_on_open_and_empty_no_matches_state() {
         RevisionRange::Range {
             from: "fb0d76c".to_owned(),
             to: "c7c7c7c".to_owned(),
-            base: RangeBase::Direct
+            base: RangeBase::MergeBase
         }
     );
 
@@ -281,7 +281,7 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
         RevisionRange::Range {
             from: "fb0d76c".to_owned(),
             to: "89480e6".to_owned(),
-            base: RangeBase::Direct
+            base: RangeBase::MergeBase
         }
     );
 
@@ -299,7 +299,7 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
         RevisionRange::Range {
             from: "fb0d76c".to_owned(),
             to: "89480e6".to_owned(),
-            base: RangeBase::Direct
+            base: RangeBase::MergeBase
         }
     );
 
@@ -610,7 +610,7 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
         RevisionRange::Range {
             from: "a000000".to_owned(),
             to: format!("a{:06x}", 695),
-            base: RangeBase::Direct
+            base: RangeBase::MergeBase
         }
     );
 

@@ -358,7 +358,7 @@ fn clicking_an_unselected_row_selects_it_and_clicking_again_opens_it() {
         *range_log.borrow(),
         RevisionRange::WorkingTree {
             from: "bbbbbbb".to_owned(),
-            base: RangeBase::Direct
+            base: RangeBase::MergeBase
         }
     );
     assert_eq!(*picking_log.borrow(), None);
@@ -390,7 +390,7 @@ fn clicking_an_unselected_row_selects_it_and_clicking_again_opens_it() {
         *range_log2.borrow(),
         RevisionRange::WorkingTree {
             from: "ccccccc".to_owned(),
-            base: RangeBase::Direct
+            base: RangeBase::MergeBase
         }
     );
 }
@@ -1248,6 +1248,103 @@ fn picking_from_or_to_in_merge_base_mode_preserves_merge_base() {
         RevisionRange::WorkingTree {
             from: "cccc333".to_owned(),
             base: RangeBase::MergeBase,
+        }
+    );
+}
+
+#[test]
+fn picking_from_worktree_defaults_to_merge_base_and_subsequent_picks_preserve_direct_after_toggle()
+{
+    let mut head = commit("aaaa111", &["bbbb222"], "head commit");
+    head.current = true;
+    head.branches = vec!["main".to_owned()];
+    let commits = vec![
+        head,
+        commit("bbbb222", &["cccc333"], "middle commit"),
+        commit("cccc333", &[], "root commit"),
+    ];
+
+    // 1. Starting from Worktree and picking From = bbbb222 defaults to MergeBase.
+    let from_log = Rc::new(RefCell::new(RevisionRange::Worktree));
+    let mut h_from = mount_picker(
+        PickerFixture {
+            commits: Rc::new(commits.clone()),
+            worktree_files: Some(1),
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(PickerTarget::From),
+            theme: Theme::DARK,
+            branch_drawing: false,
+            range_log: Some(Rc::clone(&from_log)),
+            picking_log: None,
+        },
+        80,
+        14,
+    );
+    h_from.press(key!(down)).press(key!(enter)).force_draw();
+    assert_eq!(
+        *from_log.borrow(),
+        RevisionRange::WorkingTree {
+            from: "bbbb222".to_owned(),
+            base: RangeBase::MergeBase,
+        }
+    );
+
+    // 2. Starting from Worktree and picking To = bbbb222 defaults to MergeBase.
+    let to_log = Rc::new(RefCell::new(RevisionRange::Worktree));
+    let mut h_to = mount_picker(
+        PickerFixture {
+            commits: Rc::new(commits.clone()),
+            worktree_files: Some(1),
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(PickerTarget::To),
+            theme: Theme::DARK,
+            branch_drawing: false,
+            range_log: Some(Rc::clone(&to_log)),
+            picking_log: None,
+        },
+        80,
+        14,
+    );
+    h_to.press(key!(down))
+        .press(key!(down))
+        .press(key!(enter))
+        .force_draw();
+    assert_eq!(
+        *to_log.borrow(),
+        RevisionRange::Range {
+            from: "aaaa111".to_owned(),
+            to: "bbbb222".to_owned(),
+            base: RangeBase::MergeBase,
+        }
+    );
+
+    // 3. Once toggled to Direct, subsequent From/To picks preserve Direct.
+    let direct_log = Rc::new(RefCell::new(RevisionRange::Worktree));
+    let mut h_direct = mount_picker(
+        PickerFixture {
+            commits: Rc::new(commits),
+            worktree_files: Some(1),
+            initial_range: RevisionRange::Range {
+                from: "aaaa111".to_owned(),
+                to: "bbbb222".to_owned(),
+                base: RangeBase::Direct,
+            },
+            initial_picking: Some(PickerTarget::To),
+            theme: Theme::DARK,
+            branch_drawing: false,
+            range_log: Some(Rc::clone(&direct_log)),
+            picking_log: None,
+        },
+        80,
+        14,
+    );
+    h_direct.press(key!(down)).press(key!(enter)).force_draw();
+    assert_eq!(
+        *direct_log.borrow(),
+        RevisionRange::Range {
+            from: "aaaa111".to_owned(),
+            to: "cccc333".to_owned(),
+            base: RangeBase::Direct,
         }
     );
 }

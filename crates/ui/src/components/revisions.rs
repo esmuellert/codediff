@@ -210,7 +210,7 @@ pub fn apply_picked_revision(
                     } else {
                         Some(RevisionRange::WorkingTree {
                             from: picked_str,
-                            base: RangeBase::Direct,
+                            base: RangeBase::MergeBase,
                         })
                     }
                 }
@@ -233,17 +233,17 @@ pub fn apply_picked_revision(
                 RevisionRange::Commit(to) => Some(RevisionRange::Range {
                     from: picked_str,
                     to: to.clone(),
-                    base: RangeBase::Direct,
+                    base: RangeBase::MergeBase,
                 }),
             }
         }
         PickerTarget::To => {
             let (from, base) = match range {
-                RevisionRange::Worktree => (from_rev_string(range, commits), RangeBase::Direct),
+                RevisionRange::Worktree => (from_rev_string(range, commits), RangeBase::MergeBase),
                 RevisionRange::WorkingTree { from, base } => (from.clone(), *base),
                 RevisionRange::Range { from, base, .. } => (from.clone(), *base),
                 RevisionRange::Staged(from) | RevisionRange::Commit(from) => {
-                    (from.clone(), RangeBase::Direct)
+                    (from.clone(), RangeBase::MergeBase)
                 }
             };
             let from_is_head = matches!(range, RevisionRange::Worktree)
