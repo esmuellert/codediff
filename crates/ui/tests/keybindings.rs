@@ -487,3 +487,40 @@ fn toggle_spotlight_is_independent_of_stage() {
         Some(full_fg)
     );
 }
+
+#[test]
+fn app_honors_graph_style_config_advanced_and_native() {
+    let mount_with_mode = |mode: config::GraphStyle| {
+        let c1 = commit("aaaa1111", &[], "feat: first commit");
+        let c2 = commit("bbbb2222", &["aaaa1111"], "feat: second commit");
+        let mut cfg = Config::default();
+        cfg.ui.theme = "catppuccin-mocha".to_owned();
+        cfg.ui.graph_style = mode;
+        let (mut h, pool) =
+            mount_app_with_config(Vec::new(), Vec::new(), vec![c2, c1], cfg, 100, 16);
+        fake_services::wait_pool(&pool, &mut h);
+        h.press(key!(a)).force_draw();
+        fake_services::wait_pool(&pool, &mut h);
+        h.screen().join("\n")
+    };
+
+    let always_screen = mount_with_mode(config::GraphStyle::Advanced);
+    assert!(
+        always_screen
+            .chars()
+            .any(|ch| ('\u{f5d0}'..='\u{f60d}').contains(&ch)),
+        "expected branch-drawing glyphs for Advanced: {always_screen}"
+    );
+
+    let never_screen = mount_with_mode(config::GraphStyle::Native);
+    assert!(
+        !never_screen
+            .chars()
+            .any(|ch| ('\u{f5d0}'..='\u{f60d}').contains(&ch)),
+        "expected no branch-drawing glyphs for Native: {never_screen}"
+    );
+    assert!(
+        never_screen.contains('○'),
+        "expected box-drawing commit dot for Native: {never_screen}"
+    );
+}
