@@ -4,6 +4,7 @@ updates:
   # Cargo — one entry covers the whole workspace.
   - package-ecosystem: "cargo"
     directory: "/"
+    versioning-strategy: increase
     schedule:
       interval: "weekly"
       day: "wednesday"
