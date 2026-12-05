@@ -139,7 +139,7 @@ fn pill_component_renders_rgb_inactive_and_active_states_and_handles_click() {
         1,
     );
     assert_eq!(inactive.screen_line(0), "\u{e0b6}View ▾\u{e0b4}");
-    assert_eq!(inactive.style_at(1, 0).bg, theme.cursor_line.bg);
+    assert_eq!(inactive.style_at(1, 0).bg, theme.surface.bg);
     assert_eq!(inactive.style_at(1, 0).fg, Some(theme.tree.name));
     assert_eq!(inactive.style_at(6, 0).fg, Some(theme.tree.previous));
 

@@ -44,6 +44,7 @@ pub struct Theme {
     pub filler: Style,
     pub line_number: Style,
     pub line_number_current: Style,
+    pub surface: Style,
     pub cursor_line: Style,
     pub divider: Style,
 
@@ -133,7 +134,7 @@ impl Theme {
     }
 
     /// Every style, for tests that need to check all of them at once.
-    pub fn styles(&self) -> [Style; 15] {
+    pub fn styles(&self) -> [Style; 16] {
         [
             self.normal,
             self.deleted,
@@ -144,6 +145,7 @@ impl Theme {
             self.filler,
             self.line_number,
             self.line_number_current,
+            self.surface,
             self.cursor_line,
             self.divider,
             self.status,
@@ -420,7 +422,9 @@ mod tests {
             assert_ne!(theme.deleted.bg, theme.normal.bg, "{name}");
             assert_ne!(theme.inserted.bg, theme.inserted_text.bg, "{name}");
             assert_ne!(theme.deleted.bg, theme.deleted_text.bg, "{name}");
+            assert_ne!(theme.surface.bg, theme.normal.bg, "{name}");
             assert_ne!(theme.cursor_line.bg, theme.normal.bg, "{name}");
+            assert_ne!(theme.cursor_line.bg, theme.surface.bg, "{name}");
             assert_ne!(theme.status.bg, theme.normal.bg, "{name}");
         }
     }

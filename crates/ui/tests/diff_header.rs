@@ -423,8 +423,8 @@ fn every_theme_highlights_open_trigger_and_menu_items_cleanly() {
         let header = harness.screen_line(0);
         let trigger_col = col_of(&header, "View ▾");
         let closed_style = harness.style_at(trigger_col, 0);
-        let expected_closed_bg = match (theme.normal.bg, theme.cursor_line.bg) {
-            (Some(Color::Rgb(..)), Some(Color::Rgb(..))) => theme.cursor_line.bg,
+        let expected_closed_bg = match (theme.normal.bg, theme.surface.bg) {
+            (Some(Color::Rgb(..)), Some(Color::Rgb(..))) => theme.surface.bg,
             _ => theme.normal.bg,
         };
         assert_eq!(closed_style.bg, expected_closed_bg, "{}", theme.name);
