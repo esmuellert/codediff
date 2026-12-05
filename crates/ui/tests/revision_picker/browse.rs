@@ -961,3 +961,45 @@ fn toggle_refs_is_noop_when_commit_has_only_one_branch_and_one_tag() {
         h.screen().join("\n")
     );
 }
+
+#[test]
+fn regression_expanded_commit_entry_scrolls_header_off_top_without_pinning() {
+    let mut c0 = commit("aaaa1111", &["bbbb2222"], "feat: many tags header");
+    c0.tags = (1..=60).map(|i| format!("v0.9.{i}")).collect();
+    let c1 = commit("bbbb2222", &["cccc3333"], "feat: second row");
+    let c2 = commit("cccc3333", &["dddd4444"], "feat: third row");
+    let c3 = commit("dddd4444", &["eeee5555"], "feat: fourth row");
+    let c4 = commit("eeee5555", &[], "feat: fifth row");
+
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(vec![c0, c1, c2, c3, c4]),
+            worktree_files: None,
+            initial_range: RevisionRange::Against("aaaa1111".to_owned()),
+            initial_picking: Some(RevisionSide::Left),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        90,
+        8,
+    );
+
+    // Expand all 60 tags on c0 (`t`), then move down past c0 so c0's header scrolls off top.
+    h.press(key!(t)).force_draw();
+    assert!(h.screen().join("\n").contains("many tags header"));
+    for _ in 0..4 {
+        h.press(key!(j)).force_draw();
+    }
+
+    let after = h.screen().join("\n");
+    assert!(
+        !after.contains("many tags header"),
+        "c0 header must scroll off the top instead of pinning at row 0: {after}"
+    );
+    assert!(
+        after.contains("fifth row"),
+        "expected fifth row visible: {after}"
+    );
+}

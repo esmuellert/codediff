@@ -72,17 +72,20 @@ pub(crate) fn draw(held: &RuntimeRef, cells: &mut Cells, area: Rect) {
         let mut state = LayoutState {
             placed: Vec::new(),
             nth: HashMap::new(),
-            metrics_changed: false,
+            metrics_scopes: Vec::new(),
             scroll_stack: Vec::new(),
             active_sticky_scroll: None,
         };
         for node in &tree {
             lay_out(node, area, area, None, Transform::ZERO, &mut state);
         }
-        let metrics_changed = state.metrics_changed;
+        let metrics_scopes = state.metrics_scopes;
         held.borrow_mut().placed = state.placed;
-        if metrics_changed {
-            held.borrow_mut().mark(root);
+        if !metrics_scopes.is_empty() {
+            let mut rt = held.borrow_mut();
+            for scope in metrics_scopes {
+                rt.mark(scope);
+            }
         }
 
         // Refs are written before layout effects run.
@@ -154,7 +157,7 @@ struct ScrollFrame {
 struct LayoutState {
     placed: Vec<FrameNode>,
     nth: HashMap<ScopeId, u32>,
-    metrics_changed: bool,
+    metrics_scopes: Vec<crate::scope::ScopeId>,
     scroll_stack: Vec<ScrollFrame>,
     active_sticky_scroll: Option<usize>,
 }
@@ -362,7 +365,7 @@ fn lay_out_scroll(
     };
     if let Some(view) = &node.host_desc.scroll {
         if node.host_desc.scroll_write_metrics && view.state.replace(metrics) != metrics {
-            state.metrics_changed = true;
+            state.metrics_scopes.push(node.scope);
         }
         let content_transform = transform
             .subtract(view.requested.clamp(metrics))
