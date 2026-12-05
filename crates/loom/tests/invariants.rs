@@ -691,3 +691,117 @@ fn tab_stop_false_accepts_click_focus_is_skipped_by_tab_and_steps_from_ancestor(
     assert!(h.screen_line(0).starts_with("*left"));
     assert!(h.screen_line(1).contains(" inner"));
 }
+
+#[component]
+fn NonFocusableChromeAndUnmountHost(scope: &mut Scope) -> Node {
+    let (show_child, set_show_child) = use_state(scope, || true);
+    let (left_focused, set_left_focused) = use_state(scope, || false);
+    let (right_focused, set_right_focused) = use_state(scope, || false);
+    let (child_focused, set_child_focused) = use_state(scope, || false);
+
+    let child = if show_child {
+        let marker = if child_focused { "*" } else { " " };
+        rsx! {
+            Column {
+                focusable: true,
+                tab_stop: false,
+                listeners: Listeners::new()
+                    .on_focus(move |_| {
+                        set_child_focused.set(true);
+                        Bubble::Stop
+                    })
+                    .on_blur(move |_| {
+                        set_child_focused.set(false);
+                        Bubble::Stop
+                    }),
+                layout: Layout { basis: Basis::Length(1), ..Default::default() },
+                ..,
+                Text { text: format!("{marker}child").into(), .. }
+            }
+        }
+    } else {
+        Node::Empty
+    };
+
+    let left_mark = if left_focused { "*" } else { " " };
+    let right_mark = if right_focused { "*" } else { " " };
+    rsx! {
+        Column {
+            listeners: Listeners::new().on_key(move |k| {
+                if k == crokey::key!(u) {
+                    set_show_child.set(false);
+                    Bubble::Stop
+                } else {
+                    Bubble::Continue
+                }
+            }),
+            ..,
+            Text { text: "chrome".into(), layout: Layout { basis: Basis::Length(1), ..Default::default() }, .. }
+            Row {
+                layout: Layout { grow: 1, ..Default::default() },
+                ..,
+                Column {
+                    focusable: true,
+                    auto_focus: true,
+                    listeners: Listeners::new()
+                        .on_focus(move |_| {
+                            set_left_focused.set(true);
+                            Bubble::Stop
+                        })
+                        .on_blur(move |_| {
+                            set_left_focused.set(false);
+                            Bubble::Stop
+                        }),
+                    layout: Layout { grow: 1, ..Default::default() },
+                    ..,
+                    Text { text: format!("{left_mark}left").into(), .. }
+                }
+                Column {
+                    focusable: true,
+                    listeners: Listeners::new()
+                        .on_focus(move |_| {
+                            set_right_focused.set(true);
+                            Bubble::Stop
+                        })
+                        .on_blur(move |_| {
+                            set_right_focused.set(false);
+                            Bubble::Stop
+                        }),
+                    layout: Layout { grow: 1, ..Default::default() },
+                    ..,
+                    Text { text: format!("{right_mark}right").into(), .. }
+                    { child }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn non_focusable_click_preserves_focus_and_unmounted_child_falls_back_to_ancestor() {
+    let mut h = Harness::new::<NonFocusableChromeAndUnmountHost>(
+        NonFocusableChromeAndUnmountHostProps {},
+        20,
+        4,
+    );
+    h.force_draw();
+    assert!(h.screen_line(1).starts_with("*left"));
+
+    // Click `right`, then click non-focusable `chrome` at row 0: focus stays on `right`.
+    h.click(12, 1).force_draw();
+    assert!(h.screen_line(1).starts_with(" left"));
+    assert!(h.screen_line(1).contains("*right"));
+
+    h.click(2, 0).force_draw();
+    assert!(h.screen_line(1).starts_with(" left"));
+    assert!(h.screen_line(1).contains("*right"));
+
+    // Click `child` (`tab_stop: false`), then unmount it: focus falls back to `right`, not `left`.
+    h.click(12, 2).force_draw();
+    assert!(h.screen_line(1).contains(" right"));
+    assert!(h.screen_line(2).contains("*child"));
+
+    h.press(crokey::key!(u)).force_draw();
+    assert!(h.screen_line(1).starts_with(" left"));
+    assert!(h.screen_line(1).contains("*right"));
+}

@@ -81,7 +81,7 @@ pub(crate) fn draw(held: &RuntimeRef, cells: &mut Cells, area: Rect) {
             lay_out(node, area, area, None, Transform::ZERO, &mut state);
         }
         let metrics_scopes = state.metrics_scopes;
-        held.borrow_mut().placed = state.placed;
+        let previous_placed = std::mem::replace(&mut held.borrow_mut().placed, state.placed);
         if !metrics_scopes.is_empty() {
             let mut rt = held.borrow_mut();
             for scope in metrics_scopes {
@@ -91,6 +91,7 @@ pub(crate) fn draw(held: &RuntimeRef, cells: &mut Cells, area: Rect) {
 
         // Refs are written before layout effects run.
         write_refs(held);
+        reconcile_focus(held, &previous_placed);
         auto_focus(held);
         run_effects(held, true);
         flush_inbox(held);
@@ -715,6 +716,26 @@ fn inset(area: Rect, pad: crate::layout::Edges) -> Rect {
         width: area.width.saturating_sub(pad.across()),
         height: area.height.saturating_sub(pad.down()),
     }
+}
+
+/// Preserves focus across frames, falling back to a surviving focusable
+/// ancestor if the focused node unmounted (for example, a virtualized card).
+fn reconcile_focus(held: &RuntimeRef, previous_placed: &[FrameNode]) {
+    let Some(focused) = held.borrow().focused else {
+        return;
+    };
+    let still_placed = {
+        let rt = held.borrow();
+        crate::event::focusable(&rt, focused)
+    };
+    if still_placed {
+        return;
+    }
+    let ancestor = {
+        let rt = held.borrow();
+        crate::event::surviving_focus_ancestor(previous_placed, &rt.placed, focused)
+    };
+    crate::event::move_focus(held, ancestor);
 }
 
 /// Focuses the first eligible auto-focus node once.

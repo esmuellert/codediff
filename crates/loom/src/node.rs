@@ -250,6 +250,16 @@ impl NodeHandle {
             crate::event::move_focus(&held, Some(self));
         }
     }
+    /// Focus the first `focusable && tab_stop` node at or inside this handle,
+    /// falling back to the first `focusable` descendant.
+    pub fn focus_tab_stop(self) {
+        let target = crate::current::with(|rt| crate::event::find_tab_stop(rt, self)).flatten();
+        if let Some(target) = target
+            && let Some(held) = crate::current::held()
+        {
+            crate::event::move_focus(&held, Some(target));
+        }
+    }
     pub fn has_focus(self) -> bool {
         crate::current::with(|rt| rt.focused_node() == Some(self)).unwrap_or(false)
     }

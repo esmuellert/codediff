@@ -36,7 +36,12 @@ fn truncate(text: &str, cells: u16) -> String {
     out
 }
 
-fn trigger_button(open: bool, theme: &Theme, set_menu_open: SetState<bool>) -> Node {
+fn trigger_button(
+    open: bool,
+    theme: &Theme,
+    set_menu_open: SetState<bool>,
+    on_focus: Option<Rc<dyn Fn()>>,
+) -> Node {
     let segments: Rc<[PillSegment]> = Rc::from([
         PillSegment::new("View", theme.tree.name),
         PillSegment::new(" ▾", theme.tree.previous),
@@ -47,6 +52,9 @@ fn trigger_button(open: bool, theme: &Theme, set_menu_open: SetState<bool>) -> N
             segments,
             active: open,
             on_click: Some(Rc::new(move || {
+                if let Some(on_focus) = on_focus.as_ref() {
+                    on_focus();
+                }
                 set_menu_open.update(|open| *open = !*open);
             })),
         }
@@ -218,7 +226,12 @@ fn directory_title(directory: &DirectorySelection, theme: &Theme) -> Node {
 }
 
 #[component]
-pub fn DiffHeader(scope: &mut Scope, menu_open: bool, set_menu_open: SetState<bool>) -> Node {
+pub fn DiffHeader(
+    scope: &mut Scope,
+    menu_open: bool,
+    set_menu_open: SetState<bool>,
+    on_focus: Option<Rc<dyn Fn()>>,
+) -> Node {
     let ctx = use_context::<Ui>(scope);
     let theme = &ctx.theme;
     let left = if let Some(directory) = ctx.directory.as_deref() {
@@ -242,7 +255,7 @@ pub fn DiffHeader(scope: &mut Scope, menu_open: bool, set_menu_open: SetState<bo
                 ..
             }
         },
-        trigger_button(*menu_open, theme, *set_menu_open),
+        trigger_button(*menu_open, theme, *set_menu_open, on_focus.clone()),
         rsx! {
             Gap {
                 key: 3u32,
@@ -256,8 +269,19 @@ pub fn DiffHeader(scope: &mut Scope, menu_open: bool, set_menu_open: SetState<bo
         },
     ];
 
+    let on_focus = on_focus.clone();
+    let listeners = Listeners::new().on_mouse_down(move |mouse| {
+        if mouse.button == Some(MouseButton::Left)
+            && let Some(on_focus) = on_focus.as_ref()
+        {
+            on_focus();
+        }
+        Bubble::Continue
+    });
+
     rsx! {
         Row {
+            listeners,
             layout: Layout {
                 basis: Basis::Length(1),
                 shrink: 0,

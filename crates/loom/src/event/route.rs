@@ -103,8 +103,10 @@ pub(crate) fn mouse(held: &RuntimeRef, event: MouseEvent) -> bool {
     let captured = held.borrow().captured.is_some();
 
     // A click moves focus to the deepest focusable node under the point.
-    if matches!(event.kind, MouseEventKind::Down(_)) && !captured {
-        let focusable = {
+    // Clicking non-focusable chrome leaves the current focus intact.
+    if matches!(event.kind, MouseEventKind::Down(_))
+        && !captured
+        && let Some(node) = {
             let rt = held.borrow();
             hit::upward(&rt, start)
                 .into_iter()
@@ -113,10 +115,10 @@ pub(crate) fn mouse(held: &RuntimeRef, event: MouseEvent) -> bool {
                     scope: rt.placed[i].scope,
                     nth: rt.placed[i].nth,
                 })
-        };
-        if focusable != held.borrow().focused {
-            move_focus(held, focusable);
         }
+        && Some(node) != held.borrow().focused
+    {
+        move_focus(held, Some(node));
     }
 
     let mut stopped = false;
@@ -326,4 +328,60 @@ pub(crate) fn focusable(rt: &Runtime, node: NodeHandle) -> bool {
     rt.placed
         .iter()
         .any(|p| p.scope == node.scope && p.nth == node.nth && p.focusable)
+}
+
+/// Finds the first `focusable && tab_stop` node at or inside `root`,
+/// falling back to the first `focusable` node at or inside `root`.
+pub(crate) fn find_tab_stop(rt: &Runtime, root: NodeHandle) -> Option<NodeHandle> {
+    let is_inside = |mut idx: usize| loop {
+        let p = &rt.placed[idx];
+        if p.scope == root.scope && p.nth == root.nth {
+            return true;
+        }
+        let Some(parent) = p.parent else {
+            return false;
+        };
+        idx = parent;
+    };
+    let mut fallback = None;
+    for (i, p) in rt.placed.iter().enumerate() {
+        if !p.focusable || !is_inside(i) {
+            continue;
+        }
+        let handle = NodeHandle {
+            scope: p.scope,
+            nth: p.nth,
+        };
+        if p.tab_stop {
+            return Some(handle);
+        }
+        fallback.get_or_insert(handle);
+    }
+    fallback
+}
+
+/// When `lost` unmounts, finds its nearest focusable ancestor in `previous`
+/// that is still mounted and focusable in `current`.
+pub(crate) fn surviving_focus_ancestor(
+    previous: &[crate::frame::FrameNode],
+    current: &[crate::frame::FrameNode],
+    lost: NodeHandle,
+) -> Option<NodeHandle> {
+    let mut cur = previous
+        .iter()
+        .position(|p| p.scope == lost.scope && p.nth == lost.nth)?;
+    while let Some(parent) = previous[cur].parent {
+        let p = &previous[parent];
+        if current
+            .iter()
+            .any(|c| c.scope == p.scope && c.nth == p.nth && c.focusable)
+        {
+            return Some(NodeHandle {
+                scope: p.scope,
+                nth: p.nth,
+            });
+        }
+        cur = parent;
+    }
+    None
 }

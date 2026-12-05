@@ -9,7 +9,8 @@ use std::rc::Rc;
 
 use loom::{
     Basis, Bubble, Canvas, CanvasProps, Column, ColumnProps, Edges, Layout, Listeners, Node, Scope,
-    Stack, StackProps, component, rsx, use_context, use_state,
+    Stack, StackProps, component, crossterm::event::MouseButton, rsx, use_context, use_ref,
+    use_state,
 };
 use ratatui::style::Style;
 
@@ -73,6 +74,7 @@ pub fn Border(scope: &mut Scope, layout: Layout, children: loom::Children) -> No
     let theme = use_context::<Ui>(scope).theme;
 
     let (focused, set_focused) = use_state(scope, || false);
+    let border_ref = use_ref(scope, || None::<loom::NodeHandle>);
     let on = set_focused;
     let off = on;
     let listeners = Listeners::new()
@@ -83,6 +85,22 @@ pub fn Border(scope: &mut Scope, layout: Layout, children: loom::Children) -> No
         .on_blur(move |_| {
             off(&|_| false);
             Bubble::Stop
+        })
+        .on_mouse_down(move |mouse| {
+            if mouse.button == Some(MouseButton::Left)
+                && let Some(handle) = border_ref.current().as_ref()
+            {
+                let area = handle.area();
+                let on_edge = mouse.local.x == 0
+                    || mouse.local.y == 0
+                    || mouse.local.x + 1 == area.width
+                    || mouse.local.y + 1 == area.height;
+                if on_edge {
+                    handle.focus_tab_stop();
+                    return Bubble::Stop;
+                }
+            }
+            Bubble::Continue
         });
 
     let border_style = if focused {
@@ -135,6 +153,7 @@ pub fn Border(scope: &mut Scope, layout: Layout, children: loom::Children) -> No
 
     rsx! {
         Stack {
+            ref: Some(border_ref),
             layout: outer,
             listeners,
             ..,
