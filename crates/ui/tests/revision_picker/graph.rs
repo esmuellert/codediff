@@ -50,7 +50,7 @@ fn branch_drawing_and_box_drawing_modes_render_dag_curves_and_merge_glyphs() {
     assert!(row1.starts_with(" \u{f5f6}"), "{row1:?}");
     assert_eq!(branch_h.style_at(0, 1).bg, cursor_bg);
     assert!(
-        row1.contains("\u{e0b6}⇅ main\u{e0b4} \u{e0b6}v0.29.0\u{e0b4} \u{e0b6}+1\u{e0b4}"),
+        row1.contains("\u{e0b6}⇅ main\u{e0b4} \u{e0b6}develop\u{e0b4} \u{e0b6}v0.29.0\u{e0b4}"),
         "{row1:?}"
     );
     assert!(row1.contains("github-acti…"), "{row1:?}");
@@ -120,9 +120,17 @@ fn selecting_a_merge_commit_preserves_author_pipe_colors_in_both_modes() {
 fn ref_colours_and_lane_colours_never_emit_rgb_in_basic_themes() {
     for theme in Theme::ALL {
         for branch_drawing in [false, true] {
+            let mut commits = graph_fixture_commits();
+            commits[0].branches = vec!["main".to_owned()];
+            commits[0].tags = vec![
+                "v0.29.0".to_owned(),
+                "@scope/pkg-alpha@0.29.0".to_owned(),
+                "@scope/pkg-beta@0.29.0".to_owned(),
+                "@scope/pkg-gamma@0.29.0".to_owned(),
+            ];
             let mut h = mount_picker(
                 PickerFixture {
-                    commits: Rc::new(graph_fixture_commits()),
+                    commits: Rc::new(commits),
                     worktree_files: Some(6),
                     initial_range: RevisionRange::Worktree,
                     initial_picking: None,
@@ -131,7 +139,7 @@ fn ref_colours_and_lane_colours_never_emit_rgb_in_basic_themes() {
                     range_log: None,
                     picking_log: None,
                 },
-                120,
+                100,
                 12,
             );
 
@@ -139,7 +147,7 @@ fn ref_colours_and_lane_colours_never_emit_rgb_in_basic_themes() {
             let line3 = h.screen_line(3);
             let head_col = line3[..line3.find("⇅ main").unwrap()].chars().count() as u16;
             let tag_col = line3[..line3.find("v0.29.0").unwrap()].chars().count() as u16;
-            let overflow_col = line3[..line3.find("+1").unwrap()].chars().count() as u16;
+            let overflow_col = line3[..line3.find("+").unwrap()].chars().count() as u16;
 
             assert_eq!(
                 h.style_at(head_col, 3).fg,
@@ -163,7 +171,7 @@ fn ref_colours_and_lane_colours_never_emit_rgb_in_basic_themes() {
             if theme.name.starts_with("basic-") {
                 let cells = h.cells();
                 for y in 0..8 {
-                    for x in 0..120 {
+                    for x in 0..100 {
                         let style = cells.cell((x, y)).unwrap().style();
                         assert!(
                             !matches!(style.fg, Some(Color::Rgb(..))),
