@@ -37,7 +37,18 @@ pub struct Entry {
     pub timestamp: i64,
 }
 
+/// One raw record of `git show --no-walk` with full hash, author email, and body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailEntry {
+    pub full_hash: String,
+    pub entry: Entry,
+    pub author_email: String,
+    pub body: String,
+}
+
 const FORMAT: &str = "--format=%h%x00%p%x00%D%x00%s%x00%an%x00%cs%x00%ct%x00";
+const DETAIL_FORMAT: &str =
+    "--format=%H%x00%h%x00%p%x00%D%x00%an%x00%ae%x00%cs%x00%ct%x00%s%x00%b%x00";
 
 /// Which root references `git log` starts walking from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,6 +298,74 @@ pub fn resolve(repo: &Repo, revs: &[String]) -> Result<Vec<Entry>> {
     }
     args.push("--");
     parse(&run::run(&repo.root, &args)?)
+}
+
+/// Fetches full metadata and commit message body for a resolved commit oid.
+pub fn detail(repo: &Repo, oid: &str) -> Result<DetailEntry> {
+    let args = [
+        "show",
+        "--no-walk",
+        "-s",
+        "--decorate=full",
+        DETAIL_FORMAT,
+        "--end-of-options",
+        oid,
+        "--",
+    ];
+    parse_detail(&run::run(&repo.root, &args)?)
+}
+
+/// Parses NUL-delimited `git show --no-walk` output into one [`DetailEntry`].
+pub fn parse_detail(bytes: &[u8]) -> Result<DetailEntry> {
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::NotUtf8 {
+        command: "git show".to_owned(),
+    })?;
+    let mut fields = text.split('\0');
+    let full_hash = next_field(&mut fields, "commit full hash")?
+        .trim_start_matches(['\n', '\r'])
+        .to_owned();
+    if full_hash.is_empty() {
+        return Err(Error::Parse {
+            what: "missing commit full hash".to_owned(),
+        });
+    }
+    let hash = next_field(&mut fields, "commit hash")?.to_owned();
+    let parents = next_field(&mut fields, "commit parents")?
+        .split_whitespace()
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let decorations = next_field(&mut fields, "commit decorations")?
+        .split(", ")
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let author = next_field(&mut fields, "commit author")?.to_owned();
+    let author_email = next_field(&mut fields, "commit author email")?.to_owned();
+    let date = next_field(&mut fields, "commit date")?.to_owned();
+    let timestamp = next_field(&mut fields, "commit timestamp")?
+        .parse::<i64>()
+        .unwrap_or(0);
+    let subject = next_field(&mut fields, "commit subject")?.to_owned();
+    let body = next_field(&mut fields, "commit body")?
+        .trim_end_matches(['\r', '\n'])
+        .to_owned();
+
+    Ok(DetailEntry {
+        full_hash,
+        entry: Entry {
+            hash,
+            parents,
+            decorations,
+            subject,
+            author,
+            date,
+            timestamp,
+        },
+        author_email,
+        body,
+    })
 }
 
 /// Parses NUL-delimited `git log` output into raw entries.

@@ -15,12 +15,12 @@ use super::Repository;
 ///
 /// Each comparison has its own map, so staged and unstaged versions stay separate.
 #[derive(Debug, Clone, Default)]
-struct GitLineStats {
+pub(super) struct GitLineStats {
     counts: HashMap<Rev, Counts>,
 }
 
 impl GitLineStats {
-    fn new(comparisons: impl IntoIterator<Item = (Rev, Counts)>) -> Self {
+    pub(super) fn new(comparisons: impl IntoIterator<Item = (Rev, Counts)>) -> Self {
         Self {
             counts: comparisons.into_iter().collect(),
         }
@@ -88,7 +88,7 @@ fn read_git_line_stats(
     }
 }
 
-fn apply_stats_to_file(file: File, git_line_stats: &GitLineStats) -> File {
+pub(super) fn apply_stats_to_file(file: File, git_line_stats: &GitLineStats) -> File {
     match git_line_stats.of(&file) {
         Some(stats) => file.set_stats(stats),
         None => match file.get_change_type() {
@@ -163,7 +163,7 @@ pub(crate) fn status_entry_to_file(entry: Entry, root: &std::path::Path, revs: R
 }
 
 /// One parsed `git diff --name-status` line → one `File`.
-fn diff_entry_to_file(change: Change, root: &std::path::Path, revs: Revs) -> File {
+pub(super) fn diff_entry_to_file(change: Change, root: &std::path::Path, revs: Revs) -> File {
     let path = RepoPath::new(change.path, root);
     let file = match (change.letter, change.original) {
         ('A', _) => File::added(path, revs),

@@ -2,12 +2,14 @@
 
 use std::collections::HashMap;
 
-use file_types::CommitHash;
+use file_types::{CommitHash, File, Rev, Revs};
 
+use crate::git::diff::{name_status, numstat};
 use crate::git::log::{self, Entry, Order, Scope};
-use crate::git::refs;
+use crate::git::{refs, rev_parse};
 
 use super::Repository;
+use super::list::{GitLineStats, apply_stats_to_file, diff_entry_to_file};
 
 /// Ordering for [`Repository::list_commits`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,6 +65,18 @@ impl Commit {
             || self.remotes.iter().any(|remote| remote == rev)
             || self.tags.iter().any(|tag| tag == rev)
     }
+}
+
+/// Full metadata, message, and first-parent changed files for one commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitDetail {
+    pub commit: Commit,
+    pub full_hash: CommitHash,
+    pub author_email: String,
+    /// Commit message body after the subject line (trimmed of trailing whitespace; empty when none).
+    pub body: String,
+    /// First-parent changed files with line stats (`--root` for root commits, `-m --first-parent` for merges).
+    pub files: Vec<File>,
 }
 
 /// Finds the first commit in `commits` matching `rev`.
@@ -143,6 +157,43 @@ impl Repository {
             .into_iter()
             .map(entry_to_commit)
             .collect())
+    }
+
+    /// Loads full metadata, message body, and first-parent changed files for `hash`.
+    pub fn commit_detail(&self, hash: &CommitHash) -> crate::Result<CommitDetail> {
+        if let super::Source::Fake(fake) = &self.source {
+            return fake.commit_detail(hash);
+        }
+        let oid = rev_parse::resolve(&self.repo, hash.as_str())?;
+        let detail = log::detail(&self.repo, oid.as_str())?;
+        let commit = entry_to_commit(detail.entry);
+        let before = commit
+            .parents
+            .first()
+            .cloned()
+            .unwrap_or_else(|| CommitHash::new(rev_parse::EMPTY_TREE));
+        let revs = Revs::new(
+            Rev::Commit(before.clone()),
+            Rev::Commit(commit.hash.clone()),
+        );
+        let diff_args = [before.as_str(), oid.as_str()];
+        let counts = numstat::diff(&self.repo, &diff_args, &[])?;
+        let stats = GitLineStats::new([(revs.after.clone(), counts)]);
+        let files = name_status::run(&self.repo, &diff_args, &[])?
+            .into_iter()
+            .map(|change| {
+                let file = diff_entry_to_file(change, &self.repo.root, revs.clone());
+                apply_stats_to_file(file, &stats)
+            })
+            .collect();
+
+        Ok(CommitDetail {
+            commit,
+            full_hash: CommitHash::new(detail.full_hash),
+            author_email: detail.author_email,
+            body: detail.body,
+            files,
+        })
     }
 }
 

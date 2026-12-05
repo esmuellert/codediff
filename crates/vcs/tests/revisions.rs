@@ -810,3 +810,118 @@ fn smart_scope_includes_non_main_default_branch_via_origin_head() {
     assert!(!topic_commit.origin_head);
     assert!(topic_commit.current);
 }
+
+#[test]
+fn commit_detail_returns_root_ordinary_merge_and_unknown_revision_errors() {
+    use file_types::{ChangeType, Stats};
+    use vcs::Error;
+
+    let repo = Repo::new("commit-detail");
+    repo.git(&["config", "user.name", "Alice Chen"]);
+    repo.git(&["config", "user.email", "alice@acme.dev"]);
+
+    // 1. Root commit (0 parents) with multiline body.
+    repo.write("alpha.txt", "line 1\nline 2\n");
+    repo.write("remove_me.txt", "gone soon\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&[
+        "commit",
+        "-qm",
+        "feat: initial import",
+        "-m",
+        "First paragraph.\n\nSecond paragraph.",
+    ]);
+    let root_full = repo.git(&["rev-parse", "HEAD"]);
+    let root_short = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+
+    // 2. Branch off root for merge commit later.
+    repo.git(&["checkout", "-qb", "feat/topic-branch"]);
+    repo.write("topic.txt", "topic line\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "feat: topic work"]);
+    let topic_short = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+
+    // 3. Back on main: ordinary 1-parent commit with modify, rename, delete, and tag.
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("alpha.txt", "line 1\nline 2\nline 3\n");
+    repo.git(&["mv", "alpha.txt", "beta.txt"]);
+    repo.git(&["rm", "-q", "remove_me.txt"]);
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "refactor: rename and trim"]);
+    repo.git(&["tag", "v0.1.0"]);
+    let main_short = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+
+    let git = repo.open();
+
+    // Verify root commit detail.
+    let root_detail = git.commit_detail(&root_short).expect("root commit detail");
+    assert_eq!(root_detail.full_hash.as_str(), root_full);
+    assert_eq!(root_detail.full_hash.as_str().len(), 40);
+    assert!(root_detail.commit.parents.is_empty());
+    assert_eq!(root_detail.commit.author, "Alice Chen");
+    assert_eq!(root_detail.author_email, "alice@acme.dev");
+    assert_eq!(root_detail.commit.subject, "feat: initial import");
+    assert_eq!(root_detail.body, "First paragraph.\n\nSecond paragraph.");
+    assert_eq!(root_detail.files.len(), 2);
+    let alpha = root_detail
+        .files
+        .iter()
+        .find(|f| f.path().as_str() == "alpha.txt")
+        .expect("alpha.txt in root commit");
+    assert_eq!(alpha.get_change_type(), ChangeType::Added);
+    assert_eq!(alpha.get_stats(), Some(Stats::new(2, 0)));
+
+    // Verify ordinary 1-parent commit detail (with rename, delete, HEAD -> main, tag).
+    let ordinary = git
+        .commit_detail(&main_short)
+        .expect("ordinary commit detail");
+    assert_eq!(ordinary.commit.parents, vec![root_short.clone()]);
+    assert!(ordinary.commit.current);
+    assert_eq!(ordinary.commit.branches, vec!["main"]);
+    assert_eq!(ordinary.commit.tags, vec!["v0.1.0"]);
+    assert!(ordinary.body.is_empty());
+    let renamed = ordinary
+        .files
+        .iter()
+        .find(|f| f.path().as_str() == "beta.txt")
+        .expect("beta.txt renamed");
+    assert_eq!(renamed.get_change_type(), ChangeType::Moved);
+    assert_eq!(renamed.get_stats(), Some(Stats::new(1, 0)));
+    let deleted = ordinary
+        .files
+        .iter()
+        .find(|f| f.path().as_str() == "remove_me.txt")
+        .expect("remove_me.txt deleted");
+    assert_eq!(deleted.get_change_type(), ChangeType::Deleted);
+    assert_eq!(deleted.get_stats(), Some(Stats::new(0, 1)));
+
+    // 4. Merge commit (2 parents): first-parent diff includes topic.txt.
+    repo.git(&[
+        "merge",
+        "--no-ff",
+        "-qm",
+        "merge feat/topic-branch",
+        "feat/topic-branch",
+    ]);
+    let merge_short = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+    let merge_detail = git
+        .commit_detail(&merge_short)
+        .expect("merge commit detail");
+    assert_eq!(
+        merge_detail.commit.parents,
+        vec![main_short.clone(), topic_short]
+    );
+    assert_eq!(merge_detail.files.len(), 1);
+    assert_eq!(merge_detail.files[0].path().as_str(), "topic.txt");
+    assert_eq!(merge_detail.files[0].get_change_type(), ChangeType::Added);
+    assert_eq!(merge_detail.files[0].get_stats(), Some(Stats::new(1, 0)));
+
+    // 5. Unknown commit hash returns Error::UnknownRevision.
+    let err = git
+        .commit_detail(&CommitHash::new("deadbeefdeadbeef"))
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::UnknownRevision { .. }),
+        "expected UnknownRevision, got {err:?}"
+    );
+}

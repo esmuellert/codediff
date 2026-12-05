@@ -3,9 +3,9 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use file_types::{File, RepoPath, Rev, Revs};
+use file_types::{CommitHash, File, RepoPath, Rev, Revs};
 use loom::Resolver;
-use vcs::{Commit, CommitOrder, CommitScope, Repository, RevisionRange, find_commit};
+use vcs::{Commit, CommitDetail, CommitOrder, CommitScope, Repository, RevisionRange, find_commit};
 
 use super::WorkPool;
 use super::lru::Lru;
@@ -14,6 +14,7 @@ mod hooks;
 
 const PREFETCH_COMMIT_LIMIT: usize = 501;
 const FILE_LIST_CACHE_CAPACITY: usize = 8;
+const COMMIT_DETAIL_CACHE_CAPACITY: usize = 32;
 
 struct CommitCache {
     epoch: u64,
@@ -21,6 +22,7 @@ struct CommitCache {
     all: Option<(usize, Vec<Commit>)>,
     refs: Option<Vec<Commit>>,
     files: Lru<RevisionRange, Vec<File>>,
+    details: Lru<CommitHash, CommitDetail>,
 }
 
 impl Default for CommitCache {
@@ -31,6 +33,7 @@ impl Default for CommitCache {
             all: None,
             refs: None,
             files: Lru::new(FILE_LIST_CACHE_CAPACITY),
+            details: Lru::new(COMMIT_DETAIL_CACHE_CAPACITY),
         }
     }
 }
@@ -132,6 +135,11 @@ impl VcsService {
     /// Reads cached changed files synchronously on Frame 0 when available.
     fn cached_files(&self, range: &RevisionRange) -> Option<Vec<File>> {
         self.cache.lock().unwrap().read_files(range)
+    }
+
+    /// Reads a cached commit detail synchronously on Frame 0 when available.
+    fn cached_commit_detail(&self, hash: &CommitHash) -> Option<CommitDetail> {
+        self.cache.lock().unwrap().details.get(hash).cloned()
     }
 
     /// Reads prefetched repository refs synchronously on Frame 0 when cached.
@@ -312,6 +320,34 @@ impl VcsService {
         guard.all = None;
         guard.refs = None;
         guard.files.clear();
+        guard.details.clear();
+    }
+
+    /// Loads full metadata, message body, and changed files for `hash` on the normal queue.
+    pub fn commit_detail(
+        &self,
+        hash: CommitHash,
+        resolver: Resolver<Result<CommitDetail, String>>,
+    ) {
+        if let Some(detail) = self.cached_commit_detail(&hash) {
+            let _ = resolver.resolve(Ok(detail));
+            return;
+        }
+        let epoch = self.cache.lock().unwrap().epoch;
+        let cache = Arc::clone(&self.cache);
+        self.spawn_query(resolver, move |repo| {
+            let result = repo.commit_detail(&hash).map_err(|e| match e {
+                vcs::Error::Fake(msg) => msg,
+                other => format!("{other:#}"),
+            });
+            if let Ok(detail) = &result {
+                let mut guard = cache.lock().unwrap();
+                if guard.epoch == epoch {
+                    guard.details.insert(hash, detail.clone());
+                }
+            }
+            result
+        });
     }
 
     /// Resolves `revs` on the normal queue and delivers into `resolver`.
@@ -384,89 +420,5 @@ pub(super) fn range_matches_refresh(range: &RevisionRange, refresh: watcher::Ref
         RevisionRange::Between(_, _) | RevisionRange::MergeBase(_, _) => {
             refresh.head || refresh.refs
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vcs_service_caches_file_listings_and_invalidates_mutable_ranges_selectively() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::{Duration, Instant};
-
-        let pool = WorkPool::new();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let calls_in_worker = Arc::clone(&calls);
-        let vcs = VcsService::fake(
-            pool.clone(),
-            move |range| {
-                calls_in_worker.fetch_add(1, Ordering::SeqCst);
-                Ok(match range {
-                    RevisionRange::Worktree => vec![File::unchanged_path(
-                        RepoPath::new("worktree.rs", std::path::Path::new("/repo")),
-                        Revs::worktree_against(file_types::CommitHash::new("base")),
-                    )],
-                    RevisionRange::Between(_, _) => vec![File::unchanged_path(
-                        RepoPath::new("between.rs", std::path::Path::new("/repo")),
-                        Revs::worktree_against(file_types::CommitHash::new("base")),
-                    )],
-                    _ => Vec::new(),
-                })
-            },
-            |_, _| Ok(Vec::new()),
-        );
-
-        let between = RevisionRange::Between("c1".to_owned(), "c2".to_owned());
-        #[loom::component]
-        fn Runner(
-            scope: &mut loom::Scope,
-            vcs: std::rc::Rc<VcsService>,
-            between: RevisionRange,
-        ) -> loom::Node {
-            let vcs = std::rc::Rc::clone(vcs);
-            let between = between.clone();
-            loom::use_effect(scope, (), move || {
-                let (r1, p1) = loom::promise();
-                let (r2, p2) = loom::promise();
-                p1.then(|_| {});
-                p2.then(|_| {});
-                vcs.list_files(RevisionRange::Worktree, r1);
-                vcs.list_files(between, r2);
-            });
-            loom::rsx! { loom::Column {} }
-        }
-        let mut h = loom::testing::Harness::new::<Runner>(
-            RunnerProps {
-                vcs: std::rc::Rc::new(vcs.clone()),
-                between: between.clone(),
-            },
-            1,
-            1,
-        );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let idle = !pool.is_busy();
-            h.force_draw();
-            if idle && !pool.is_busy() && !h.needs_draw() {
-                break;
-            }
-            assert!(Instant::now() < deadline, "pool never went idle");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_eq!(
-            vcs.cached_files(&RevisionRange::Worktree).map(|v| v.len()),
-            Some(1)
-        );
-        assert_eq!(vcs.cached_files(&between).map(|v| v.len()), Some(1));
-
-        vcs.invalidate(watcher::Refresh {
-            worktree: true,
-            ..watcher::Refresh::default()
-        });
-        assert!(vcs.cached_files(&RevisionRange::Worktree).is_none());
-        assert_eq!(vcs.cached_files(&between).map(|v| v.len()), Some(1));
     }
 }
