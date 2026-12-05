@@ -99,7 +99,7 @@ fn paint(
 ) {
     let mut highlighter = Highlighter::new();
     // Keep plain lines if highlighting fails.
-    let Ok(events) = highlighter.highlight(config, source.as_bytes(), None, |name| {
+    let Ok(events) = highlighter.highlight(config, source.as_bytes(), None, None, |name| {
         palette.config_named(name)
     }) else {
         return;
