@@ -1,7 +1,7 @@
 use anyhow::Result;
 use file_types::CommitHash;
 use ui::Commit;
-use ui::components::RevisionSide;
+use ui::components::PickerTarget;
 
 use super::super::definition::{StoryComponent, StoryDefinition, StoryFixture};
 
@@ -52,6 +52,6 @@ fn default_fixture() -> Result<StoryFixture> {
 fn picking_fixture() -> Result<StoryFixture> {
     Ok(StoryFixture::RevisionHeader {
         commits: sample_commits(),
-        active: Some(RevisionSide::Left),
+        active: Some(PickerTarget::From),
     })
 }

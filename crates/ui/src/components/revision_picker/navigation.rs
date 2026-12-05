@@ -11,7 +11,7 @@ use loom::{
 };
 
 use super::super::context::{Context, Ui};
-use super::super::revisions::{apply_picked_revision, initial_for_side};
+use super::super::revisions::{apply_picked_revision, initial_for_target};
 use super::build::{ListItem, PickerPool, RevisionList, build_list};
 use ratatui::layout::Rect;
 
@@ -317,7 +317,7 @@ pub(super) fn use_picker_navigation(
     };
     let initial = ui
         .picking
-        .and_then(|side| initial_for_side(side, &ui.revision_range, &list.commits));
+        .and_then(|side| initial_for_target(side, &ui.revision_range, &list.commits));
     let can_close = ui.picking.is_some() && ui.set_picking.is_some();
 
     let rendered_query = picker.query.clone();

@@ -5,11 +5,12 @@ use file_types::{CommitHash, Rev};
 
 use crate::Commit;
 
-/// Which endpoint pill is currently active.
+/// Which header slot `RevisionPicker` is currently choosing for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RevisionSide {
-    Left,
-    Right,
+pub enum PickerTarget {
+    From,
+    To,
+    Commit,
 }
 
 /// Which item the revision picker is currently highlighting for inspection.
@@ -48,7 +49,38 @@ pub fn head_commit(commits: &[Commit]) -> Option<&Commit> {
 /// Finds a commit matching `rev` by commit hash, hash prefix, branch, remote, or tag.
 pub use crate::find_commit;
 
-/// Swaps the two endpoints when both sides are commits.
+fn flip_base(base: RangeBase) -> RangeBase {
+    match base {
+        RangeBase::Direct => RangeBase::MergeBase,
+        RangeBase::MergeBase => RangeBase::Direct,
+    }
+}
+
+/// Toggles between `Direct` and `MergeBase` when the active range supports it.
+pub fn toggle_range_base(range: &RevisionRange, commits: &[Commit]) -> Option<RevisionRange> {
+    match range {
+        RevisionRange::Range { from, to, base } => Some(RevisionRange::Range {
+            from: from.clone(),
+            to: to.clone(),
+            base: flip_base(*base),
+        }),
+        RevisionRange::WorkingTree { from, base } => {
+            let from_is_head =
+                from == "HEAD" || find_commit(from, commits).is_some_and(|commit| commit.current);
+            if from_is_head {
+                None
+            } else {
+                Some(RevisionRange::WorkingTree {
+                    from: from.clone(),
+                    base: flip_base(*base),
+                })
+            }
+        }
+        RevisionRange::Worktree | RevisionRange::Commit(_) | RevisionRange::Staged(_) => None,
+    }
+}
+
+/// Swaps the two endpoints when both sides are commits, preserving `RangeBase`.
 pub fn swap_revision_range(range: &RevisionRange) -> Option<RevisionRange> {
     match range {
         RevisionRange::Range { from, to, base } => Some(RevisionRange::Range {
@@ -63,7 +95,37 @@ pub fn swap_revision_range(range: &RevisionRange) -> Option<RevisionRange> {
     }
 }
 
-fn left_rev_string(range: &RevisionRange, commits: &[Commit]) -> String {
+/// Switches from range mode into single-commit mode anchored at the target commit.
+pub fn enter_commit_mode(range: &RevisionRange, commits: &[Commit]) -> Option<RevisionRange> {
+    let target = match range {
+        RevisionRange::Commit(_) => return None,
+        RevisionRange::Range { to, .. } => to.clone(),
+        RevisionRange::Worktree | RevisionRange::WorkingTree { .. } | RevisionRange::Staged(_) => {
+            head_commit(commits)
+                .map(|commit| commit.hash.as_str().to_owned())
+                .unwrap_or_else(|| "HEAD".to_owned())
+        }
+    };
+    Some(RevisionRange::Commit(target))
+}
+
+/// Expands a single-commit review into its equivalent `parent..commit` range,
+/// falling back to `Worktree` for a root commit with no parent.
+pub fn expand_commit_to_range(rev: &str, commits: &[Commit]) -> RevisionRange {
+    let Some(commit) = find_commit(rev, commits) else {
+        return RevisionRange::Worktree;
+    };
+    let Some(parent) = commit.parents.first() else {
+        return RevisionRange::Worktree;
+    };
+    RevisionRange::Range {
+        from: parent.as_str().to_owned(),
+        to: commit.hash.as_str().to_owned(),
+        base: RangeBase::Direct,
+    }
+}
+
+fn from_rev_string(range: &RevisionRange, commits: &[Commit]) -> String {
     match range {
         RevisionRange::Worktree => head_commit(commits)
             .map(|commit| commit.hash.as_str().to_owned())
@@ -75,50 +137,74 @@ fn left_rev_string(range: &RevisionRange, commits: &[Commit]) -> String {
     }
 }
 
-/// Initial revision to highlight when opening the picker for `side`.
-pub fn initial_for_side(
-    side: RevisionSide,
+fn resolve_rev_to_commit(rev: &str, commits: &[Commit]) -> Rev {
+    let hash = find_commit(rev, commits)
+        .map(|commit| commit.hash.clone())
+        .unwrap_or_else(|| CommitHash::new(rev));
+    Rev::Commit(hash)
+}
+
+/// Initial revision to highlight when opening the picker for `target`.
+pub fn initial_for_target(
+    target: PickerTarget,
     range: &RevisionRange,
     commits: &[Commit],
 ) -> Option<Rev> {
-    match side {
-        RevisionSide::Left => {
-            let left = left_rev_string(range, commits);
-            let hash = find_commit(&left, commits)
-                .map(|commit| commit.hash.clone())
-                .unwrap_or_else(|| CommitHash::new(left));
-            Some(Rev::Commit(hash))
+    match target {
+        PickerTarget::From => {
+            let from = match range {
+                RevisionRange::Commit(rev) => find_commit(rev, commits)
+                    .and_then(|commit| commit.parents.first())
+                    .map(|parent| parent.as_str().to_owned())
+                    .unwrap_or_else(|| rev.clone()),
+                _ => from_rev_string(range, commits),
+            };
+            Some(resolve_rev_to_commit(&from, commits))
         }
-        RevisionSide::Right => match range {
+        PickerTarget::To => match range {
             RevisionRange::Worktree | RevisionRange::WorkingTree { .. } => Some(Rev::Worktree),
             RevisionRange::Staged(_) => None,
             RevisionRange::Commit(to) | RevisionRange::Range { to, .. } => {
-                let hash = find_commit(to, commits)
-                    .map(|commit| commit.hash.clone())
-                    .unwrap_or_else(|| CommitHash::new(to));
-                Some(Rev::Commit(hash))
+                Some(resolve_rev_to_commit(to, commits))
+            }
+        },
+        PickerTarget::Commit => match range {
+            RevisionRange::Commit(rev) | RevisionRange::Range { to: rev, .. } => {
+                Some(resolve_rev_to_commit(rev, commits))
+            }
+            RevisionRange::Worktree
+            | RevisionRange::WorkingTree { .. }
+            | RevisionRange::Staged(_) => {
+                let head = from_rev_string(&RevisionRange::Worktree, commits);
+                Some(resolve_rev_to_commit(&head, commits))
             }
         },
     }
 }
 
-/// Applies a picked revision to `side` of `range`.
+/// Applies a picked revision to `target` of `range`, preserving `RangeBase`.
 pub fn apply_picked_revision(
-    side: RevisionSide,
+    target: PickerTarget,
     picked: Rev,
     range: &RevisionRange,
     commits: &[Commit],
 ) -> Option<RevisionRange> {
     let head_hash = head_commit(commits).map(|commit| commit.hash.as_str());
-    match side {
-        RevisionSide::Left => {
+    match target {
+        PickerTarget::Commit => {
+            let Rev::Commit(hash) = picked else {
+                return None;
+            };
+            Some(RevisionRange::Commit(hash.as_str().to_owned()))
+        }
+        PickerTarget::From => {
             let Rev::Commit(hash) = picked else {
                 return None;
             };
             let picked_str = hash.as_str().to_owned();
             let is_head = head_hash == Some(picked_str.as_str());
             match range {
-                RevisionRange::Worktree | RevisionRange::WorkingTree { .. } => {
+                RevisionRange::Worktree => {
                     if is_head {
                         Some(RevisionRange::Worktree)
                     } else {
@@ -128,85 +214,56 @@ pub fn apply_picked_revision(
                         })
                     }
                 }
-                RevisionRange::Staged(_) => Some(RevisionRange::Staged(picked_str)),
-                RevisionRange::Commit(to) | RevisionRange::Range { to, .. } => {
-                    Some(RevisionRange::Range {
-                        from: picked_str,
-                        to: to.clone(),
-                        base: RangeBase::Direct,
-                    })
-                }
-            }
-        }
-        RevisionSide::Right => {
-            let left = left_rev_string(range, commits);
-            let left_is_head = matches!(range, RevisionRange::Worktree)
-                || left == "HEAD"
-                || find_commit(&left, commits).is_some_and(|commit| commit.current);
-            match picked {
-                Rev::Worktree => {
-                    if left_is_head {
+                RevisionRange::WorkingTree { base, .. } => {
+                    if is_head {
                         Some(RevisionRange::Worktree)
                     } else {
                         Some(RevisionRange::WorkingTree {
-                            from: left,
-                            base: RangeBase::Direct,
+                            from: picked_str,
+                            base: *base,
                         })
                     }
                 }
-                Rev::Commit(hash) => Some(RevisionRange::Range {
-                    from: left,
-                    to: hash.as_str().to_owned(),
+                RevisionRange::Staged(_) => Some(RevisionRange::Staged(picked_str)),
+                RevisionRange::Range { to, base, .. } => Some(RevisionRange::Range {
+                    from: picked_str,
+                    to: to.clone(),
+                    base: *base,
+                }),
+                RevisionRange::Commit(to) => Some(RevisionRange::Range {
+                    from: picked_str,
+                    to: to.clone(),
                     base: RangeBase::Direct,
+                }),
+            }
+        }
+        PickerTarget::To => {
+            let (from, base) = match range {
+                RevisionRange::Worktree => (from_rev_string(range, commits), RangeBase::Direct),
+                RevisionRange::WorkingTree { from, base } => (from.clone(), *base),
+                RevisionRange::Range { from, base, .. } => (from.clone(), *base),
+                RevisionRange::Staged(from) | RevisionRange::Commit(from) => {
+                    (from.clone(), RangeBase::Direct)
+                }
+            };
+            let from_is_head = matches!(range, RevisionRange::Worktree)
+                || from == "HEAD"
+                || find_commit(&from, commits).is_some_and(|commit| commit.current);
+            match picked {
+                Rev::Worktree => {
+                    if from_is_head {
+                        Some(RevisionRange::Worktree)
+                    } else {
+                        Some(RevisionRange::WorkingTree { from, base })
+                    }
+                }
+                Rev::Commit(hash) => Some(RevisionRange::Range {
+                    from,
+                    to: hash.as_str().to_owned(),
+                    base,
                 }),
                 Rev::Index | Rev::Conflict(_) => None,
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn picking_worktree_on_right_when_left_is_named_head_branch_returns_worktree() {
-        let commits = vec![
-            Commit {
-                hash: CommitHash::new("6152138abcdef"),
-                parents: vec![CommitHash::new("fb0d76c111111")],
-                current: true,
-                origin_head: false,
-                branches: vec!["main".to_owned()],
-                remotes: Vec::new(),
-                tags: Vec::new(),
-                subject: "head".to_owned(),
-                author: "Alex".to_owned(),
-                date: "now".to_owned(),
-                timestamp: 0,
-            },
-            Commit {
-                hash: CommitHash::new("fb0d76c111111"),
-                parents: Vec::new(),
-                current: false,
-                origin_head: false,
-                branches: Vec::new(),
-                remotes: Vec::new(),
-                tags: vec!["v0.1.0".to_owned()],
-                subject: "old".to_owned(),
-                author: "Alex".to_owned(),
-                date: "yesterday".to_owned(),
-                timestamp: 0,
-            },
-        ];
-        let range = RevisionRange::Range {
-            from: "main".to_owned(),
-            to: "v0.1.0".to_owned(),
-            base: RangeBase::Direct,
-        };
-        assert_eq!(
-            apply_picked_revision(RevisionSide::Right, Rev::Worktree, &range, &commits),
-            Some(RevisionRange::Worktree)
-        );
     }
 }

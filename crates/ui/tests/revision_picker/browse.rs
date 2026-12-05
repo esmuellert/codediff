@@ -4,7 +4,7 @@ use std::rc::Rc;
 use file_types::CommitHash;
 use loom::crokey::key;
 use loom::testing::Harness;
-use ui::components::RevisionSide;
+use ui::components::PickerTarget;
 use ui::services::{VcsService, WorkPool};
 use ui::{Commit, Theme};
 use ui::{RangeBase, RevisionRange};
@@ -101,7 +101,7 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
                 to: target_hash.as_str().to_owned(),
                 base: RangeBase::Direct,
             },
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -155,7 +155,7 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
                 from: target_hash.as_str().to_owned(),
                 base: RangeBase::Direct,
             },
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -279,7 +279,7 @@ fn left_side_worktree_range_resolves_head_commit_after_async_initial_batch() {
     head.current = true;
     head.branches = vec!["main".to_owned()];
 
-    // Even if `head` is not at index 0 (e.g. another branch tip precedes it), `RevisionSide::Left`
+    // Even if `head` is not at index 0 (e.g. another branch tip precedes it), `PickerTarget::From`
     // with `RevisionRange::Worktree` resolves `"HEAD"` to `head.hash` once commits arrive!
     let tip = commit("0000000", &["1111111"], "ahead branch tip");
     let mut h = mount_picker(
@@ -287,7 +287,7 @@ fn left_side_worktree_range_resolves_head_commit_after_async_initial_batch() {
             commits: Rc::new(vec![tip, head, older]),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -330,13 +330,13 @@ fn clicking_an_unselected_row_selects_it_and_clicking_again_opens_it() {
         commit("ccccccc", &[], "third commit"),
     ];
     let range_log = Rc::new(RefCell::new(RevisionRange::Worktree));
-    let picking_log = Rc::new(RefCell::new(Some(RevisionSide::Left)));
+    let picking_log = Rc::new(RefCell::new(Some(PickerTarget::From)));
     let mut h = mount_picker(
         PickerFixture {
             commits: Rc::new(commits),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: false,
             range_log: Some(Rc::clone(&range_log)),
@@ -349,7 +349,7 @@ fn clicking_an_unselected_row_selects_it_and_clicking_again_opens_it() {
     // Row 0 is header, row 1 is first commit, row 2 is second commit
     h.click(5, 2);
     assert_eq!(*range_log.borrow(), RevisionRange::Worktree);
-    assert_eq!(*picking_log.borrow(), Some(RevisionSide::Left));
+    assert_eq!(*picking_log.borrow(), Some(PickerTarget::From));
 
     // Clicking the now-selected row applies it (same as Enter)
     h.click(5, 2);
@@ -374,7 +374,7 @@ fn clicking_an_unselected_row_selects_it_and_clicking_again_opens_it() {
             ]),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: false,
             range_log: Some(Rc::clone(&range_log2)),
@@ -488,7 +488,7 @@ fn right_side_shows_loading_commits_below_working_tree_while_first_batch_is_in_f
             vcs: Rc::clone(&vcs),
             watcher,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -602,13 +602,13 @@ fn t_key_and_overflow_pill_click_toggle_inline_tag_drawer_with_continuous_pipes_
     ];
 
     let base = commit("bb22334", &[], "chore: base");
-    let picking_log = Rc::new(RefCell::new(Some(RevisionSide::Right)));
+    let picking_log = Rc::new(RefCell::new(Some(PickerTarget::To)));
     let mut h = mount_picker(
         PickerFixture {
             commits: Rc::new(vec![top, base]),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -659,7 +659,7 @@ fn t_key_and_overflow_pill_click_toggle_inline_tag_drawer_with_continuous_pipes_
         "{}",
         h.screen().join("\n")
     );
-    assert_eq!(*picking_log.borrow(), Some(RevisionSide::Right));
+    assert_eq!(*picking_log.borrow(), Some(PickerTarget::To));
 
     // Clicking directly on `+3` pill expands without confirming/closing.
     let line3 = h.screen_line(3);
@@ -673,7 +673,7 @@ fn t_key_and_overflow_pill_click_toggle_inline_tag_drawer_with_continuous_pipes_
         "{}",
         h.screen().join("\n")
     );
-    assert_eq!(*picking_log.borrow(), Some(RevisionSide::Right));
+    assert_eq!(*picking_log.borrow(), Some(PickerTarget::To));
 
     // Clicking on the drawer row collapses it without closing.
     h.click(6, 4).force_draw();
@@ -682,7 +682,7 @@ fn t_key_and_overflow_pill_click_toggle_inline_tag_drawer_with_continuous_pipes_
         "{}",
         h.screen().join("\n")
     );
-    assert_eq!(*picking_log.borrow(), Some(RevisionSide::Right));
+    assert_eq!(*picking_log.borrow(), Some(PickerTarget::To));
 }
 
 #[test]
@@ -727,7 +727,7 @@ fn capsules_render_rounded_on_truecolor_without_branch_drawing_and_bracketed_on_
             commits: Rc::new(vec![head.clone(), base.clone()]),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: false,
             range_log: None,
@@ -745,7 +745,7 @@ fn capsules_render_rounded_on_truecolor_without_branch_drawing_and_bracketed_on_
             commits: Rc::new(vec![head, base]),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::named("basic-dark").expect("basic-dark theme"),
             branch_drawing: true,
             range_log: None,
@@ -774,7 +774,7 @@ fn expanded_ref_capsules_render_all_tags_without_row_cap_and_collapse_cleanly() 
             commits: Rc::new(vec![top, base]),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -857,7 +857,7 @@ fn expanded_oversized_single_tag_capsule_fits_on_its_own_line_with_middle_ellips
             commits: Rc::new(vec![top, base]),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -897,7 +897,7 @@ fn expanding_overflow_refs_does_not_duplicate_inline_branch_or_primary_tag() {
             commits: Rc::new(vec![top, base]),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -970,7 +970,7 @@ fn toggle_refs_is_noop_when_commit_has_only_one_branch_and_one_tag() {
             commits: Rc::new(vec![top, base]),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -1007,7 +1007,7 @@ fn regression_expanded_commit_entry_scrolls_header_off_top_without_pinning() {
                 from: "aaaa1111".to_owned(),
                 base: RangeBase::Direct,
             },
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -1048,7 +1048,7 @@ fn wide_pane_renders_two_branches_and_tag_inline_without_overflow_badge() {
             commits: Rc::new(vec![top, base]),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -1097,7 +1097,7 @@ fn expanded_continuation_rows_align_with_row_zero_text_x_and_highlight_when_sele
             commits: Rc::new(vec![merge, side, base]),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -1144,7 +1144,7 @@ fn expanded_long_first_capsule_uses_full_budget_without_overflow_badge_penalty()
             commits: Rc::new(vec![top, base]),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -1170,5 +1170,84 @@ fn expanded_long_first_capsule_uses_full_budget_without_overflow_badge_penalty()
     assert!(
         expanded_row1.contains("\u{e0b6}v1.0.0\u{e0b4}"),
         "{expanded_row1:?}"
+    );
+}
+
+#[test]
+fn picking_from_or_to_in_merge_base_mode_preserves_merge_base() {
+    let mut head = commit("aaaa111", &["bbbb222"], "head commit");
+    head.current = true;
+    head.branches = vec!["main".to_owned()];
+    let commits = vec![
+        head,
+        commit("bbbb222", &["cccc333"], "middle commit"),
+        commit("cccc333", &[], "root commit"),
+    ];
+    let range_log = Rc::new(RefCell::new(RevisionRange::Range {
+        from: "bbbb222".to_owned(),
+        to: "aaaa111".to_owned(),
+        base: RangeBase::MergeBase,
+    }));
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(commits.clone()),
+            worktree_files: None,
+            initial_range: RevisionRange::Range {
+                from: "bbbb222".to_owned(),
+                to: "aaaa111".to_owned(),
+                base: RangeBase::MergeBase,
+            },
+            initial_picking: Some(PickerTarget::From),
+            theme: Theme::DARK,
+            branch_drawing: false,
+            range_log: Some(Rc::clone(&range_log)),
+            picking_log: None,
+        },
+        80,
+        14,
+    );
+
+    // Move down from bbbb222 to cccc333 and press Enter -> preserves RangeBase::MergeBase.
+    h.press(key!(down)).press(key!(enter)).force_draw();
+    assert_eq!(
+        *range_log.borrow(),
+        RevisionRange::Range {
+            from: "cccc333".to_owned(),
+            to: "aaaa111".to_owned(),
+            base: RangeBase::MergeBase,
+        }
+    );
+
+    // Now pick To = Working tree while in MergeBase mode -> WorkingTree preserves MergeBase.
+    let wt_log = Rc::new(RefCell::new(RevisionRange::Range {
+        from: "cccc333".to_owned(),
+        to: "aaaa111".to_owned(),
+        base: RangeBase::MergeBase,
+    }));
+    let mut h_to = mount_picker(
+        PickerFixture {
+            commits: Rc::new(commits),
+            worktree_files: Some(2),
+            initial_range: RevisionRange::Range {
+                from: "cccc333".to_owned(),
+                to: "aaaa111".to_owned(),
+                base: RangeBase::MergeBase,
+            },
+            initial_picking: Some(PickerTarget::To),
+            theme: Theme::DARK,
+            branch_drawing: false,
+            range_log: Some(Rc::clone(&wt_log)),
+            picking_log: None,
+        },
+        80,
+        14,
+    );
+    h_to.press(key!(up)).press(key!(enter)).force_draw();
+    assert_eq!(
+        *wt_log.borrow(),
+        RevisionRange::WorkingTree {
+            from: "cccc333".to_owned(),
+            base: RangeBase::MergeBase,
+        }
     );
 }

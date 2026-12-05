@@ -206,12 +206,12 @@ const EXPECTED_STORIES: &[(&str, &[&str], &[&str])] = &[
     (
         "revision-header/default",
         &["Working tree", "From", "\u{f418} main", "codediff"],
-        &["Compare", "[s] swap", "⇄", "6152138"],
+        &["Compare", "[s] swap", "6152138"],
     ),
     (
         "revision-header/picking",
         &["Working tree", "From", "\u{f418} main", "codediff"],
-        &["Compare", "[s] swap", "⇄", "6152138"],
+        &["Compare", "[s] swap", "6152138"],
     ),
 ];
 

@@ -32,7 +32,7 @@ use self::navigation::JumpHistory;
 use self::navigation::{PickerViewport, use_picker_navigation};
 use self::worktree::{WorktreeEntry, WorktreeEntryProps, use_worktree_summary};
 use super::context::Ui;
-use super::revisions::{InspectedRev, RevisionSide, initial_for_side};
+use super::revisions::{InspectedRev, PickerTarget, initial_for_target};
 use crate::services::VcsService;
 use crate::{Commit, CommitScope};
 
@@ -278,7 +278,7 @@ pub fn RevisionPicker(
         ctx.watcher.as_ref(),
         &picker.query,
     );
-    let show_worktree = ctx.picking != Some(RevisionSide::Left);
+    let show_worktree = matches!(ctx.picking, None | Some(PickerTarget::To));
     let loaded_summary =
         use_worktree_summary(scope, show_worktree, ctx.vcs.as_ref(), ctx.watcher.as_ref());
     let worktree_summary: Option<Rc<str>> =
@@ -324,7 +324,7 @@ pub fn RevisionPicker(
     );
     let initial = ctx
         .picking
-        .and_then(|side| initial_for_side(side, &ctx.revision_range, &list.commits));
+        .and_then(|side| initial_for_target(side, &ctx.revision_range, &list.commits));
 
     let filtering = !picker.query.trim().is_empty();
     let target = picker.browse_anchor.as_ref().or(initial.as_ref());

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use file_types::{File, RepoPath, Revs};
 use loom::{SetState, context};
 
-use super::revisions::RevisionSide;
+use super::revisions::PickerTarget;
 use crate::RevisionRange;
 use crate::keybindings::KeyMap;
 use crate::services::{DiffService, SyntaxService, VcsService, WatcherService};
@@ -41,8 +41,8 @@ pub struct Context {
     pub repo_name: Option<Rc<str>>,
     pub revision_range: RevisionRange,
     pub set_revision_range: Option<SetState<RevisionRange>>,
-    pub picking: Option<RevisionSide>,
-    pub set_picking: Option<SetState<Option<RevisionSide>>>,
+    pub picking: Option<PickerTarget>,
+    pub set_picking: Option<SetState<Option<PickerTarget>>>,
     pub file: Option<Rc<File>>,
     pub set_file: Option<SetState<Option<Rc<File>>>>,
     pub directory: Option<Rc<DirectorySelection>>,

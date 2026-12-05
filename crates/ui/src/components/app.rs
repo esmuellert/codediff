@@ -14,7 +14,7 @@ use super::diff_viewer::{DiffViewer, DiffViewerProps};
 use super::explorer::Explorer;
 use super::revision_header::RevisionHeader;
 use super::revision_picker::{RevisionPicker, RevisionPickerProps};
-use super::revisions::{InspectedRev, RevisionSide};
+use super::revisions::{InspectedRev, PickerTarget};
 use super::split::{Split, SplitProps};
 use crate::RevisionRange;
 use crate::keybindings::{Action, KeyMap};
@@ -46,7 +46,7 @@ pub fn App(
     let (revision_range, set_revision_range) = use_state(scope, || initial_range);
     let (file, set_file) = use_state(scope, || None::<Rc<File>>);
     let (directory, set_directory) = use_state(scope, || None::<Rc<DirectorySelection>>);
-    let (picking, set_picking) = use_state(scope, || None::<RevisionSide>);
+    let (picking, set_picking) = use_state(scope, || None::<PickerTarget>);
     let (inspected, set_inspected) = use_state(scope, || None::<InspectedRev>);
     let (viewer_mode, set_viewer_mode) = use_state(scope, || match config.ui.viewer_mode {
         config::ViewerMode::SideBySide => ViewerMode::SideBySide,
@@ -83,6 +83,7 @@ pub fn App(
         (explorer_width, set_explorer_width)
     };
     let keybindings_for_keys = Rc::clone(keybindings);
+    let revision_range_for_keys = revision_range.clone();
 
     let keys = Listeners::new().on_key(move |k| {
         #[cfg(debug_assertions)]
@@ -112,14 +113,24 @@ pub fn App(
             return Bubble::Stop;
         }
         if keybindings_for_keys.matches(Action::PickLeft, k) {
-            set_picking.update(|side| {
-                *side = (*side != Some(RevisionSide::Left)).then_some(RevisionSide::Left);
+            let desired = if matches!(revision_range_for_keys, RevisionRange::Commit(_)) {
+                PickerTarget::Commit
+            } else {
+                PickerTarget::From
+            };
+            set_picking.update(|target| {
+                *target = (*target != Some(desired)).then_some(desired);
             });
             return Bubble::Stop;
         }
         if keybindings_for_keys.matches(Action::PickRight, k) {
-            set_picking.update(|side| {
-                *side = (*side != Some(RevisionSide::Right)).then_some(RevisionSide::Right);
+            let desired = if matches!(revision_range_for_keys, RevisionRange::Commit(_)) {
+                PickerTarget::Commit
+            } else {
+                PickerTarget::To
+            };
+            set_picking.update(|target| {
+                *target = (*target != Some(desired)).then_some(desired);
             });
             return Bubble::Stop;
         }

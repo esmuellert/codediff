@@ -23,7 +23,7 @@ pub use explorer::{Explorer, ExplorerProps, letter};
 pub use pill::{Pill, PillFill, PillProps, PillSegment};
 pub use revision_header::{RevisionHeader, RevisionHeaderProps};
 pub use revision_picker::{RevisionPicker, RevisionPickerProps};
-pub use revisions::{InspectedRev, RevisionSide};
+pub use revisions::{InspectedRev, PickerTarget};
 pub use split::{Split, SplitProps};
 
 pub use commit_inspector::{CommitInspector, CommitInspectorProps};
