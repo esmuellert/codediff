@@ -9,6 +9,7 @@ use loom::{
 };
 use ratatui::style::Color;
 
+use super::commit_format::text::{cell_width, extract_pr_and_subject};
 use super::context::Ui;
 use super::pill::{Pill, PillProps, PillSegment};
 use super::revisions::{RevisionSide, find_commit, head_commit, range_revs, swap_revision_range};
@@ -18,6 +19,7 @@ use crate::theme::Theme;
 
 const ICON_BRANCH: &str = "\u{f418}";
 const ICON_TAG: &str = "\u{f412}";
+const ICON_PR: &str = "\u{f407}";
 const ICON_COMMIT: &str = "\u{f417}";
 const ICON_WORKTREE: &str = "\u{e5fe}";
 const ICON_INDEX: &str = "\u{f046}";
@@ -26,6 +28,7 @@ const ICON_INDEX: &str = "\u{f046}";
 enum EndpointGlyph {
     Branch,
     Tag,
+    Pr,
     Commit,
     Worktree,
     Index,
@@ -36,6 +39,7 @@ impl EndpointGlyph {
         match self {
             Self::Branch => ICON_BRANCH,
             Self::Tag => ICON_TAG,
+            Self::Pr => ICON_PR,
             Self::Commit => ICON_COMMIT,
             Self::Worktree => ICON_WORKTREE,
             Self::Index => ICON_INDEX,
@@ -46,6 +50,7 @@ impl EndpointGlyph {
         match self {
             Self::Branch => theme.tree.directory,
             Self::Tag | Self::Worktree => theme.change.modified,
+            Self::Pr => theme.code.keyword,
             Self::Commit | Self::Index => theme.tree.previous,
         }
     }
@@ -54,10 +59,6 @@ impl EndpointGlyph {
 struct EndpointLabel {
     glyph: EndpointGlyph,
     text: String,
-}
-
-fn cell_width(text: &str) -> u16 {
-    line_index::LineIndex::new(text, 1).width().0 as u16
 }
 
 fn short_hash(hash: &str) -> &str {
@@ -71,16 +72,22 @@ fn format_commit(commit: &Commit) -> EndpointLabel {
             text: branch.clone(),
         };
     }
+    if let Some(remote) = commit.remotes.first() {
+        return EndpointLabel {
+            glyph: EndpointGlyph::Branch,
+            text: remote.clone(),
+        };
+    }
     if let Some(tag) = commit.tags.first() {
         return EndpointLabel {
             glyph: EndpointGlyph::Tag,
             text: tag.clone(),
         };
     }
-    if let Some(remote) = commit.remotes.first() {
+    if let (Some(pr), _) = extract_pr_and_subject(&commit.subject) {
         return EndpointLabel {
-            glyph: EndpointGlyph::Branch,
-            text: remote.clone(),
+            glyph: EndpointGlyph::Pr,
+            text: pr,
         };
     }
     EndpointLabel {
