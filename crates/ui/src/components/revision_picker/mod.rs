@@ -14,8 +14,9 @@ use std::rc::Rc;
 use file_types::{CommitHash, Rev};
 use loom::{
     Basis, Column, ColumnProps, Divider, DividerProps, Layout, Node as LoomNode, Scope, Scroll,
-    ScrollHandle, ScrollOffset, ScrollProps, Text, TextProps, component, rsx, use_context,
-    use_effect, use_layout_effect, use_measure, use_memo, use_ref, use_scroll, use_state,
+    ScrollHandle, ScrollOffset, ScrollProps, SetState, Text, TextProps, component, rsx,
+    use_context, use_effect, use_layout_effect, use_measure, use_memo, use_ref, use_scroll,
+    use_state,
 };
 
 use self::build::{ListItem, PickerPool, RevisionList, build_list};
@@ -31,7 +32,7 @@ use self::navigation::JumpHistory;
 use self::navigation::{PickerViewport, use_picker_navigation};
 use self::worktree::{WorktreeEntry, WorktreeEntryProps, use_worktree_summary};
 use super::context::Ui;
-use super::revisions::{RevisionSide, initial_for_side};
+use super::revisions::{InspectedRev, RevisionSide, initial_for_side};
 use crate::services::VcsService;
 use crate::{Commit, CommitScope};
 
@@ -243,7 +244,10 @@ fn clamp_index(index: usize, len: usize) -> usize {
 }
 
 #[component]
-pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
+pub fn RevisionPicker(
+    scope: &mut Scope,
+    on_highlight: Option<SetState<Option<InspectedRev>>>,
+) -> LoomNode {
     let ctx = use_context::<Ui>(scope);
     let theme = &ctx.theme;
     let base = theme.normal;
@@ -362,6 +366,27 @@ pub fn RevisionPicker(scope: &mut Scope) -> LoomNode {
     let top_line = view.clamped_offset().y;
     let visible_start = top_line.min(item_count.saturating_sub(1));
     let visible_count = u32::from(size.height).saturating_add(4);
+
+    let highlighted = match list.candidates.get(active_selected) {
+        Some(Rev::Worktree) => Some(InspectedRev::Worktree),
+        Some(Rev::Commit(hash)) => list
+            .commits
+            .iter()
+            .find(|c| &c.hash == hash)
+            .cloned()
+            .map(|c| InspectedRev::Commit(Box::new(c))),
+        _ => None,
+    };
+    let on_highlight_cb = *on_highlight;
+    use_layout_effect(scope, highlighted.clone(), move || {
+        if let Some(set) = on_highlight_cb {
+            set.update(|cur| {
+                if *cur != highlighted {
+                    *cur = highlighted;
+                }
+            });
+        }
+    });
 
     let selected_item = list.item_for_candidate(active_selected).unwrap_or(0) as usize;
     let viewport_bottom = (top_line + u32::from(viewport_lines)) as usize;

@@ -10,7 +10,7 @@ The application UI for `codediff`. It owns the terminal-facing component tree, n
 App
 ├─ RevisionHeader
 └─ Row
-   ├─ Border ─ Explorer
+   ├─ Border ─ Explorer / CommitInspector
    └─ Border ─ DiffViewer / RevisionPicker
                   ├─ DiffHeader
                   ├─ SideBySide

@@ -2,6 +2,8 @@
 
 mod app;
 pub mod border;
+pub(crate) mod commit_format;
+pub mod commit_inspector;
 mod context;
 pub mod diff_viewer;
 pub mod explorer;
@@ -20,4 +22,6 @@ pub use explorer::{Explorer, ExplorerProps, letter};
 pub use pill::{Pill, PillFill, PillProps, PillSegment};
 pub use revision_header::{RevisionHeader, RevisionHeaderProps};
 pub use revision_picker::{RevisionPicker, RevisionPickerProps};
-pub use revisions::RevisionSide;
+pub use revisions::{InspectedRev, RevisionSide};
+
+pub use commit_inspector::{CommitInspector, CommitInspectorProps};

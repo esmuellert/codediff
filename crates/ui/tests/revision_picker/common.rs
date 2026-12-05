@@ -6,7 +6,7 @@ use file_types::{CommitHash, File, RepoPath, Revs};
 use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx, use_memo, use_state};
 use ui::RevisionRange;
-use ui::components::{Context, RevisionPicker, RevisionSide, Ui, UiProps};
+use ui::components::{Context, RevisionPicker, RevisionPickerProps, RevisionSide, Ui, UiProps};
 use ui::services::VcsService;
 use ui::services::WorkPool;
 use ui::{Commit, Theme};
@@ -128,7 +128,7 @@ pub fn PickerHost(
                 listeners,
                 layout: loom::Layout { grow: 1, ..Default::default() },
                 ..,
-                RevisionPicker {}
+                RevisionPicker { on_highlight: None }
             }
         }
     }

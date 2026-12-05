@@ -16,7 +16,7 @@ use ui::components::diff_viewer::{
 };
 use ui::components::explorer::Explorer;
 use ui::components::revision_header::RevisionHeader;
-use ui::components::revision_picker::RevisionPicker;
+use ui::components::revision_picker::{RevisionPicker, RevisionPickerProps};
 use ui::components::{Context, DirectorySelection, Ui, UiProps};
 
 use super::definition::{StoryComponent, StoryDefinition};
@@ -134,7 +134,7 @@ pub(super) fn StoryPreview(
                 }
             }
         },
-        StoryComponent::RevisionPicker => rsx! { RevisionPicker {} },
+        StoryComponent::RevisionPicker => rsx! { RevisionPicker { on_highlight: None } },
         StoryComponent::RevisionHeader => rsx! { RevisionHeader {} },
         StoryComponent::SideBySide => rsx! {
             DiffViewerContainer {

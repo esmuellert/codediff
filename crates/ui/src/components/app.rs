@@ -9,12 +9,13 @@ use loom::{
 };
 
 use super::border::{Border, BorderProps};
+use super::commit_inspector::{CommitInspector, CommitInspectorProps};
 use super::context::{Context, DirectorySelection, Ui, UiProps};
 use super::diff_viewer::{DiffViewer, DiffViewerProps};
 use super::explorer::Explorer;
 use super::revision_header::RevisionHeader;
-use super::revision_picker::RevisionPicker;
-use super::revisions::RevisionSide;
+use super::revision_picker::{RevisionPicker, RevisionPickerProps};
+use super::revisions::{InspectedRev, RevisionSide};
 use crate::RevisionRange;
 use crate::keybindings::{Action, KeyMap};
 use crate::services::{DiffService, SyntaxService, VcsService, WatcherService};
@@ -46,6 +47,7 @@ pub fn App(
     let (file, set_file) = use_state(scope, || None::<Rc<File>>);
     let (directory, set_directory) = use_state(scope, || None::<Rc<DirectorySelection>>);
     let (picking, set_picking) = use_state(scope, || None::<RevisionSide>);
+    let (inspected, set_inspected) = use_state(scope, || None::<InspectedRev>);
     let (viewer_mode, set_viewer_mode) = use_state(scope, || match config.ui.viewer_mode {
         config::ViewerMode::SideBySide => ViewerMode::SideBySide,
         config::ViewerMode::Inline => ViewerMode::Inline,
@@ -61,6 +63,11 @@ pub fn App(
         config::GraphStyle::Auto => cached_branch_drawing(),
         config::GraphStyle::Advanced => true,
         config::GraphStyle::Native => false,
+    });
+    use_effect(scope, picking.is_none(), move || {
+        if picking.is_none() {
+            set_inspected.set(None);
+        }
     });
     let vcs_for_prefetch = Rc::clone(vcs);
     use_effect(scope, (), move || {
@@ -114,8 +121,33 @@ pub fn App(
     });
 
     let right_pane = match picking {
-        Some(side) => rsx! { RevisionPicker { key: side as u32 } },
+        Some(side) => {
+            rsx! { RevisionPicker { key: side as u32, on_highlight: Some(set_inspected) } }
+        }
         None => rsx! { DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap } },
+    };
+    let left_pane = rsx! {
+        Column {
+            layout: Layout { grow: 1, ..Default::default() },
+            ..,
+            Column {
+                layout: Layout {
+                    grow: u16::from(picking.is_none()),
+                    basis: if picking.is_none() {
+                        loom::Basis::Length(0)
+                    } else {
+                        loom::Basis::Auto
+                    },
+                    hidden: picking.is_some(),
+                    ..Default::default()
+                },
+                ..,
+                Explorer {}
+            }
+            {
+                picking.is_some().then(|| rsx! { CommitInspector { selection: inspected } })
+            }
+        }
     };
 
     rsx! {
@@ -149,7 +181,7 @@ pub fn App(
                     ..,
                     Border {
                         layout: Layout { basis: loom::Basis::Length(explorer_width), shrink: 1, ..Default::default() },
-                        Explorer {}
+                        { left_pane }
                     }
                     Border {
                         layout: Layout { grow: 1, ..Default::default() },

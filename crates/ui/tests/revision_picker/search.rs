@@ -5,7 +5,7 @@ use loom::crokey::key;
 use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx};
 use ui::RevisionRange;
-use ui::components::{Context, RevisionPicker, RevisionSide, Ui, UiProps};
+use ui::components::{Context, RevisionPicker, RevisionPickerProps, RevisionSide, Ui, UiProps};
 use ui::services::{VcsService, WorkPool};
 use ui::{Commit, Theme};
 
@@ -656,7 +656,7 @@ fn slash_search_with_real_vcs_preserves_commit_body_and_author_email_hits_withou
                     vcs: Some(Rc::clone(vcs)),
                     ..Context::default()
                 },
-                RevisionPicker {}
+                RevisionPicker { on_highlight: None }
             }
         }
     }
