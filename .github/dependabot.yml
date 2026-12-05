@@ -7,7 +7,7 @@ updates:
     schedule:
       interval: "weekly"
       day: "wednesday"
-    open-pull-requests-limit: 4
+    open-pull-requests-limit: 10
     commit-message:
       prefix: "chore"
       include: "scope"
@@ -22,21 +22,16 @@ updates:
         update-types:
           - "minor"
           - "patch"
-      major:
-        patterns:
-          - "*"
-        update-types:
-          - "major"
 
-  # GitHub Actions — includes the composite action directory.
+  # GitHub Actions — includes all nested composite action directories.
   - package-ecosystem: "github-actions"
     directories:
       - "/"
-      - "/.github/actions/*"
+      - "/.github/actions/**"
     schedule:
       interval: "weekly"
       day: "wednesday"
-    open-pull-requests-limit: 1
+    open-pull-requests-limit: 3
     commit-message:
       prefix: "ci"
     groups:
@@ -44,11 +39,12 @@ updates:
         patterns:
           - "*"
 
-  # Rust toolchain — monthly, since new Rust ships every 6 weeks.
+  # Rust toolchain — weekly, so new Rust releases land the same week they ship.
   - package-ecosystem: "rust-toolchain"
     directory: "/"
     schedule:
-      interval: "monthly"
+      interval: "weekly"
+      day: "wednesday"
     open-pull-requests-limit: 1
     commit-message:
       prefix: "build"
