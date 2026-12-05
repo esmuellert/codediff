@@ -21,6 +21,7 @@ mod cube {
     pub const DARK_BLUE: u8 = 17;
     /// `r0 g0 b2`.
     pub const GREY: u8 = 236;
+    pub const CURSOR_GREY: u8 = 238;
 
     /// `r4 g5 b4` — the faintest tint that still reads as green on white.
     pub const PALE_GREEN: u8 = 194;
@@ -29,6 +30,7 @@ mod cube {
     pub const LIGHT_RED: u8 = 217;
     pub const PALE_BLUE: u8 = 189;
     pub const LIGHT_GREY: u8 = 254;
+    pub const CURSOR_LIGHT_GREY: u8 = 252;
 }
 
 const fn over(index: u8) -> Style {
@@ -129,7 +131,8 @@ pub const DARK: Theme = Theme {
     filler: Style::new().fg(Color::DarkGray).bg(Color::Reset),
     line_number: ink(Color::DarkGray),
     line_number_current: ink(Color::White),
-    cursor_line: over(cube::GREY),
+    surface: over(cube::GREY),
+    cursor_line: over(cube::CURSOR_GREY),
     divider: Style::new().fg(Color::DarkGray).bg(Color::Reset),
 
     status: Style::new().fg(Color::Black).bg(Color::Gray),
@@ -162,7 +165,8 @@ pub const LIGHT: Theme = Theme {
     filler: Style::new().fg(Color::Gray).bg(Color::Reset),
     line_number: ink(Color::Gray),
     line_number_current: ink(Color::Black),
-    cursor_line: over(cube::LIGHT_GREY),
+    surface: over(cube::LIGHT_GREY),
+    cursor_line: over(cube::CURSOR_LIGHT_GREY),
     divider: Style::new().fg(Color::Gray).bg(Color::Reset),
 
     status: Style::new().fg(Color::White).bg(Color::DarkGray),
@@ -227,7 +231,10 @@ mod tests {
     #[test]
     fn the_two_variants_do_not_share_a_single_colour() {
         assert_ne!(DARK.inserted.bg, LIGHT.inserted.bg);
+        assert_ne!(DARK.surface.bg, LIGHT.surface.bg);
         assert_ne!(DARK.cursor_line.bg, LIGHT.cursor_line.bg);
+        assert_ne!(DARK.surface.bg, DARK.cursor_line.bg);
+        assert_ne!(LIGHT.surface.bg, LIGHT.cursor_line.bg);
         assert_ne!(DARK.status.bg, LIGHT.status.bg);
     }
 }

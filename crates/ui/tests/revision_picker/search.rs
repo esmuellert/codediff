@@ -413,7 +413,7 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
         let line = h.screen_line(0);
         let byte_idx = line.find(needle).unwrap();
         let pill_col = line[..byte_idx].chars().count() as u16;
-        let neutral_bg = Theme::DARK.cursor_line.bg.unwrap();
+        let neutral_bg = Theme::DARK.surface.bg.unwrap();
         let cells = h.cells();
         let prefix_cell = cells.cell((pill_col + 1, 0)).unwrap();
         let label_cell = cells.cell((pill_col + 3, 0)).unwrap();

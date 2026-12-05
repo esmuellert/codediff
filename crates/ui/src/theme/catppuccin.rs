@@ -200,7 +200,7 @@ mod opacity {
     /// `DiffChange`: moved blocks.
     pub const MOVED: u32 = 7;
     /// `CursorLine`.
-    pub const CURSOR: u32 = 64;
+    pub const CURSOR: u32 = 75;
 }
 
 /// Derives the interface's colours from a flavour.
@@ -235,7 +235,8 @@ pub const fn theme(flavour: Flavour) -> Theme {
         filler: on(p.surface1, base),
         line_number: ink(p.surface1),
         line_number_current: ink(p.lavender),
-        cursor_line: over(blend(p.surface0, base, opacity::CURSOR)),
+        surface: over(p.surface0),
+        cursor_line: over(blend(p.surface1, base, opacity::CURSOR)),
         divider: on(p.surface0, base),
 
         status: on(p.text, p.mantle),
@@ -340,7 +341,8 @@ mod tests {
                 ("deleted", blend(p.red, p.base, opacity::LINE)),
                 ("inserted text", blend(p.green, p.base, opacity::TEXT)),
                 ("deleted text", blend(p.red, p.base, opacity::TEXT)),
-                ("cursor line", blend(p.surface0, p.base, opacity::CURSOR)),
+                ("surface", p.surface0),
+                ("cursor line", blend(p.surface1, p.base, opacity::CURSOR)),
             ] {
                 let contrast = (text - bg.luma() as i32).abs();
                 assert!(
@@ -349,6 +351,25 @@ mod tests {
                      between them"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn cursor_line_stands_out_from_base_and_surface_in_every_flavour() {
+        for flavour in Flavour::ALL {
+            let p = flavour.palette();
+            let t = theme(flavour);
+            let cursor = background(t.cursor_line);
+            let surface = background(t.surface);
+            let contrast = (cursor.luma() as i32 - p.base.luma() as i32).abs();
+            assert!(
+                contrast >= 24,
+                "{flavour:?}: cursor_line luma delta from base is only {contrast}"
+            );
+            assert_ne!(
+                cursor, surface,
+                "{flavour:?}: cursor_line must differ from surface"
+            );
         }
     }
 }

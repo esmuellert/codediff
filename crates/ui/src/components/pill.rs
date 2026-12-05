@@ -68,7 +68,7 @@ pub fn Pill(
     let fill = if active {
         PillFill::Tinted(accent, ACTIVE_PILL_ALPHA)
     } else {
-        PillFill::Solid(theme.cursor_line.bg)
+        PillFill::Solid(theme.surface.bg)
     };
     let listeners = if let Some(on_click) = on_click.as_ref().map(Rc::clone) {
         Listeners::new().on_mouse_down(move |mouse| {

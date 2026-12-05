@@ -152,7 +152,7 @@ fn top_bar(
 }
 
 fn search_bar(query: &str, theme: &Theme) -> LoomNode {
-    let style = theme.normal.patch(theme.cursor_line);
+    let style = theme.normal.patch(theme.surface);
     let prompt_style = style.fg(theme.tree.heading);
     let (body_text, body_style): (Rc<str>, _) = if query.is_empty() {
         (Rc::from("Search revisions…"), style.fg(theme.tree.count))

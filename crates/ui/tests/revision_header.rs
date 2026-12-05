@@ -159,7 +159,7 @@ fn worktree_renders_from_to_semantic_icons_repo_branch_and_hides_swap() {
         "repo/branch should be right-aligned: {line:?}"
     );
 
-    let pill_bg = Theme::DARK.normal.patch(Theme::DARK.cursor_line).bg;
+    let pill_bg = Theme::DARK.normal.patch(Theme::DARK.surface).bg;
     let icon_style = harness.style_at(col_of(&line, "\u{f418}"), 0);
     let label_style = harness.style_at(col_of(&line, "main"), 0);
     assert_eq!(harness.style_at(0, 0).bg, Theme::DARK.normal.bg);
