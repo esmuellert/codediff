@@ -409,6 +409,20 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
     assert_eq!(*calls.lock().unwrap(), vec![ui::CommitScope::Smart]);
     let header0 = h.screen_line(0);
     assert!(header0.contains("\u{e0b6}r smart\u{e0b4}"), "{header0:?}");
+    let assert_neutral_scope_pill = |h: &mut Harness, needle: &str| {
+        let line = h.screen_line(0);
+        let byte_idx = line.find(needle).unwrap();
+        let pill_col = line[..byte_idx].chars().count() as u16;
+        let neutral_bg = Theme::DARK.cursor_line.bg.unwrap();
+        let cells = h.cells();
+        let prefix_cell = cells.cell((pill_col + 1, 0)).unwrap();
+        let label_cell = cells.cell((pill_col + 3, 0)).unwrap();
+        assert_eq!(prefix_cell.fg, Theme::DARK.change.modified);
+        assert_eq!(prefix_cell.bg, neutral_bg);
+        assert_eq!(label_cell.fg, Theme::DARK.tree.name);
+        assert_eq!(label_cell.bg, neutral_bg);
+    };
+    assert_neutral_scope_pill(&mut h, "\u{e0b6}r smart\u{e0b4}");
     assert!(header0.ends_with("\u{e0b6}/ search\u{e0b4}"), "{header0:?}");
     assert!(!h.screen().join("\n").contains("stale release branch"));
     assert!(selected_row_containing(&mut h, "current feature head").is_some());
@@ -424,6 +438,7 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
         vec![ui::CommitScope::Smart, ui::CommitScope::All]
     );
     assert!(h.screen_line(0).contains("\u{e0b6}r all refs\u{e0b4}"));
+    assert_neutral_scope_pill(&mut h, "\u{e0b6}r all refs\u{e0b4}");
     assert!(h.screen().join("\n").contains("stale release branch"));
     assert!(
         selected_row_containing(&mut h, "shared trunk base").is_some(),
