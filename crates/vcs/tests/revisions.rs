@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use file_types::CommitHash;
-use vcs::{CommitOrder, CommitScope, Repository};
+use vcs::{CommitOrder, CommitScope, RangeBase, Repository, RevisionRange};
 
 /// A temporary git repository removed on drop.
 struct Repo {
@@ -923,5 +923,102 @@ fn commit_detail_returns_root_ordinary_merge_and_unknown_revision_errors() {
     assert!(
         matches!(err, Error::UnknownRevision { .. }),
         "expected UnknownRevision, got {err:?}"
+    );
+}
+
+#[test]
+fn revision_range_commit_handles_normal_and_root_commits() {
+    use file_types::ChangeType;
+
+    let repo = Repo::new("commit-range");
+    repo.write("root.txt", "root\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "root commit"]);
+    let root_hash = repo.git(&["rev-parse", "--short", "HEAD"]);
+
+    repo.write("second.txt", "second\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "second commit"]);
+    let second_hash = repo.git(&["rev-parse", "--short", "HEAD"]);
+
+    let git = repo.open();
+
+    let root_files = git
+        .get_changed_files(&RevisionRange::Commit(root_hash), &[])
+        .expect("root commit diff");
+    assert_eq!(root_files.len(), 1);
+    assert_eq!(root_files[0].path().as_str(), "root.txt");
+    assert_eq!(root_files[0].get_change_type(), ChangeType::Added);
+
+    let second_files = git
+        .get_changed_files(&RevisionRange::Commit(second_hash), &[])
+        .expect("second commit diff");
+    assert_eq!(second_files.len(), 1);
+    assert_eq!(second_files[0].path().as_str(), "second.txt");
+    assert_eq!(second_files[0].get_change_type(), ChangeType::Added);
+}
+
+#[test]
+fn revision_range_working_tree_merge_base_excludes_trunk_commits() {
+    let repo = Repo::new("working-tree-merge-base");
+    repo.write("base.txt", "base\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "base"]);
+
+    repo.git(&["checkout", "-qb", "feat/topic"]);
+    repo.write("feat_committed.txt", "committed\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "feat work"]);
+
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("main_only.txt", "main\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "main advanced"]);
+
+    repo.git(&["checkout", "-q", "feat/topic"]);
+    repo.write("feat_uncommitted.txt", "dirty\n");
+    repo.git(&["add", "feat_uncommitted.txt"]);
+
+    let git = repo.open();
+    let files = git
+        .get_changed_files(
+            &RevisionRange::WorkingTree {
+                from: "main".to_owned(),
+                base: RangeBase::MergeBase,
+            },
+            &[],
+        )
+        .expect("merge-base working tree diff");
+    let paths: Vec<&str> = files.iter().map(|f| f.path().as_str()).collect();
+    assert_eq!(paths, vec!["feat_committed.txt", "feat_uncommitted.txt"]);
+}
+
+#[test]
+fn revision_range_merge_base_on_orphan_branch_returns_clear_error() {
+    use vcs::Error;
+
+    let repo = Repo::new("orphan-merge-base");
+    repo.write("main.txt", "main\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "main commit"]);
+
+    repo.git(&["checkout", "--orphan", "orphan"]);
+    repo.git(&["rm", "-rf", "--quiet", "."]);
+    repo.write("orphan.txt", "orphan\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "orphan commit"]);
+
+    let git = repo.open();
+    let err = git
+        .check_revision_range(&RevisionRange::Range {
+            from: "main".to_owned(),
+            to: "orphan".to_owned(),
+            base: RangeBase::MergeBase,
+        })
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        matches!(err, Error::Git { .. }) && msg.contains("no merge base"),
+        "expected clear merge-base error, got: {msg}"
     );
 }

@@ -8,7 +8,9 @@ use file_types::{CommitHash, File};
 use crate::error::Error;
 use crate::repo::Repo;
 
-use super::{Commit, CommitDetail, CommitScope, Repository, RevisionRange, Source, find_commit};
+use super::{
+    Commit, CommitDetail, CommitScope, RangeBase, Repository, RevisionRange, Source, find_commit,
+};
 
 type FilesCallback =
     Box<dyn FnMut(&RevisionRange) -> std::result::Result<Vec<File>, String> + Send + 'static>;
@@ -106,7 +108,11 @@ impl Fake {
             .first()
             .map(|parent| parent.as_str().to_owned())
             .unwrap_or_else(|| crate::git::rev_parse::EMPTY_TREE.to_owned());
-        let range = RevisionRange::Between(base, found.hash.as_str().to_owned());
+        let range = RevisionRange::Range {
+            from: base,
+            to: found.hash.as_str().to_owned(),
+            base: RangeBase::Direct,
+        };
         let files = self.list_files(&range)?;
         Ok(CommitDetail {
             commit: found.clone(),

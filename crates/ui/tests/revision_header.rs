@@ -3,10 +3,10 @@ use std::rc::Rc;
 use file_types::CommitHash;
 use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx, use_state};
-use ui::RevisionRange;
 use ui::components::{Context, RevisionHeader, RevisionSide, Ui, UiProps};
 use ui::ratatui::style::Modifier;
 use ui::{Commit, Theme};
+use ui::{RangeBase, RevisionRange};
 
 fn byte_to_col(line: &str, byte_offset: usize) -> u16 {
     line_index::LineIndex::new(&line[..byte_offset], 1)
@@ -172,7 +172,11 @@ fn worktree_renders_from_to_semantic_icons_repo_branch_and_hides_swap() {
 #[test]
 fn between_and_merge_base_render_tag_and_commit_icons_and_swap() {
     let (mut harness, pool) = mount_with_commits(
-        RevisionRange::Between("fb0d76c".to_owned(), "deadbee".to_owned()),
+        RevisionRange::Range {
+            from: "fb0d76c".to_owned(),
+            to: "deadbee".to_owned(),
+            base: RangeBase::Direct,
+        },
         None,
         (*sample_commits()).clone(),
         110,
@@ -197,7 +201,11 @@ fn between_and_merge_base_render_tag_and_commit_icons_and_swap() {
     );
 
     let mut merge_base = mount(
-        RevisionRange::MergeBase("fb0d76c".to_owned(), "6152138".to_owned()),
+        RevisionRange::Range {
+            from: "fb0d76c".to_owned(),
+            to: "6152138".to_owned(),
+            base: RangeBase::MergeBase,
+        },
         None,
         110,
     );
@@ -322,7 +330,11 @@ fn resolves_old_tag_and_branch_beyond_first_five_hundred_commits() {
     commits.shrink_to_fit();
 
     let (mut harness, _pool) = mount_with_commits(
-        RevisionRange::Between("v0.1.0".to_owned(), "release/legacy".to_owned()),
+        RevisionRange::Range {
+            from: "v0.1.0".to_owned(),
+            to: "release/legacy".to_owned(),
+            base: RangeBase::Direct,
+        },
         None,
         commits,
         120,

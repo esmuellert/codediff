@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use file_types::{ChangeType, DiffVersion, File, FileContent, RepoPath, Stats};
-use vcs::{Repository, RevisionRange};
+use vcs::{RangeBase, Repository, RevisionRange};
 
 /// A fixture repository in a temporary directory, removed on drop.
 struct Fixture {
@@ -289,14 +289,26 @@ fn a_comparison_resolves_its_revisions_and_says_so_when_it_cannot() {
 
     let files = fixture
         .git()
-        .get_changed_files(&RevisionRange::Against("HEAD".to_owned()), &[])
+        .get_changed_files(
+            &RevisionRange::WorkingTree {
+                from: "HEAD".to_owned(),
+                base: RangeBase::Direct,
+            },
+            &[],
+        )
         .expect("HEAD resolves");
     let before = files[0].revs().before.to_string();
     assert_eq!(before.len(), 40, "an id, not the name that was typed");
 
     let err = fixture
         .git()
-        .get_changed_files(&RevisionRange::Against("no-such-branch".to_owned()), &[])
+        .get_changed_files(
+            &RevisionRange::WorkingTree {
+                from: "no-such-branch".to_owned(),
+                base: RangeBase::Direct,
+            },
+            &[],
+        )
         .expect_err("unknown revision");
     assert!(matches!(err, vcs::Error::UnknownRevision { .. }), "{err}");
 }

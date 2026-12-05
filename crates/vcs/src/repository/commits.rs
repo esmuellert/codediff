@@ -167,11 +167,7 @@ impl Repository {
         let oid = rev_parse::resolve(&self.repo, hash.as_str())?;
         let detail = log::detail(&self.repo, oid.as_str())?;
         let commit = entry_to_commit(detail.entry);
-        let before = commit
-            .parents
-            .first()
-            .cloned()
-            .unwrap_or_else(|| CommitHash::new(rev_parse::EMPTY_TREE));
+        let before = crate::git::parent_or_empty(commit.parents.first().map(CommitHash::as_str));
         let revs = Revs::new(
             Rev::Commit(before.clone()),
             Rev::Commit(commit.hash.clone()),

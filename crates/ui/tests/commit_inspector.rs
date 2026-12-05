@@ -382,7 +382,7 @@ fn mount_full_app(
         pool.clone(),
         move |range| match range {
             RevisionRange::Worktree => Ok(files_c.clone()),
-            RevisionRange::Between(_, to) => Ok(files_c
+            RevisionRange::Range { to, .. } => Ok(files_c
                 .iter()
                 .map(|f| {
                     File::added(
@@ -723,14 +723,14 @@ fn stress_rapid_navigation_120_commits_out_of_order_async_and_lru_eviction() {
     let vcs = Rc::new(VcsService::fake(
         pool.clone(),
         move |range| {
-            if let RevisionRange::Between(_, to) = range
+            if let RevisionRange::Range { to, .. } = range
                 && to == &slow_hash_c
             {
                 commit_0_calls_worker.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 std::thread::sleep(std::time::Duration::from_millis(35));
             }
             let file_name = match range {
-                RevisionRange::Between(_, to) => format!("src/file_{to}.rs"),
+                RevisionRange::Range { to, .. } => format!("src/file_{to}.rs"),
                 _ => "src/worktree.rs".to_owned(),
             };
             Ok(vec![File::unchanged_path(

@@ -415,10 +415,8 @@ impl VcsService {
 pub(super) fn range_matches_refresh(range: &RevisionRange, refresh: watcher::Refresh) -> bool {
     match range {
         RevisionRange::Worktree => !refresh.is_empty(),
-        RevisionRange::Against(_) => refresh.worktree || refresh.head || refresh.refs,
+        RevisionRange::WorkingTree { .. } => refresh.worktree || refresh.head || refresh.refs,
         RevisionRange::Staged(_) => refresh.index || refresh.head || refresh.refs,
-        RevisionRange::Between(_, _) | RevisionRange::MergeBase(_, _) => {
-            refresh.head || refresh.refs
-        }
+        RevisionRange::Commit(_) | RevisionRange::Range { .. } => refresh.head || refresh.refs,
     }
 }

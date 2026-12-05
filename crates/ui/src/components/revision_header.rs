@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use crate::RevisionRange;
+use crate::{RangeBase, RevisionRange};
 use loom::{
     Basis, Gap, GapProps, Layout, Node, Row, RowProps, Scope, Text, TextProps, component, rsx,
     use_context, use_measure,
@@ -287,25 +287,25 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
             false,
             false,
         ),
-        RevisionRange::Against(rev) => (
+        RevisionRange::Commit(rev) => (
+            format_rev(&format!("{rev}^"), commits),
             format_rev(rev, commits),
+            false,
+            false,
+        ),
+        RevisionRange::WorkingTree { from, base } => (
+            format_rev(from, commits),
             EndpointLabel {
                 glyph: EndpointGlyph::Worktree,
                 text: "Working tree".to_owned(),
             },
-            false,
+            *base == RangeBase::MergeBase,
             false,
         ),
-        RevisionRange::Between(from, to) => (
+        RevisionRange::Range { from, to, base } => (
             format_rev(from, commits),
             format_rev(to, commits),
-            false,
-            true,
-        ),
-        RevisionRange::MergeBase(base, head) => (
-            format_rev(base, commits),
-            format_rev(head, commits),
-            true,
+            *base == RangeBase::MergeBase,
             true,
         ),
     };

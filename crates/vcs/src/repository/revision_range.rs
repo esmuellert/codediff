@@ -1,16 +1,30 @@
 //! Comparison modes accepted by the Git backend.
 
-/// Which comparison a review is of.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How the starting point of a comparison is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RangeBase {
+    /// Compare directly against `from` (`git diff from ...`).
+    #[default]
+    Direct,
+    /// Compare against the merge-base of `from` and target (`git diff $(git merge-base from target) ...`).
+    MergeBase,
+}
+
+/// Which revisions a review compares.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RevisionRange {
-    /// Worktree changes: index → worktree and commit → index.
+    /// Working tree changes: index -> worktree and HEAD -> index.
     Worktree,
-    /// One revision against the file on disk.
-    Against(String),
-    /// One revision against another.
-    Between(String, String),
-    /// Where a branch left another, against that branch — git's `a...b`.
-    MergeBase(String, String),
-    /// What is staged, against a revision.
+    /// Standalone single commit against its first parent (or the empty tree for a root commit).
+    Commit(String),
+    /// Working tree on disk against `from` (directly or from `merge-base(from, HEAD)`).
+    WorkingTree { from: String, base: RangeBase },
+    /// Commit `to` against `from` (directly or from `merge-base(from, to)`).
+    Range {
+        from: String,
+        to: String,
+        base: RangeBase,
+    },
+    /// Index (staged changes) against a revision.
     Staged(String),
 }

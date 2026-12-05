@@ -1,6 +1,6 @@
 //! Pure revision-endpoint domain logic shared by `App`, `RevisionHeader`, and `RevisionPicker`.
 
-use crate::RevisionRange;
+use crate::{RangeBase, RevisionRange};
 use file_types::{CommitHash, Rev};
 
 use crate::Commit;
@@ -29,14 +29,12 @@ pub fn range_revs(range: &RevisionRange) -> Vec<String> {
     };
     match range {
         RevisionRange::Worktree => {}
-        RevisionRange::Staged(rev) | RevisionRange::Against(rev) => push(rev),
-        RevisionRange::Between(from, to) => {
+        RevisionRange::Commit(rev)
+        | RevisionRange::Staged(rev)
+        | RevisionRange::WorkingTree { from: rev, .. } => push(rev),
+        RevisionRange::Range { from, to, .. } => {
             push(from);
             push(to);
-        }
-        RevisionRange::MergeBase(base, head) => {
-            push(base);
-            push(head);
         }
     }
     revs
@@ -53,11 +51,15 @@ pub use crate::find_commit;
 /// Swaps the two endpoints when both sides are commits.
 pub fn swap_revision_range(range: &RevisionRange) -> Option<RevisionRange> {
     match range {
-        RevisionRange::Between(from, to) => Some(RevisionRange::Between(to.clone(), from.clone())),
-        RevisionRange::MergeBase(base, head) => {
-            Some(RevisionRange::MergeBase(head.clone(), base.clone()))
-        }
-        RevisionRange::Worktree | RevisionRange::Against(_) | RevisionRange::Staged(_) => None,
+        RevisionRange::Range { from, to, base } => Some(RevisionRange::Range {
+            from: to.clone(),
+            to: from.clone(),
+            base: *base,
+        }),
+        RevisionRange::Worktree
+        | RevisionRange::Commit(_)
+        | RevisionRange::WorkingTree { .. }
+        | RevisionRange::Staged(_) => None,
     }
 }
 
@@ -66,10 +68,10 @@ fn left_rev_string(range: &RevisionRange, commits: &[Commit]) -> String {
         RevisionRange::Worktree => head_commit(commits)
             .map(|commit| commit.hash.as_str().to_owned())
             .unwrap_or_else(|| "HEAD".to_owned()),
-        RevisionRange::Against(rev)
+        RevisionRange::Commit(rev)
+        | RevisionRange::WorkingTree { from: rev, .. }
         | RevisionRange::Staged(rev)
-        | RevisionRange::Between(rev, _)
-        | RevisionRange::MergeBase(rev, _) => rev.clone(),
+        | RevisionRange::Range { from: rev, .. } => rev.clone(),
     }
 }
 
@@ -88,9 +90,9 @@ pub fn initial_for_side(
             Some(Rev::Commit(hash))
         }
         RevisionSide::Right => match range {
-            RevisionRange::Worktree | RevisionRange::Against(_) => Some(Rev::Worktree),
+            RevisionRange::Worktree | RevisionRange::WorkingTree { .. } => Some(Rev::Worktree),
             RevisionRange::Staged(_) => None,
-            RevisionRange::Between(_, to) | RevisionRange::MergeBase(_, to) => {
+            RevisionRange::Commit(to) | RevisionRange::Range { to, .. } => {
                 let hash = find_commit(to, commits)
                     .map(|commit| commit.hash.clone())
                     .unwrap_or_else(|| CommitHash::new(to));
@@ -116,16 +118,23 @@ pub fn apply_picked_revision(
             let picked_str = hash.as_str().to_owned();
             let is_head = head_hash == Some(picked_str.as_str());
             match range {
-                RevisionRange::Worktree | RevisionRange::Against(_) => {
+                RevisionRange::Worktree | RevisionRange::WorkingTree { .. } => {
                     if is_head {
                         Some(RevisionRange::Worktree)
                     } else {
-                        Some(RevisionRange::Against(picked_str))
+                        Some(RevisionRange::WorkingTree {
+                            from: picked_str,
+                            base: RangeBase::Direct,
+                        })
                     }
                 }
                 RevisionRange::Staged(_) => Some(RevisionRange::Staged(picked_str)),
-                RevisionRange::Between(_, to) | RevisionRange::MergeBase(_, to) => {
-                    Some(RevisionRange::Between(picked_str, to.clone()))
+                RevisionRange::Commit(to) | RevisionRange::Range { to, .. } => {
+                    Some(RevisionRange::Range {
+                        from: picked_str,
+                        to: to.clone(),
+                        base: RangeBase::Direct,
+                    })
                 }
             }
         }
@@ -139,10 +148,17 @@ pub fn apply_picked_revision(
                     if left_is_head {
                         Some(RevisionRange::Worktree)
                     } else {
-                        Some(RevisionRange::Against(left))
+                        Some(RevisionRange::WorkingTree {
+                            from: left,
+                            base: RangeBase::Direct,
+                        })
                     }
                 }
-                Rev::Commit(hash) => Some(RevisionRange::Between(left, hash.as_str().to_owned())),
+                Rev::Commit(hash) => Some(RevisionRange::Range {
+                    from: left,
+                    to: hash.as_str().to_owned(),
+                    base: RangeBase::Direct,
+                }),
                 Rev::Index | Rev::Conflict(_) => None,
             }
         }
@@ -183,7 +199,11 @@ mod tests {
                 timestamp: 0,
             },
         ];
-        let range = RevisionRange::Between("main".to_owned(), "v0.1.0".to_owned());
+        let range = RevisionRange::Range {
+            from: "main".to_owned(),
+            to: "v0.1.0".to_owned(),
+            base: RangeBase::Direct,
+        };
         assert_eq!(
             apply_picked_revision(RevisionSide::Right, Rev::Worktree, &range, &commits),
             Some(RevisionRange::Worktree)

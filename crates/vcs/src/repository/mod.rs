@@ -8,7 +8,7 @@ mod read;
 mod revision_range;
 
 pub use commits::{Commit, CommitDetail, CommitOrder, CommitScope, find_commit};
-pub use revision_range::RevisionRange;
+pub use revision_range::{RangeBase, RevisionRange};
 
 use std::path::Path;
 use std::sync::Mutex;

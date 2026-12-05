@@ -4,10 +4,10 @@ use std::rc::Rc;
 use file_types::CommitHash;
 use loom::crokey::key;
 use loom::testing::Harness;
-use ui::RevisionRange;
 use ui::components::RevisionSide;
 use ui::services::{VcsService, WorkPool};
 use ui::{Commit, Theme};
+use ui::{RangeBase, RevisionRange};
 
 use crate::common::{
     PickerFixture, PickerHost, PickerHostProps, commit, decorated_commits, fake_worktree_files,
@@ -96,10 +96,11 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
         PickerFixture {
             commits: Rc::new(commits.clone()),
             worktree_files: Some(6),
-            initial_range: RevisionRange::Between(
-                "HEAD".to_owned(),
-                target_hash.as_str().to_owned(),
-            ),
+            initial_range: RevisionRange::Range {
+                from: "HEAD".to_owned(),
+                to: target_hash.as_str().to_owned(),
+                base: RangeBase::Direct,
+            },
             initial_picking: Some(RevisionSide::Right),
             theme: Theme::DARK,
             branch_drawing: true,
@@ -150,7 +151,10 @@ fn initial_commit_scrolls_into_view_both_on_mount_and_after_async_load_and_resto
         PickerHostProps {
             vcs: Rc::clone(&vcs),
             watcher,
-            initial_range: RevisionRange::Against(target_hash.as_str().to_owned()),
+            initial_range: RevisionRange::WorkingTree {
+                from: target_hash.as_str().to_owned(),
+                base: RangeBase::Direct,
+            },
             initial_picking: Some(RevisionSide::Left),
             theme: Theme::DARK,
             branch_drawing: true,
@@ -352,7 +356,10 @@ fn clicking_an_unselected_row_selects_it_and_clicking_again_opens_it() {
     h.force_draw();
     assert_eq!(
         *range_log.borrow(),
-        RevisionRange::Against("bbbbbbb".to_owned())
+        RevisionRange::WorkingTree {
+            from: "bbbbbbb".to_owned(),
+            base: RangeBase::Direct
+        }
     );
     assert_eq!(*picking_log.borrow(), None);
 
@@ -381,7 +388,10 @@ fn clicking_an_unselected_row_selects_it_and_clicking_again_opens_it() {
     h2.force_draw();
     assert_eq!(
         *range_log2.borrow(),
-        RevisionRange::Against("ccccccc".to_owned())
+        RevisionRange::WorkingTree {
+            from: "ccccccc".to_owned(),
+            base: RangeBase::Direct
+        }
     );
 }
 
@@ -418,7 +428,10 @@ fn prefetched_vcs_paints_revision_picker_on_first_frame_without_blank_flash() {
     let mut app = Harness::new::<ui::components::App>(
         ui::components::AppProps {
             repo_name: Some(Rc::from("repo")),
-            revision_range: RevisionRange::Against(target_hash.as_str().to_owned()),
+            revision_range: RevisionRange::WorkingTree {
+                from: target_hash.as_str().to_owned(),
+                base: RangeBase::Direct,
+            },
             config: Rc::new(config::Config::default()),
             keybindings: Rc::new(ui::KeyMap::default()),
             vcs: Rc::clone(&vcs),
@@ -990,7 +1003,10 @@ fn regression_expanded_commit_entry_scrolls_header_off_top_without_pinning() {
         PickerFixture {
             commits: Rc::new(vec![c0, c1, c2, c3, c4]),
             worktree_files: None,
-            initial_range: RevisionRange::Against("aaaa1111".to_owned()),
+            initial_range: RevisionRange::WorkingTree {
+                from: "aaaa1111".to_owned(),
+                base: RangeBase::Direct,
+            },
             initial_picking: Some(RevisionSide::Left),
             theme: Theme::DARK,
             branch_drawing: true,

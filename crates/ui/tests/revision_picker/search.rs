@@ -4,10 +4,10 @@ use std::rc::Rc;
 use loom::crokey::key;
 use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx};
-use ui::RevisionRange;
 use ui::components::{Context, RevisionPicker, RevisionPickerProps, RevisionSide, Ui, UiProps};
 use ui::services::{VcsService, WorkPool};
 use ui::{Commit, Theme};
+use ui::{RangeBase, RevisionRange};
 
 use crate::common::{
     PickerFixture, PickerHost, PickerHostProps, commit, decorated_commits, fake_worktree_files,
@@ -180,7 +180,11 @@ fn cjk_query_backspace_enter_on_open_and_empty_no_matches_state() {
     h.press(key!(enter)).force_draw();
     assert_eq!(
         *range_log.borrow(),
-        RevisionRange::Between("fb0d76c".to_owned(), "c7c7c7c".to_owned())
+        RevisionRange::Range {
+            from: "fb0d76c".to_owned(),
+            to: "c7c7c7c".to_owned(),
+            base: RangeBase::Direct
+        }
     );
 
     // Non-matching query renders " No revisions match." and Enter is a safe no-op.
@@ -274,7 +278,11 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
     assert_eq!(h.screen_line(1), " > v0.28.3");
     assert_eq!(
         *range_log.borrow(),
-        RevisionRange::Between("fb0d76c".to_owned(), "89480e6".to_owned())
+        RevisionRange::Range {
+            from: "fb0d76c".to_owned(),
+            to: "89480e6".to_owned(),
+            base: RangeBase::Direct
+        }
     );
 
     // Burst 4: multiple Backspaces in a single batch (`".3"` removed -> back to `"v0.28"`),
@@ -288,7 +296,11 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
     assert_eq!(h.style_at(0, 3).bg, cursor_bg);
     assert_eq!(
         *range_log.borrow(),
-        RevisionRange::Between("fb0d76c".to_owned(), "89480e6".to_owned())
+        RevisionRange::Range {
+            from: "fb0d76c".to_owned(),
+            to: "89480e6".to_owned(),
+            base: RangeBase::Direct
+        }
     );
 
     // Burst 5: `Esc` + `q` in one batch closes search (restoring commit #2) and quits!
@@ -595,7 +607,11 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
     h.press(key!(enter)).force_draw();
     assert_eq!(
         *range_log.borrow(),
-        RevisionRange::Between("a000000".to_owned(), format!("a{:06x}", 695))
+        RevisionRange::Range {
+            from: "a000000".to_owned(),
+            to: format!("a{:06x}", 695),
+            base: RangeBase::Direct
+        }
     );
 
     // 3. Pressing `Esc` restores the exact prior Smart browse scroll offset and selected commit!
