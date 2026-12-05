@@ -11,6 +11,7 @@ pub mod pill;
 pub mod revision_header;
 pub mod revision_picker;
 pub mod revisions;
+mod split;
 
 pub use app::{App, AppProps};
 pub use context::{Context, DirectorySelection, Ui, UiProps};
@@ -23,5 +24,6 @@ pub use pill::{Pill, PillFill, PillProps, PillSegment};
 pub use revision_header::{RevisionHeader, RevisionHeaderProps};
 pub use revision_picker::{RevisionPicker, RevisionPickerProps};
 pub use revisions::{InspectedRev, RevisionSide};
+pub use split::{Split, SplitProps};
 
 pub use commit_inspector::{CommitInspector, CommitInspectorProps};

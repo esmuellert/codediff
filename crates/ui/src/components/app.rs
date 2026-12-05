@@ -4,11 +4,10 @@ use std::rc::Rc;
 
 use file_types::{File, ViewerMode};
 use loom::{
-    Bubble, Column, ColumnProps, Layout, Listeners, Node, Row, RowProps, Scope, component,
-    crokey::key, rsx, use_effect, use_exit, use_memo, use_state,
+    Bubble, Column, ColumnProps, Layout, Listeners, Node, Scope, component, crokey::key, rsx,
+    use_effect, use_exit, use_memo, use_state,
 };
 
-use super::border::{Border, BorderProps};
 use super::commit_inspector::{CommitInspector, CommitInspectorProps};
 use super::context::{Context, DirectorySelection, Ui, UiProps};
 use super::diff_viewer::{DiffViewer, DiffViewerProps};
@@ -16,6 +15,7 @@ use super::explorer::Explorer;
 use super::revision_header::RevisionHeader;
 use super::revision_picker::{RevisionPicker, RevisionPickerProps};
 use super::revisions::{InspectedRev, RevisionSide};
+use super::split::{Split, SplitProps};
 use crate::RevisionRange;
 use crate::keybindings::{Action, KeyMap};
 use crate::services::{DiffService, SyntaxService, VcsService, WatcherService};
@@ -75,7 +75,7 @@ pub fn App(
     });
 
     let exit = use_exit(scope);
-    let explorer_width = config.ui.explorer_width;
+    let (explorer_width, set_explorer_width) = use_state(scope, || config.ui.explorer_width);
     let keybindings_for_keys = Rc::clone(keybindings);
 
     let keys = Listeners::new().on_key(move |k| {
@@ -120,13 +120,13 @@ pub fn App(
         Bubble::Continue
     });
 
-    let right_pane = match picking {
+    let content = match picking {
         Some(side) => {
             rsx! { RevisionPicker { key: side as u32, on_highlight: Some(set_inspected) } }
         }
         None => rsx! { DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap } },
     };
-    let left_pane = rsx! {
+    let sidebar = rsx! {
         Column {
             layout: Layout { grow: 1, ..Default::default() },
             ..,
@@ -176,17 +176,11 @@ pub fn App(
                 layout: Layout { grow: 1, ..Default::default() },
                 ..,
                 RevisionHeader {}
-                Row {
-                    layout: Layout { grow: 1, ..Default::default() },
-                    ..,
-                    Border {
-                        layout: Layout { basis: loom::Basis::Length(explorer_width), shrink: 1, ..Default::default() },
-                        { left_pane }
-                    }
-                    Border {
-                        layout: Layout { grow: 1, ..Default::default() },
-                        { right_pane }
-                    }
+                Split {
+                    size: explorer_width,
+                    set_size: set_explorer_width,
+                    { sidebar }
+                    { content }
                 }
             }
         }

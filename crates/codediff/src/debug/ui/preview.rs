@@ -6,10 +6,9 @@ use std::sync::Arc;
 use diff::DiffContent;
 use file_types::File;
 use loom::{
-    Bubble, Column, ColumnProps, Layout, Listeners, Node, Row, RowProps, Scope, component, rsx,
-    use_exit, use_ref, use_state,
+    Bubble, Column, ColumnProps, Layout, Listeners, Node, Scope, component, rsx, use_exit, use_ref,
+    use_state,
 };
-use ui::components::border::{Border, BorderProps};
 use ui::components::diff_viewer::{
     DiffCard, DiffCardProps, DiffCards, DiffCardsProps, DiffViewer, DiffViewerContainer,
     DiffViewerContainerProps, DiffViewerProps, ScrollPosition,
@@ -17,7 +16,7 @@ use ui::components::diff_viewer::{
 use ui::components::explorer::Explorer;
 use ui::components::revision_header::RevisionHeader;
 use ui::components::revision_picker::{RevisionPicker, RevisionPickerProps};
-use ui::components::{Context, DirectorySelection, Ui, UiProps};
+use ui::components::{Context, DirectorySelection, Split, SplitProps, Ui, UiProps};
 
 use super::definition::{StoryComponent, StoryDefinition};
 use super::gallery_header::{GalleryHeader, GalleryHeaderProps, Shortcut};
@@ -83,6 +82,8 @@ pub(super) fn StoryPreview(
     let theme = *context.theme;
     let content = content.as_ref().cloned();
     let scroll_position = use_ref(scope, ScrollPosition::default);
+    let (explorer_width, set_explorer_width) =
+        use_state(scope, || context.config.ui.explorer_width);
     let (viewer_mode, set_viewer_mode) =
         loom::use_state(scope, || file_types::ViewerMode::SideBySide);
     let (wrap, set_wrap) = loom::use_state(scope, || true);
@@ -121,17 +122,11 @@ pub(super) fn StoryPreview(
         }
         StoryComponent::Explorer => rsx! { Explorer {} },
         StoryComponent::ExplorerCards => rsx! {
-            Row {
-                layout: Layout { grow: 1, ..Default::default() },
-                ..,
-                Border {
-                    layout: Layout { basis: loom::Basis::Length(context.config.ui.explorer_width), shrink: 1, ..Default::default() },
-                    Explorer {}
-                }
-                Border {
-                    layout: Layout { grow: 1, ..Default::default() },
-                    DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap }
-                }
+            Split {
+                size: explorer_width,
+                set_size: set_explorer_width,
+                Explorer {}
+                DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap }
             }
         },
         StoryComponent::RevisionPicker => rsx! { RevisionPicker { on_highlight: None } },
