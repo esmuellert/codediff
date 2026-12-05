@@ -1448,6 +1448,7 @@ fn vcs_service_caches_file_listings_and_invalidates_mutable_ranges_selectively()
     assert_eq!(*out_between.borrow(), vec!["between.rs"]);
     wait_harness(&pool, &mut h_between);
 
+    let calls_before_reload = calls.load(Ordering::SeqCst);
     let out_reloaded = Rc::new(RefCell::new(Vec::new()));
     let mut h_reloaded = Harness::new::<FilesProbe>(
         FilesProbeProps {
@@ -1460,7 +1461,6 @@ fn vcs_service_caches_file_listings_and_invalidates_mutable_ranges_selectively()
     );
     h_reloaded.force_draw();
     assert!(out_reloaded.borrow().is_empty());
-    let calls_before_reload = calls.load(Ordering::SeqCst);
     wait_harness(&pool, &mut h_reloaded);
     assert_eq!(calls.load(Ordering::SeqCst), calls_before_reload + 1);
     assert_eq!(*out_reloaded.borrow(), vec!["worktree.rs"]);
