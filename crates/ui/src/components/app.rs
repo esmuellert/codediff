@@ -76,6 +76,12 @@ pub fn App(
 
     let exit = use_exit(scope);
     let (explorer_width, set_explorer_width) = use_state(scope, || config.ui.explorer_width);
+    let (inspector_width, set_inspector_width) = use_state(scope, || config.ui.inspector_width);
+    let (sidebar_size, set_sidebar_size) = if picking.is_some() {
+        (inspector_width, set_inspector_width)
+    } else {
+        (explorer_width, set_explorer_width)
+    };
     let keybindings_for_keys = Rc::clone(keybindings);
 
     let keys = Listeners::new().on_key(move |k| {
@@ -177,8 +183,8 @@ pub fn App(
                 ..,
                 RevisionHeader {}
                 Split {
-                    size: explorer_width,
-                    set_size: set_explorer_width,
+                    size: sidebar_size,
+                    set_size: set_sidebar_size,
                     { sidebar }
                     { content }
                 }

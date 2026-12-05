@@ -46,9 +46,19 @@ fn commit(hash: &str, parents: &[&str], subject: &str) -> Commit {
 }
 
 fn mount_app(explorer_width: u16, width: u16, height: u16) -> (Harness, WorkPool) {
+    mount_app_with_widths(explorer_width, explorer_width, width, height)
+}
+
+fn mount_app_with_widths(
+    explorer_width: u16,
+    inspector_width: u16,
+    width: u16,
+    height: u16,
+) -> (Harness, WorkPool) {
     let pool = WorkPool::new();
     let mut config = Config::default();
     config.ui.explorer_width = explorer_width;
+    config.ui.inspector_width = inspector_width;
     config.ui.theme = "catppuccin-mocha".to_owned();
     let config = Rc::new(config);
     let keybindings = Rc::new(KeyMap::from_config(&config.keybindings).expect("valid keys"));
@@ -92,7 +102,7 @@ fn seam_x(line: &str) -> Option<usize> {
 }
 
 #[test]
-fn dragging_seam_resizes_explorer_and_commit_inspector_and_highlights_seam() {
+fn dragging_seam_resizes_explorer_without_false_seam_highlight() {
     let (mut harness, _pool) = mount_app(24, 100, 20);
     let theme = Theme::named("catppuccin-mocha").unwrap();
     let focused_fg = theme.normal.patch(theme.border_focused).fg;
@@ -122,10 +132,6 @@ fn dragging_seam_resizes_explorer_and_commit_inspector_and_highlights_seam() {
     assert_eq!(seam_x(&harness.screen_line(3)), Some(31));
     assert_eq!(harness.style_at(31, 3).fg, unfocused_fg);
     assert_eq!(harness.style_at(32, 3).fg, focused_fg);
-
-    // Open RevisionPicker (`a`) -> CommitInspector shares the resized left pane width.
-    harness.press(key!(a)).force_draw();
-    assert_eq!(seam_x(&harness.screen_line(3)), Some(31));
 }
 
 #[test]
@@ -158,4 +164,32 @@ fn clicking_seam_without_dragging_focuses_respective_pane() {
     harness.click(27, 3).release(27, 3).force_draw();
     assert_eq!(harness.style_at(0, 3).fg, focused_fg);
     assert_eq!(harness.style_at(99, 3).fg, unfocused_fg);
+}
+
+#[test]
+fn explorer_and_inspector_widths_are_independent_across_mode_switches() {
+    let (mut harness, _pool) = mount_app_with_widths(24, 34, 100, 20);
+
+    // Explorer starts at 24 -> seam at 27.
+    assert_eq!(seam_x(&harness.screen_line(3)), Some(27));
+
+    // Drag Explorer to 30 -> seam at 33.
+    harness.click(27, 3).drag(33, 3).release(33, 3).force_draw();
+    assert_eq!(seam_x(&harness.screen_line(3)), Some(33));
+
+    // Switch to RevisionPicker (`a`) -> CommitInspector starts at configured 34 -> seam at 37.
+    harness.press(key!(a)).force_draw();
+    assert_eq!(seam_x(&harness.screen_line(3)), Some(37));
+
+    // Drag CommitInspector to 42 -> seam at 45.
+    harness.click(37, 3).drag(45, 3).release(45, 3).force_draw();
+    assert_eq!(seam_x(&harness.screen_line(3)), Some(45));
+
+    // Close RevisionPicker (`esc`) -> Explorer remembers 30 (seam at 33).
+    harness.press(key!(esc)).force_draw();
+    assert_eq!(seam_x(&harness.screen_line(3)), Some(33));
+
+    // Re-open RevisionPicker (`a`) -> CommitInspector remembers 42 (seam at 45).
+    harness.press(key!(a)).force_draw();
+    assert_eq!(seam_x(&harness.screen_line(3)), Some(45));
 }

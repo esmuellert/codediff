@@ -23,6 +23,7 @@ A minimal file can override only the preferences it needs:
     "viewer_mode": "inline",
     "theme": "catppuccin-mocha",
     "explorer_width": 40,
+    "inspector_width": 40,
     "explorer_mode": "tree",
     "wrap": true
   },
