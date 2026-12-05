@@ -5,8 +5,10 @@ use std::rc::Rc;
 
 use file_types::{CommitHash, Rev};
 
-use super::commit_entry::{Capsule, ColumnWidths, expanded_capsule_rows};
-use super::commit_graph::max_graph_width_for_pane;
+use ratatui::layout::Rect;
+
+use super::commit_entry::{Capsule, ColumnWidths, EntryCapsules, EntryColumns};
+use super::commit_graph::{CommitGraph, Spotlight, SymbolSet, graph_end_x};
 use crate::Commit;
 
 /// One item in the scrollable revision list.
@@ -25,6 +27,7 @@ pub(super) enum ListItem {
         candidate_index: usize,
         line_y: u32,
         height: u16,
+        can_expand: bool,
         expanded_rows: Rc<[Vec<Capsule>]>,
     },
 }
@@ -105,6 +108,8 @@ pub(super) struct PickerPool {
     pub searched: Rc<Vec<Commit>>,
     pub searched_query: Option<String>,
     pub worktree_summary: Option<Rc<str>>,
+    pub graph: Rc<CommitGraph>,
+    pub symbol_set: SymbolSet,
 }
 
 pub(super) fn build_list(
@@ -135,7 +140,11 @@ pub(super) fn build_list(
 
     if !filtering {
         let mut commits = pool.browse.as_ref().clone();
-        if !commits.is_empty() {
+        if commits.is_empty() {
+            commits.extend(pool.refs.iter().cloned());
+        }
+        let column_widths = ColumnWidths::from_commits(&commits);
+        if !pool.browse.is_empty() {
             if !items.is_empty() {
                 items.push(ListItem::Separator {
                     line_y: total_lines,
@@ -145,20 +154,32 @@ pub(super) fn build_list(
             for (commit_index, commit) in commits.iter().enumerate() {
                 let candidate_index = candidates.len();
                 candidates.push(Rev::Commit(commit.hash.clone()));
-                let expanded_rows = commit_expanded_rows(commit, expanded_refs, true, pane_width);
+                let cells = pool.graph.clipped_cells(
+                    commit_index,
+                    &commits,
+                    pane_width,
+                    &Spotlight::NONE,
+                    pool.symbol_set,
+                );
+                let (can_expand, expanded_rows) = commit_expansion(
+                    commit,
+                    expanded_refs,
+                    pane_width,
+                    graph_end_x(0, pane_width, &cells),
+                    !cells.is_empty(),
+                    column_widths,
+                );
                 push_commit_item(
                     &mut items,
                     &mut total_lines,
                     commit_index,
                     Some(commit_index),
                     candidate_index,
+                    can_expand,
                     expanded_rows,
                 );
             }
-        } else {
-            commits.extend(pool.refs.iter().cloned());
         }
-        let column_widths = ColumnWidths::from_commits(&commits);
         return RevisionList {
             candidates,
             commits,
@@ -194,33 +215,35 @@ pub(super) fn build_list(
         }
     }
 
-    if !commits.is_empty() {
+    let matched_count = commits.len();
+    for commit in pool.browse.iter().chain(pool.refs.iter()) {
+        push_unique(&mut commits, commit);
+    }
+    let column_widths = ColumnWidths::from_commits(&commits);
+
+    if matched_count > 0 {
         if !items.is_empty() {
             items.push(ListItem::Separator {
                 line_y: total_lines,
             });
             total_lines += 1;
         }
-        for (commit_index, commit) in commits.iter().enumerate() {
+        for (commit_index, commit) in commits[..matched_count].iter().enumerate() {
             let candidate_index = candidates.len();
             candidates.push(Rev::Commit(commit.hash.clone()));
-            let expanded_rows = commit_expanded_rows(commit, expanded_refs, false, pane_width);
+            let (can_expand, expanded_rows) =
+                commit_expansion(commit, expanded_refs, pane_width, 1, false, column_widths);
             push_commit_item(
                 &mut items,
                 &mut total_lines,
                 commit_index,
                 None,
                 candidate_index,
+                can_expand,
                 expanded_rows,
             );
         }
     }
-
-    for commit in pool.browse.iter().chain(pool.refs.iter()) {
-        push_unique(&mut commits, commit);
-    }
-
-    let column_widths = ColumnWidths::from_commits(&commits);
     RevisionList {
         candidates,
         commits,
@@ -230,22 +253,29 @@ pub(super) fn build_list(
     }
 }
 
-fn commit_expanded_rows(
+fn commit_expansion(
     commit: &Commit,
     expanded_refs: &BTreeSet<CommitHash>,
-    has_graph: bool,
     pane_width: u16,
-) -> Rc<[Vec<Capsule>]> {
-    if !expanded_refs.contains(&commit.hash) {
-        return Rc::from([]);
-    }
-    let graph_margin = if has_graph {
-        max_graph_width_for_pane(pane_width).clamp(6, 12)
+    graph_end: u16,
+    has_graph: bool,
+    column_widths: ColumnWidths,
+) -> (bool, Rc<[Vec<Capsule>]>) {
+    let cols = EntryColumns::compute(
+        Rect::new(0, 0, pane_width, 1),
+        graph_end,
+        has_graph,
+        column_widths,
+    );
+    let caps = EntryCapsules::new(commit, cols.text_width, false);
+    let can_expand = !caps.overflow.is_empty();
+    let expanded_rows = if can_expand && expanded_refs.contains(&commit.hash) {
+        let wrap_budget = pane_width.saturating_sub(cols.text_x);
+        Rc::from(Capsule::wrap_lines(&caps.overflow, wrap_budget))
     } else {
-        1
+        Rc::from([])
     };
-    let wrap_budget = pane_width.saturating_sub(graph_margin + 2).max(20);
-    Rc::from(expanded_capsule_rows(commit, wrap_budget))
+    (can_expand, expanded_rows)
 }
 
 fn push_commit_item(
@@ -254,6 +284,7 @@ fn push_commit_item(
     commit_index: usize,
     graph_index: Option<usize>,
     candidate_index: usize,
+    can_expand: bool,
     expanded_rows: Rc<[Vec<Capsule>]>,
 ) {
     let height = 1 + expanded_rows.len() as u16;
@@ -263,6 +294,7 @@ fn push_commit_item(
         candidate_index,
         line_y: *total_lines,
         height,
+        can_expand,
         expanded_rows,
     });
     *total_lines += u32::from(height);

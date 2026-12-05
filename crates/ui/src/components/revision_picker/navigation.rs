@@ -13,7 +13,9 @@ use loom::{
 use super::super::context::{Context, Ui};
 use super::super::revisions::{apply_picked_revision, initial_for_side};
 use super::build::{ListItem, PickerPool, RevisionList, build_list};
-use super::commit_entry::{has_overflow_refs, overflow_capsule_hit};
+use ratatui::layout::Rect;
+
+use super::commit_entry::{EntryCapsules, EntryColumns};
 use super::commit_graph::{CommitGraph, Spotlight, SpotlightTarget, SymbolSet, graph_end_x};
 use super::{PickerState, SCROLLOFF};
 use crate::Commit;
@@ -442,11 +444,19 @@ pub(super) fn use_picker_navigation(
                 k if keybindings.matches(Action::ToggleRefs, k) => {
                     let index = state.active_index(init_ref, &current_list);
                     if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
-                        && let Some(commit) = current_list.commits.iter().find(|c| &c.hash == hash)
+                        && let Some(can_expand) =
+                            current_list.items.iter().find_map(|item| match item {
+                                ListItem::Commit {
+                                    candidate_index,
+                                    can_expand,
+                                    ..
+                                } if *candidate_index == index => Some(*can_expand),
+                                _ => None,
+                            })
                     {
                         if state.expanded_refs.contains(hash) {
                             state.expanded_refs.remove(hash);
-                        } else if has_overflow_refs(commit) {
+                        } else if can_expand {
                             state.expanded_refs.insert(hash.clone());
                         }
                     }
@@ -606,6 +616,7 @@ pub(super) fn use_picker_navigation(
             if let Some(ListItem::Commit {
                 commit_index,
                 graph_index,
+                expanded_rows,
                 ..
             }) = list.items.get(item_index)
             {
@@ -631,22 +642,26 @@ pub(super) fn use_picker_navigation(
                     }
                     None => (1, false),
                 };
-                if overflow_capsule_hit(
-                    mouse.local.x,
-                    pane_width,
-                    commit,
-                    graph_end,
-                    has_graph,
-                    list.column_widths,
-                ) {
-                    let hash = commit.hash.clone();
-                    set_picker.update(|state| {
-                        state.last_mouse_cell = Some(cell);
-                        if !state.expanded_refs.remove(&hash) {
-                            state.expanded_refs.insert(hash);
-                        }
-                    });
-                    return Bubble::Stop;
+                if expanded_rows.is_empty() && pane_width > 1 {
+                    let cols = EntryColumns::compute(
+                        Rect::new(0, 0, pane_width, 1),
+                        graph_end,
+                        has_graph,
+                        list.column_widths,
+                    );
+                    if let Some(rel_x) = mouse.local.x.checked_sub(cols.text_x)
+                        && EntryCapsules::new(commit, cols.text_width, false)
+                            .overflow_hit(rel_x, cols.text_width)
+                    {
+                        let hash = commit.hash.clone();
+                        set_picker.update(|state| {
+                            state.last_mouse_cell = Some(cell);
+                            if !state.expanded_refs.remove(&hash) {
+                                state.expanded_refs.insert(hash);
+                            }
+                        });
+                        return Bubble::Stop;
+                    }
                 }
             }
             let Some(candidate) = list.candidate_at_item(item_index) else {

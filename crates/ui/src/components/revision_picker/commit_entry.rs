@@ -8,13 +8,13 @@ use loom::{
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
-use super::commit_graph::{GraphCell, GraphColor, paint_graph_cells};
+use super::commit_graph::{GraphCell, GraphColor, graph_end_x, paint_graph_cells};
 use crate::components::commit_format::author::{
     author_color, author_initials, author_seed, compact_author_name, seed_color,
 };
 pub(super) use crate::components::commit_format::capsule::{Capsule, CapsuleType};
 pub(super) use crate::components::commit_format::text::cell_width;
-use crate::components::commit_format::text::{extract_pr_and_subject, truncate};
+use crate::components::commit_format::text::{extract_pr_and_subject, middle_ellipsis, truncate};
 use crate::theme::{Rgb, blend};
 
 const SPOTLIGHT_DIM_ALPHA: u32 = 30;
@@ -37,9 +37,9 @@ use crate::components::context::Ui;
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy)]
-struct ColumnLayout {
-    text_x: u16,
-    text_width: u16,
+pub(super) struct EntryColumns {
+    pub(super) text_x: u16,
+    pub(super) text_width: u16,
     author_x: u16,
     author_width: u16,
     date_x: u16,
@@ -77,83 +77,62 @@ impl ColumnWidths {
     }
 }
 
-fn entry_columns(
-    area: Rect,
-    graph_end: u16,
-    has_graph: bool,
-    column_widths: ColumnWidths,
-) -> ColumnLayout {
-    let right_edge = area.right();
-    let text_x = graph_end
-        .saturating_add(u16::from(has_graph))
-        .min(right_edge);
-    let available = right_edge.saturating_sub(text_x);
+impl EntryColumns {
+    pub(super) fn compute(
+        area: Rect,
+        graph_end: u16,
+        has_graph: bool,
+        column_widths: ColumnWidths,
+    ) -> Self {
+        let right_edge = area.right();
+        let text_x = graph_end
+            .saturating_add(u16::from(has_graph))
+            .min(right_edge);
+        let available = right_edge.saturating_sub(text_x);
 
-    if available < 36 {
-        return ColumnLayout {
-            text_x,
-            text_width: available,
-            author_x: right_edge,
-            author_width: 0,
-            date_x: right_edge,
-            date_width: 0,
-            hash_x: right_edge,
-            hash_width: 0,
-            compact: true,
-        };
-    }
-
-    let compact = available < 76;
-    let gap = if compact { 1u16 } else { 2u16 };
-    let mut right = right_edge;
-    let mut take = |width: u16| -> (u16, u16) {
-        if width == 0 || right.saturating_sub(text_x) < width {
-            return (right, 0);
+        if available < 36 {
+            return Self {
+                text_x,
+                text_width: available,
+                author_x: right_edge,
+                author_width: 0,
+                date_x: right_edge,
+                date_width: 0,
+                hash_x: right_edge,
+                hash_width: 0,
+                compact: true,
+            };
         }
-        right -= width;
-        let x = right;
-        right = right.saturating_sub(gap);
-        (x, width)
-    };
 
-    let (hash_x, hash_width) = if compact { (right_edge, 0) } else { take(7) };
-    let (date_x, date_width) = take(if compact { 4 } else { column_widths.date });
-    let (author_x, author_width) = take(if compact { 2 } else { column_widths.author });
+        let compact = available < 76;
+        let gap = if compact { 1u16 } else { 2u16 };
+        let mut right = right_edge;
+        let mut take = |width: u16| -> (u16, u16) {
+            if width == 0 || right.saturating_sub(text_x) < width {
+                return (right, 0);
+            }
+            right -= width;
+            let x = right;
+            right = right.saturating_sub(gap);
+            (x, width)
+        };
 
-    ColumnLayout {
-        text_x,
-        text_width: right.saturating_sub(text_x),
-        author_x,
-        author_width,
-        date_x,
-        date_width,
-        hash_x,
-        hash_width,
-        compact,
+        let (hash_x, hash_width) = if compact { (right_edge, 0) } else { take(7) };
+        let (date_x, date_width) = take(if compact { 4 } else { column_widths.date });
+        let (author_x, author_width) = take(if compact { 2 } else { column_widths.author });
+
+        Self {
+            text_x,
+            text_width: right.saturating_sub(text_x),
+            author_x,
+            author_width,
+            date_x,
+            date_width,
+            hash_x,
+            hash_width,
+            compact,
+        }
     }
-}
-
-pub(super) fn overflow_capsule_hit(
-    local_x: u16,
-    pane_width: u16,
-    commit: &Commit,
-    graph_end: u16,
-    has_graph: bool,
-    column_widths: ColumnWidths,
-) -> bool {
-    if pane_width <= 1 {
-        return false;
-    }
-    let cols = entry_columns(
-        Rect::new(0, 0, pane_width, 1),
-        graph_end,
-        has_graph,
-        column_widths,
-    );
-    let Some(rel_x) = local_x.checked_sub(cols.text_x) else {
-        return false;
-    };
-    overflow_capsule_at(commit, cols.text_width, rel_x)
 }
 
 fn fill_line_background(paint: &mut Paint<'_>, area: Rect, style: Style) {
@@ -213,6 +192,7 @@ fn paint_refs_and_subject(
     paint: &mut Paint<'_>,
     area: Rect,
     commit: &Commit,
+    expanded: bool,
     theme: &Theme,
     base: Style,
     dimmed: bool,
@@ -222,29 +202,27 @@ fn paint_refs_and_subject(
         return;
     }
 
-    let (ref_capsules, pr_number, clean_subject) = entry_capsules_and_subject(commit, budget);
+    let caps = EntryCapsules::new(commit, budget, expanded);
 
     let mut col = x;
     let mut used = 0u16;
 
-    if !ref_capsules.is_empty() {
-        for (index, capsule) in ref_capsules.iter().enumerate() {
-            let cap_w = 2 + cell_width(&capsule.label);
-            let gap = u16::from(index > 0);
-            if used + gap + cap_w > budget {
-                break;
-            }
-            if gap > 0 {
-                col += paint.write(col, y, " ", base);
-                used += 1;
-            }
-            let written = capsule.paint(paint, Rect::new(col, y, cap_w, 1), theme, base, dimmed);
-            col += written;
-            used += written;
+    for (index, capsule) in caps.inline.iter().enumerate() {
+        let cap_w = 2 + cell_width(&capsule.label);
+        let gap = u16::from(index > 0);
+        if used + gap + cap_w > budget {
+            break;
         }
+        if gap > 0 {
+            col += paint.write(col, y, " ", base);
+            used += 1;
+        }
+        let written = capsule.paint(paint, Rect::new(col, y, cap_w, 1), theme, base, dimmed);
+        col += written;
+        used += written;
     }
 
-    if let Some(pr_label) = pr_number {
+    if let Some(pr_label) = caps.pr {
         let pr_capsule = Capsule {
             label: pr_label,
             capsule_type: CapsuleType::Pr,
@@ -263,7 +241,7 @@ fn paint_refs_and_subject(
     }
 
     let remaining = budget.saturating_sub(used);
-    if !clean_subject.is_empty() && remaining > u16::from(used > 0) {
+    if !caps.subject.is_empty() && remaining > u16::from(used > 0) {
         if used > 0 {
             col += paint.write(col, y, " ", base);
         }
@@ -271,7 +249,7 @@ fn paint_refs_and_subject(
         paint_styled_subject(
             paint,
             Rect::new(col, y, subject_budget, 1),
-            clean_subject,
+            caps.subject,
             theme,
             base,
             dimmed,
@@ -322,6 +300,7 @@ fn paint_styled_subject(
 struct EntryStyle {
     base: Style,
     dimmed: bool,
+    expanded: bool,
 }
 
 fn paint_commit_line(
@@ -332,18 +311,23 @@ fn paint_commit_line(
     theme: &Theme,
     style: EntryStyle,
     column_widths: ColumnWidths,
-) {
-    let EntryStyle { base, dimmed } = style;
+) -> u16 {
+    let EntryStyle {
+        base,
+        dimmed,
+        expanded,
+    } = style;
     fill_line_background(paint, area, base);
     if area.width <= 1 {
-        return;
+        return area.right();
     }
     let graph_end = paint_graph_cells(paint, area, cells, theme, base, graph_color_to_ratatui);
-    let cols = entry_columns(area, graph_end, !cells.is_empty(), column_widths);
+    let cols = EntryColumns::compute(area, graph_end, !cells.is_empty(), column_widths);
     paint_refs_and_subject(
         paint,
         Rect::new(cols.text_x, area.y, cols.text_width, 1),
         commit,
+        expanded,
         theme,
         base,
         dimmed,
@@ -386,17 +370,19 @@ fn paint_commit_line(
             fg_style(base, theme.tree.previous, dimmed),
         );
     }
+    cols.text_x
 }
 
 fn paint_expanded_line(
     paint: &mut Paint<'_>,
     area: Rect,
     pass_through_cells: &[GraphCell],
+    text_x: u16,
     pills: &[Capsule],
     theme: &Theme,
-    dimmed: bool,
+    style: EntryStyle,
 ) {
-    let base = theme.normal;
+    let EntryStyle { base, dimmed, .. } = style;
     fill_line_background(paint, area, base);
     if area.width <= 1 {
         return;
@@ -409,9 +395,8 @@ fn paint_expanded_line(
         base,
         graph_color_to_ratatui,
     );
-    let mut col = graph_end
-        .saturating_add(u16::from(!pass_through_cells.is_empty()))
-        .min(area.right());
+    let pass_through_end = graph_end.saturating_add(u16::from(!pass_through_cells.is_empty()));
+    let mut col = text_x.max(pass_through_end).min(area.right());
     for (index, capsule) in pills.iter().enumerate() {
         let cap_w = 2 + cell_width(&capsule.label);
         let gap = u16::from(index > 0);
@@ -468,8 +453,12 @@ pub(super) fn CommitEntry(
                 let x = origin_x.max(0) as u16;
                 let clip_top = i64::from(clip.y);
                 let clip_bottom = i64::from(clip.bottom());
-
-                if origin_y >= clip_top && origin_y < clip_bottom {
+                let style = EntryStyle {
+                    base,
+                    dimmed,
+                    expanded: !expanded_rows.is_empty(),
+                };
+                let text_x = if origin_y >= clip_top && origin_y < clip_bottom {
                     let head_area = Rect::new(x, origin_y as u16, width, 1);
                     paint_commit_line(
                         paint,
@@ -477,10 +466,21 @@ pub(super) fn CommitEntry(
                         &commit,
                         &cells,
                         &theme,
-                        EntryStyle { base, dimmed },
+                        style,
                         column_widths,
-                    );
-                }
+                    )
+                } else if !expanded_rows.is_empty() {
+                    let head_graph_end = graph_end_x(x, width, &cells);
+                    EntryColumns::compute(
+                        Rect::new(x, 0, width, 1),
+                        head_graph_end,
+                        !cells.is_empty(),
+                        column_widths,
+                    )
+                    .text_x
+                } else {
+                    0
+                };
                 for (offset, pills) in expanded_rows.iter().enumerate() {
                     let sy = origin_y + 1 + offset as i64;
                     if sy < clip_top {
@@ -493,9 +493,10 @@ pub(super) fn CommitEntry(
                         paint,
                         Rect::new(x, sy as u16, width, 1),
                         &pass_through_cells,
+                        text_x,
                         pills,
                         &theme,
-                        dimmed,
+                        style,
                     );
                 }
             }),
@@ -517,84 +518,83 @@ fn fg_style(base: Style, fg: Color, dimmed: bool) -> Style {
     }
 }
 
-fn split_inline_and_overflow_refs(commit: &Commit) -> (Vec<Capsule>, Vec<Capsule>) {
-    let all = Capsule::from_commit(commit);
-    if all.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    let primary_branch_idx = all.iter().position(|c| c.capsule_type.is_branch());
-    let primary_tag_idx = all.iter().position(|c| c.capsule_type == CapsuleType::Tag);
-
-    let mut inline = Vec::new();
-    if let Some(idx) = primary_branch_idx {
-        inline.push(all[idx].clone());
-    }
-    if let Some(idx) = primary_tag_idx {
-        inline.push(all[idx].clone());
-    }
-    let overflow = all
-        .into_iter()
-        .enumerate()
-        .filter(|(idx, _)| Some(*idx) != primary_branch_idx && Some(*idx) != primary_tag_idx)
-        .map(|(_, c)| c)
-        .collect();
-    (inline, overflow)
+pub(super) struct EntryCapsules<'a> {
+    pub(super) inline: Vec<Capsule>,
+    pub(super) overflow: Vec<Capsule>,
+    pub(super) pr: Option<String>,
+    pub(super) subject: &'a str,
 }
 
-pub(super) fn has_overflow_refs(commit: &Commit) -> bool {
-    !split_inline_and_overflow_refs(commit).1.is_empty()
-}
+impl<'a> EntryCapsules<'a> {
+    pub(super) fn new(commit: &'a Commit, text_width: u16, expanded: bool) -> Self {
+        let (pr, subject) = extract_pr_and_subject(&commit.subject);
+        let all = Capsule::from_commit(commit);
+        if all.is_empty() {
+            return Self {
+                inline: Vec::new(),
+                overflow: Vec::new(),
+                pr,
+                subject,
+            };
+        }
 
-pub(super) fn expanded_capsule_rows(commit: &Commit, wrap_budget: u16) -> Vec<Vec<Capsule>> {
-    let (_, overflow_pills) = split_inline_and_overflow_refs(commit);
-    Capsule::wrap_lines(&overflow_pills, wrap_budget)
-}
-
-fn entry_capsules_and_subject(
-    commit: &Commit,
-    budget: u16,
-) -> (Vec<Capsule>, Option<String>, &str) {
-    let (pr_number, clean_subject) = extract_pr_and_subject(&commit.subject);
-    let (mut ref_capsules, overflow) = split_inline_and_overflow_refs(commit);
-    if !overflow.is_empty() {
-        ref_capsules.push(Capsule {
-            label: format!("+{}", overflow.len()),
-            capsule_type: CapsuleType::Overflow,
-        });
-    }
-    if !ref_capsules.is_empty() {
-        let pr_w = pr_number.as_ref().map_or(0, |pr| 1 + 2 + cell_width(pr));
-        let subject_w = if clean_subject.is_empty() {
+        let pr_w = pr.as_ref().map_or(0, |p| 1 + 2 + cell_width(p));
+        let subject_w = if subject.is_empty() {
             0
         } else {
-            1 + cell_width(clean_subject)
+            1 + cell_width(subject)
         };
-        let min_subject_reserve = (pr_w + subject_w).min(36).min(budget / 2);
-        Capsule::fit_within(
-            &mut ref_capsules,
-            budget.saturating_sub(min_subject_reserve),
-        );
-    }
-    (ref_capsules, pr_number, clean_subject)
-}
+        let min_subject_reserve = (pr_w + subject_w).min(36).min(text_width / 2);
+        let capsule_budget = text_width.saturating_sub(min_subject_reserve);
 
-fn overflow_capsule_at(commit: &Commit, text_budget: u16, rel_x: u16) -> bool {
-    if text_budget == 0 {
-        return false;
-    }
-    let (ref_capsules, _, _) = entry_capsules_and_subject(commit, text_budget);
-    let mut used = 0u16;
-    for (index, capsule) in ref_capsules.iter().enumerate() {
-        let cap_w = 2 + cell_width(&capsule.label);
-        let gap = u16::from(index > 0);
-        if used + gap + cap_w > text_budget {
-            break;
+        let (mut inline, has_overflow) = Capsule::collapse_line(&all, capsule_budget);
+        if !has_overflow {
+            return Self {
+                inline,
+                overflow: Vec::new(),
+                pr,
+                subject,
+            };
         }
-        used += gap;
-        if capsule.capsule_type == CapsuleType::Overflow {
-            return rel_x >= used && rel_x < used + cap_w;
+
+        let kept = inline.len().saturating_sub(1);
+        let overflow = all[kept..].to_vec();
+        if expanded {
+            inline.pop();
+            if kept == 1 {
+                let max_label = capsule_budget.saturating_sub(2).max(1);
+                inline[0].label = if cell_width(&all[0].label) <= max_label {
+                    all[0].label.clone()
+                } else {
+                    middle_ellipsis(&all[0].label, max_label)
+                };
+            }
         }
-        used += cap_w;
+        Self {
+            inline,
+            overflow,
+            pr,
+            subject,
+        }
     }
-    false
+
+    pub(super) fn overflow_hit(&self, rel_x: u16, budget: u16) -> bool {
+        if budget == 0 {
+            return false;
+        }
+        let mut used = 0u16;
+        for (index, capsule) in self.inline.iter().enumerate() {
+            let cap_w = 2 + cell_width(&capsule.label);
+            let gap = u16::from(index > 0);
+            if used + gap + cap_w > budget {
+                break;
+            }
+            used += gap;
+            if capsule.capsule_type == CapsuleType::Overflow {
+                return rel_x >= used && rel_x < used + cap_w;
+            }
+            used += cap_w;
+        }
+        false
+    }
 }

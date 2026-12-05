@@ -284,19 +284,21 @@ pub fn RevisionPicker(
     let worktree_summary: Option<Rc<str>> =
         show_worktree.then(|| loaded_summary.unwrap_or_else(|| Rc::from("")));
 
+    let (node_ref, size) = use_measure(scope);
+    let max_edge_span = usize::from(size.height).max(DEFAULT_MAX_EDGE_SPAN);
+    let commits_for_graph = Rc::clone(commits);
+    let graph = use_memo(scope, (Rc::clone(commits), max_edge_span), move || {
+        CommitGraph::with_author_colors(&commits_for_graph, max_edge_span, author_graph_color)
+    });
+
     let pool = Rc::new(PickerPool {
         browse: Rc::clone(commits),
         refs,
         searched: searched_commits,
         searched_query: searched_exact.then(|| picker.query.trim().to_owned()),
         worktree_summary: worktree_summary.clone(),
-    });
-
-    let (node_ref, size) = use_measure(scope);
-    let max_edge_span = usize::from(size.height).max(DEFAULT_MAX_EDGE_SPAN);
-    let commits_for_graph = Rc::clone(commits);
-    let graph = use_memo(scope, (Rc::clone(commits), max_edge_span), move || {
-        CommitGraph::with_author_colors(&commits_for_graph, max_edge_span, author_graph_color)
+        graph: Rc::clone(&graph),
+        symbol_set,
     });
 
     let pool_for_list = Rc::clone(&pool);

@@ -516,12 +516,21 @@ fn deduplicates_branches_prioritizes_semver_tags_extracts_pr_and_cleans_authors(
     head.date = "2025-08-21".to_owned();
 
     let base = commit("bb22334", &[], "chore: init");
-    let mut h = harness(vec![head, base], None, true, 120, 8);
+    let mut h = harness(vec![head, base], None, true, 140, 8);
 
     let line = h.screen_line(1);
     assert!(line.contains("\u{e0b6}⇅ main\u{e0b4}"), "{line:?}");
+    assert!(line.contains("\u{e0b6}release/v1\u{e0b4}"), "{line:?}");
+    assert!(line.contains("\u{e0b6}origin/other\u{e0b4}"), "{line:?}");
     assert!(line.contains("\u{e0b6}v1.4.2\u{e0b4}"), "{line:?}");
-    assert!(line.contains("\u{e0b6}+3\u{e0b4}"), "{line:?}");
+    assert!(
+        line.contains("\u{e0b6}@scope/pkg@1.0.0\u{e0b4}"),
+        "{line:?}"
+    );
+    assert!(
+        line.find("v1.4.2").unwrap() < line.find("@scope/pkg@1.0.0").unwrap(),
+        "semver tag must precede scoped tag: {line:?}"
+    );
     assert!(line.contains("\u{e0b6}#4201\u{e0b4}"), "{line:?}");
     assert!(line.contains("[router] fix fallback route"), "{line:?}");
     assert!(!line.contains("Merged PR"), "{line:?}");
@@ -592,13 +601,13 @@ fn t_key_and_overflow_pill_click_toggle_inline_tag_drawer_with_continuous_pipes_
             range_log: None,
             picking_log: Some(Rc::clone(&picking_log)),
         },
-        110,
+        50,
         20,
     );
 
     // Initially collapsed: row 3 is `top` (below Working tree + separator), row 4 is `base`.
     assert!(
-        h.screen_line(3).contains("\u{e0b6}+3\u{e0b4}"),
+        h.screen_line(3).contains("\u{e0b6}+4\u{e0b4}"),
         "{}",
         h.screen().join("\n")
     );
@@ -641,7 +650,7 @@ fn t_key_and_overflow_pill_click_toggle_inline_tag_drawer_with_continuous_pipes_
 
     // Clicking directly on `+3` pill expands without confirming/closing.
     let line3 = h.screen_line(3);
-    let plus_col = line3[..line3.find("\u{e0b6}+3\u{e0b4}").unwrap()]
+    let plus_col = line3[..line3.find("\u{e0b6}+4\u{e0b4}").unwrap()]
         .chars()
         .count() as u16
         + 1;
@@ -890,20 +899,22 @@ fn expanding_overflow_refs_does_not_duplicate_inline_branch_or_primary_tag() {
     assert!(
         collapsed_row.contains("\u{e0b6}origin/release/v1.4.0\u{e0b4}")
             && collapsed_row.contains("\u{e0b6}v1.4.0\u{e0b4}")
-            && collapsed_row.contains("\u{e0b6}+12\u{e0b4}"),
-        "expected inline branch, primary tag, and +12 pill: {collapsed_row:?}"
+            && collapsed_row.contains("\u{e0b6}@scope/pkg-01@1.4.0\u{e0b4}")
+            && collapsed_row.contains("\u{e0b6}+11\u{e0b4}"),
+        "expected inline branch, primary tag, first pkg tag, and +11 pill: {collapsed_row:?}"
     );
 
     h.press(key!(j)).force_draw();
     h.press(key!(t)).force_draw();
 
-    // Row 0 keeps its inline pills including +12 so clicking it toggles collapse.
+    // Row 0 keeps its inline pills but hides +11 when expanded.
     let expanded_top = h.screen_line(top_row);
     assert!(
         expanded_top.contains("\u{e0b6}origin/release/v1.4.0\u{e0b4}")
             && expanded_top.contains("\u{e0b6}v1.4.0\u{e0b4}")
-            && expanded_top.contains("\u{e0b6}+12\u{e0b4}"),
-        "expected Row 0 to retain inline pills when expanded: {expanded_top:?}"
+            && expanded_top.contains("\u{e0b6}@scope/pkg-01@1.4.0\u{e0b4}")
+            && !expanded_top.contains("\u{e0b6}+11\u{e0b4}"),
+        "expected Row 0 to retain inline pills and hide +11 when expanded: {expanded_top:?}"
     );
 
     let base_row = (0..20)
@@ -921,7 +932,11 @@ fn expanding_overflow_refs_does_not_duplicate_inline_branch_or_primary_tag() {
         !drawer_text.contains("\u{e0b6}v1.4.0\u{e0b4}"),
         "expanded drawer must not duplicate inline primary tag:\n{drawer_text}"
     );
-    for i in 1..=12 {
+    assert!(
+        !drawer_text.contains("\u{e0b6}@scope/pkg-01@1.4.0\u{e0b4}"),
+        "expanded drawer must not duplicate inline pkg-01 tag:\n{drawer_text}"
+    );
+    for i in 2..=12 {
         let pill = format!("\u{e0b6}@scope/pkg-{i:02}@1.4.0\u{e0b4}");
         assert!(
             drawer_text.contains(&pill),
@@ -1001,5 +1016,143 @@ fn regression_expanded_commit_entry_scrolls_header_off_top_without_pinning() {
     assert!(
         after.contains("fifth row"),
         "expected fifth row visible: {after}"
+    );
+}
+
+#[test]
+fn wide_pane_renders_two_branches_and_tag_inline_without_overflow_badge() {
+    let mut top = commit("aa11223", &["bb22334"], "feat: wide inline capsules");
+    top.branches = vec!["fix/topic".to_owned()];
+    top.remotes = vec!["origin/main".to_owned()];
+    top.tags = vec!["v0.47.2".to_owned()];
+
+    let base = commit("bb22334", &[], "chore: base");
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(vec![top, base]),
+            worktree_files: None,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Right),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        130,
+        10,
+    );
+
+    let row = h.screen_line(3);
+    assert!(row.contains("\u{e0b6}fix/topic\u{e0b4}"), "{row:?}");
+    assert!(row.contains("\u{e0b6}origin/main\u{e0b4}"), "{row:?}");
+    assert!(row.contains("\u{e0b6}v0.47.2\u{e0b4}"), "{row:?}");
+    assert!(
+        !row.contains("+1"),
+        "unexpected +1 badge on wide pane: {row:?}"
+    );
+
+    // Pressing t is a no-op because all capsules fit on row 0.
+    h.press(key!(j)).force_draw();
+    h.press(key!(t)).force_draw();
+    assert!(
+        h.screen_line(4).contains("chore: base"),
+        "expected no expanded row when all capsules fit:\n{}",
+        h.screen().join("\n")
+    );
+}
+
+#[test]
+fn expanded_continuation_rows_align_with_row_zero_text_x_and_highlight_when_selected() {
+    // Merge commit on row 0 has 2 graph lanes (main + side), while pass-through row 1 has 1 lane.
+    let mut merge = commit("aa11223", &["bb22334", "cc33445"], "Merge branch 'topic'");
+    merge.current = true;
+    merge.branches = vec!["main".to_owned()];
+    merge.remotes = vec!["origin/feat/long-branch-name".to_owned()];
+    merge.tags = vec![
+        "v1.0.0".to_owned(),
+        "v1.0.1-alpha.1".to_owned(),
+        "v1.0.2-alpha.2".to_owned(),
+    ];
+    let side = commit("cc33445", &["bb22334"], "feat: side branch");
+    let base = commit("bb22334", &[], "chore: base");
+
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(vec![merge, side, base]),
+            worktree_files: None,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Right),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        88,
+        12,
+    );
+
+    let cursor_bg = Theme::DARK.normal.patch(Theme::DARK.cursor_line).bg;
+    h.press(key!(j)).force_draw();
+    h.press(key!(t)).force_draw();
+
+    let row0 = h.screen_line(3);
+    let row1 = h.screen_line(4);
+    assert!(
+        !row0.contains("+1") && !row0.contains("+2") && !row0.contains("+3"),
+        "overflow badge must disappear when expanded: {row0:?}"
+    );
+    let row0_capsule_x = row0.find("\u{e0b6}").expect("row 0 capsule").to_owned();
+    let row1_capsule_x = row1.find("\u{e0b6}").expect("row 1 capsule").to_owned();
+    let col0 = row0[..row0_capsule_x].chars().count();
+    let col1 = row1[..row1_capsule_x].chars().count();
+    assert_eq!(
+        col0, col1,
+        "expanded continuation row must align flush-left with row 0 capsules:\nrow0={row0:?}\nrow1={row1:?}"
+    );
+    assert_eq!(
+        h.style_at(0, 4).bg,
+        cursor_bg,
+        "expanded continuation row of selected commit must use cursor_line background"
+    );
+}
+
+#[test]
+fn expanded_long_first_capsule_uses_full_budget_without_overflow_badge_penalty() {
+    let mut top = commit("aa11223", &["bb22334"], "feat: long branch");
+    top.branches = vec!["feat/long-branch-name-fits-now".to_owned()];
+    top.tags = vec!["v1.0.0".to_owned()];
+
+    let base = commit("bb22334", &[], "chore: base");
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(vec![top, base]),
+            worktree_files: None,
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(RevisionSide::Right),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: None,
+            picking_log: None,
+        },
+        62,
+        10,
+    );
+
+    let collapsed = h.screen_line(3);
+    assert!(collapsed.contains("\u{e0b6}+1\u{e0b4}"), "{collapsed:?}");
+
+    h.press(key!(j)).force_draw();
+    h.press(key!(t)).force_draw();
+
+    let expanded_row0 = h.screen_line(3);
+    let expanded_row1 = h.screen_line(4);
+    assert!(
+        expanded_row0.contains("\u{e0b6}feat/long-branch-name-fits-now\u{e0b4}"),
+        "expanded row 0 should recover space previously reserved for +1: {expanded_row0:?}"
+    );
+    assert!(!expanded_row0.contains("+1"), "{expanded_row0:?}");
+    assert!(
+        expanded_row1.contains("\u{e0b6}v1.0.0\u{e0b4}"),
+        "{expanded_row1:?}"
     );
 }
