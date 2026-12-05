@@ -56,7 +56,12 @@ pub fn App(
     let theme = use_memo(scope, theme_name.clone(), move || {
         configured_theme(&theme_name)
     });
-    let branch_drawing = *use_memo(scope, (), cached_branch_drawing);
+    let graph_style = config.ui.graph_style;
+    let branch_drawing = *use_memo(scope, graph_style, move || match graph_style {
+        config::GraphStyle::Auto => cached_branch_drawing(),
+        config::GraphStyle::Advanced => true,
+        config::GraphStyle::Native => false,
+    });
     let vcs_for_prefetch = Rc::clone(vcs);
     use_effect(scope, (), move || {
         vcs_for_prefetch.prefetch_commits();

@@ -468,20 +468,39 @@ pub(super) fn CommitEntry(
                 ..Default::default()
             },
             paint: Rc::new(move |paint: &mut Paint<'_>| {
-                let area = paint.area();
-                if area.width == 0 || area.height == 0 {
+                let (origin_x, origin_y) = paint.origin();
+                let width = paint.content_area().width;
+                let clip = paint.clip();
+                if width == 0 || clip.width == 0 || clip.height == 0 {
                     return;
                 }
-                let head_area = Rect::new(area.x, area.y, area.width, 1);
-                paint_commit_line(paint, head_area, &commit, &cells, &theme, EntryStyle { base, dimmed }, column_widths);
+                let x = origin_x.max(0) as u16;
+                let clip_top = i64::from(clip.y);
+                let clip_bottom = i64::from(clip.bottom());
+
+                if origin_y >= clip_top && origin_y < clip_bottom {
+                    let head_area = Rect::new(x, origin_y as u16, width, 1);
+                    paint_commit_line(
+                        paint,
+                        head_area,
+                        &commit,
+                        &cells,
+                        &theme,
+                        EntryStyle { base, dimmed },
+                        column_widths,
+                    );
+                }
                 for (offset, pills) in expanded_rows.iter().enumerate() {
-                    let line_y = area.y + 1 + offset as u16;
-                    if line_y >= area.bottom() {
+                    let sy = origin_y + 1 + offset as i64;
+                    if sy < clip_top {
+                        continue;
+                    }
+                    if sy >= clip_bottom {
                         break;
                     }
                     paint_expanded_line(
                         paint,
-                        Rect::new(area.x, line_y, area.width, 1),
+                        Rect::new(x, sy as u16, width, 1),
                         &pass_through_cells,
                         pills,
                         &theme,

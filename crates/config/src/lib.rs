@@ -80,6 +80,16 @@ pub enum ExplorerMode {
     List,
 }
 
+/// Which glyph set commit graphs use (`auto`, `advanced`, or `native`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum GraphStyle {
+    #[default]
+    Auto,
+    Advanced,
+    Native,
+}
+
 /// Preferences that affect the visible application layout.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiConfig {
@@ -96,6 +106,9 @@ pub struct UiConfig {
     pub explorer_width: u16,
     #[serde(default)]
     pub explorer_mode: ExplorerMode,
+    /// Which glyph set commit graphs use (`auto`, `advanced`, or `native`).
+    #[serde(default)]
+    pub graph_style: GraphStyle,
 }
 
 impl Default for UiConfig {
@@ -106,6 +119,7 @@ impl Default for UiConfig {
             theme: default_theme(),
             explorer_width: default_explorer_width(),
             explorer_mode: ExplorerMode::default(),
+            graph_style: GraphStyle::default(),
         }
     }
 }
@@ -248,5 +262,21 @@ mod tests {
         assert_eq!(config.keybindings.goto_top, ["g", "home"]);
         assert_eq!(config.keybindings.goto_bottom, ["G", "end"]);
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn ui_graph_style_mode_parses_all_variants_and_defaults_to_auto() {
+        let omitted: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(omitted.ui.graph_style, GraphStyle::Auto);
+
+        for (raw, expected) in [
+            ("auto", GraphStyle::Auto),
+            ("advanced", GraphStyle::Advanced),
+            ("native", GraphStyle::Native),
+        ] {
+            let parsed: Config =
+                serde_json::from_str(&format!(r#"{{"ui": {{"graph_style": "{raw}"}}}}"#)).unwrap();
+            assert_eq!(parsed.ui.graph_style, expected);
+        }
     }
 }

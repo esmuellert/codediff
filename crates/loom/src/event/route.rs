@@ -52,21 +52,21 @@ fn fire<T>(held: &RuntimeRef, node: NodeHandle, listen: &dyn Fn(T) -> Bubble, ev
 pub(crate) fn key(held: &RuntimeRef, press: KeyCombination) -> bool {
     let start = {
         let rt = held.borrow();
-        match rt.focused {
-            Some(node) => rt
-                .placed
+        let focused = rt.focused.and_then(|node| {
+            rt.placed
                 .iter()
-                .position(|p| p.scope == node.scope && p.nth == node.nth),
-            // Without focus, start at the deepest node with a key listener.
-            None => rt
-                .placed
+                .position(|p| p.scope == node.scope && p.nth == node.nth)
+        });
+        // Without a placed focused node, start at the deepest node with a key listener.
+        focused.or_else(|| {
+            rt.placed
                 .iter()
                 .enumerate()
                 .rev()
                 .find(|(_, p)| p.listeners.key.is_some())
                 .map(|(i, _)| i)
-                .or((!rt.placed.is_empty()).then_some(0)),
-        }
+                .or((!rt.placed.is_empty()).then_some(0))
+        })
     };
     let Some(start) = start else { return false };
 

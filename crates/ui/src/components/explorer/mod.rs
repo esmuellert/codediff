@@ -172,11 +172,13 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
         }
         k if keybindings.matches(Action::Open, k) => {
             if let Some(node) = nodes_for_keys.get(selected_line as usize) {
+                scroll.scroll_to(ScrollOffset { x: 0, y: top_line });
                 activate_node(node, set_folded, set_file, set_directory);
             }
             Bubble::Stop
         }
         k if keybindings.matches(Action::ToggleExplorerMode, k) => {
+            scroll.scroll_to(ScrollOffset { x: 0, y: top_line });
             set_tree_mode.update(|mode| *mode = !*mode);
             Bubble::Stop
         }
@@ -202,6 +204,7 @@ pub fn Explorer(scope: &mut Scope) -> LoomNode {
         let already_selected = line == selected_line;
         set_selected_line.set(line);
         if already_selected && matches!(node, Node::Directory { .. }) {
+            scroll.scroll_to(ScrollOffset { x: 0, y: top_line });
             activate_node(node, set_folded, set_file, set_directory);
         } else {
             select_node(node, &effective_files, set_file, set_directory);
