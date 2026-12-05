@@ -52,7 +52,6 @@ fn scope_action(
     if !show {
         return LoomNode::Empty;
     }
-    let active = scope == CommitScope::All;
     let label = match scope {
         CommitScope::Smart => "smart",
         CommitScope::All => "all refs",
@@ -65,7 +64,7 @@ fn scope_action(
         Pill {
             key: 2u32,
             segments,
-            active,
+            active: false,
             on_click: Some(Rc::new(toggle_scope)),
         }
     }
