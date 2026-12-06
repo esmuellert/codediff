@@ -16,7 +16,7 @@ const LABEL: &str = "Working tree";
 const MARKER_WIDTH: u16 = 2;
 
 #[component]
-pub(in crate::components::revision_picker) fn WorktreeEntry(
+pub(in crate::components::revision::picker) fn WorktreeEntry(
     scope: &mut Scope,
     summary: Rc<str>,
     filtering: bool,
@@ -133,7 +133,7 @@ fn format_worktree_summary(count: usize) -> String {
     }
 }
 
-pub(in crate::components::revision_picker) fn use_worktree_summary(
+pub(in crate::components::revision::picker) fn use_worktree_summary(
     scope: &mut Scope,
     enabled: bool,
     vcs: Option<&Rc<VcsService>>,

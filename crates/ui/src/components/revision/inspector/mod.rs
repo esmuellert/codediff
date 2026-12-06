@@ -15,10 +15,10 @@ use loom::{
 
 use self::message::{MessageEntry, MessageEntryProps, MessageLine};
 use self::metadata::{MetadataEntry, MetadataEntryProps, MetadataField, RefField};
+use super::InspectedRev;
 use crate::components::context::{Ui, directory_key};
 use crate::components::explorer::build::{Node as ExplorerNode, grouped_list, grouped_tree};
 use crate::components::explorer::entry::{Entry, EntryProps};
-use crate::components::revisions::InspectedRev;
 use crate::keybindings::Action;
 use crate::services::VcsService;
 

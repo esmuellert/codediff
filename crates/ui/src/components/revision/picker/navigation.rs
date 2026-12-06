@@ -10,9 +10,9 @@ use loom::{
     use_layout_effect,
 };
 
-use super::super::context::{Context, Ui};
-use super::super::revisions::{apply_picked_revision, initial_for_target};
+use super::super::{apply_picked_revision, initial_for_target};
 use super::build::{ListItem, PickerPool, RevisionList, build_list};
+use crate::components::context::{Context, Ui};
 use ratatui::layout::Rect;
 
 use super::commit_entry::{EntryCapsules, EntryColumns};

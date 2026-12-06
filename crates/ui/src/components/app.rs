@@ -8,13 +8,13 @@ use loom::{
     use_effect, use_exit, use_memo, use_state,
 };
 
-use super::commit_inspector::{CommitInspector, CommitInspectorProps};
 use super::context::{Context, DirectorySelection, Ui, UiProps};
 use super::diff_viewer::{DiffViewer, DiffViewerProps};
 use super::explorer::Explorer;
-use super::revision_header::RevisionHeader;
-use super::revision_picker::{RevisionPicker, RevisionPickerProps};
-use super::revisions::{InspectedRev, PickerTarget};
+use super::revision::{
+    CommitInspector, CommitInspectorProps, InspectedRev, PickerTarget, RevisionHeader,
+    RevisionPicker, RevisionPickerProps,
+};
 use super::split::{Split, SplitProps};
 use crate::RevisionRange;
 use crate::keybindings::{Action, KeyMap};

@@ -9,16 +9,18 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
 use super::commit_graph::{GraphCell, GraphColor, graph_end_x, paint_graph_cells};
-use crate::components::commit_format::author::{
+use crate::components::revision::format::author::{
     author_color, author_initials, author_seed, compact_author_name, seed_color,
 };
-pub(super) use crate::components::commit_format::capsule::{Capsule, CapsuleType};
-pub(super) use crate::components::commit_format::text::cell_width;
-use crate::components::commit_format::text::{extract_pr_and_subject, middle_ellipsis, truncate};
+pub(super) use crate::components::revision::format::capsule::{Capsule, CapsuleType};
+pub(super) use crate::components::revision::format::text::cell_width;
+use crate::components::revision::format::text::{
+    extract_pr_and_subject, middle_ellipsis, truncate,
+};
 use crate::theme::{Rgb, blend};
 
 const SPOTLIGHT_DIM_ALPHA: u32 = 30;
-use crate::components::commit_format::date::{
+use crate::components::revision::format::date::{
     format_relative_age, format_smart_date, now_unix_timestamp,
 };
 

@@ -2,15 +2,11 @@
 
 mod app;
 pub mod border;
-pub(crate) mod commit_format;
-pub mod commit_inspector;
 mod context;
 pub mod diff_viewer;
 pub mod explorer;
 pub mod pill;
-pub mod revision_header;
-pub mod revision_picker;
-pub mod revisions;
+pub mod revision;
 mod split;
 
 pub use app::{App, AppProps};
@@ -21,9 +17,8 @@ pub use diff_viewer::{
 };
 pub use explorer::{Explorer, ExplorerProps, letter};
 pub use pill::{Pill, PillFill, PillProps, PillSegment};
-pub use revision_header::{RevisionHeader, RevisionHeaderProps};
-pub use revision_picker::{RevisionPicker, RevisionPickerProps};
-pub use revisions::{InspectedRev, PickerTarget};
+pub use revision::{
+    CommitInspector, CommitInspectorProps, InspectedRev, PickerTarget, RevisionHeader,
+    RevisionHeaderProps, RevisionPicker, RevisionPickerProps,
+};
 pub use split::{Split, SplitProps};
-
-pub use commit_inspector::{CommitInspector, CommitInspectorProps};

@@ -9,13 +9,13 @@ use loom::{
 };
 use ratatui::style::Color;
 
-use super::context::Ui;
-use super::pill::{Pill, PillProps, PillSegment};
-use super::revisions::{
+use super::{
     PickerTarget, enter_commit_mode, expand_commit_to_range, find_commit, head_commit, range_revs,
     swap_revision_range, toggle_range_base,
 };
 use crate::Commit;
+use crate::components::context::Ui;
+use crate::components::pill::{Pill, PillProps, PillSegment};
 use crate::services::VcsService;
 use crate::theme::Theme;
 

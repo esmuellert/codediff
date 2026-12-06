@@ -51,7 +51,7 @@ pub(super) fn paint_graph_cells(
 }
 
 #[component]
-pub(in crate::components::revision_picker) fn GraphTail(
+pub(in crate::components::revision::picker) fn GraphTail(
     scope: &mut Scope,
     cells: Rc<[GraphCell]>,
     color_of: fn(GraphColor, &Theme) -> Color,

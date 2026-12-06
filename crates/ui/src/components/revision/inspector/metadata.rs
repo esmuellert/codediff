@@ -9,11 +9,11 @@ use ratatui::layout::Rect;
 use ratatui::style::Color;
 
 use crate::Commit;
-use crate::components::commit_format::author::{author_color, clean_author};
-use crate::components::commit_format::capsule::Capsule;
-use crate::components::commit_format::date::format_local_datetime;
-use crate::components::commit_format::text::truncate;
 use crate::components::context::Ui;
+use crate::components::revision::format::author::{author_color, clean_author};
+use crate::components::revision::format::capsule::Capsule;
+use crate::components::revision::format::date::format_local_datetime;
+use crate::components::revision::format::text::truncate;
 
 const KEY_GUTTER: u16 = 8;
 

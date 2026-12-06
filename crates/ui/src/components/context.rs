@@ -5,7 +5,7 @@ use std::rc::Rc;
 use file_types::{File, RepoPath, Revs};
 use loom::{SetState, context};
 
-use super::revisions::PickerTarget;
+use super::revision::PickerTarget;
 use crate::RevisionRange;
 use crate::keybindings::KeyMap;
 use crate::services::{DiffService, SyntaxService, VcsService, WatcherService};

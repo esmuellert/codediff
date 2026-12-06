@@ -31,8 +31,8 @@ use self::header::header;
 use self::navigation::JumpHistory;
 use self::navigation::{PickerViewport, use_picker_navigation};
 use self::worktree::{WorktreeEntry, WorktreeEntryProps, use_worktree_summary};
-use super::context::Ui;
-use super::revisions::{InspectedRev, PickerTarget, initial_for_target};
+use crate::components::context::Ui;
+use crate::components::revision::{InspectedRev, PickerTarget, initial_for_target};
 use crate::services::VcsService;
 use crate::{Commit, CommitScope};
 

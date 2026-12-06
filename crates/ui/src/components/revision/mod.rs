@@ -1,5 +1,14 @@
 //! Pure revision-endpoint domain logic shared by `App`, `RevisionHeader`, and `RevisionPicker`.
 
+pub(crate) mod format;
+pub mod header;
+pub mod inspector;
+pub mod picker;
+
+pub use header::{RevisionHeader, RevisionHeaderProps};
+pub use inspector::{CommitInspector, CommitInspectorProps};
+pub use picker::{RevisionPicker, RevisionPickerProps};
+
 use crate::{RangeBase, RevisionRange};
 use file_types::{CommitHash, Rev};
 
