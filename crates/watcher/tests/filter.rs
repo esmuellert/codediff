@@ -260,6 +260,24 @@ fn read_only_access_on_worktree_triggers_nothing() {
     assert!(r.is_empty(), "read-only access should not refresh, got {r}");
 }
 
+#[test]
+fn access_time_metadata_triggers_nothing() {
+    let c = ctx("/repo");
+    let r = get_refresh(
+        &[event(
+            EventKind::Modify(notify::event::ModifyKind::Metadata(
+                notify::event::MetadataKind::AccessTime,
+            )),
+            "/repo/.git/index",
+        )],
+        &c,
+    );
+    assert!(
+        r.is_empty(),
+        "access-time updates should not refresh, got {r}"
+    );
+}
+
 // === Linked worktrees ===
 
 #[test]

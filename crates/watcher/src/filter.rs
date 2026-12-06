@@ -30,10 +30,20 @@ pub(crate) fn refresh_for_event(event: &notify::Event, context: &Context) -> Ref
         })
 }
 
+pub(crate) fn is_ignored_kind(kind: EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Access(_)
+            | EventKind::Modify(notify::event::ModifyKind::Metadata(
+                notify::event::MetadataKind::AccessTime,
+            ))
+    )
+}
+
 fn refresh_for_path(path: &Path, kind: EventKind, ctx: &Context) -> Refresh {
-    // Read-only access (IN_OPEN, IN_CLOSE_NOWRITE) is not a change.
-    if matches!(kind, EventKind::Access(_)) {
-        tracing::trace!(?path, "skipped: read-only access");
+    // Read-only access (IN_OPEN, IN_CLOSE_NOWRITE, atime) is not a change.
+    if is_ignored_kind(kind) {
+        tracing::trace!(?path, ?kind, "skipped: read-only access");
         return Refresh::default();
     }
 

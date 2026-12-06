@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use notify::RecommendedWatcher;
 
 use crate::Refresh;
-use crate::filter::{self, Context};
+use crate::filter::{self, Context, is_ignored_kind};
 use crate::git_dirs;
 use crate::ignore_rules;
 use crate::scope::{self, WatchScope};
@@ -134,7 +134,7 @@ fn try_queue_event(
     queue_overflow_flag: &AtomicBool,
     event: notify::Event,
 ) {
-    if matches!(event.kind, notify::EventKind::Access(_)) {
+    if is_ignored_kind(event.kind) {
         return;
     }
 
@@ -165,10 +165,14 @@ pub fn subscribe(
     let queue_overflow_flag = Arc::new(AtomicBool::new(false));
     let callback_overflow_flag = Arc::clone(&queue_overflow_flag);
 
-    let mut watcher = notify::recommended_watcher(move |result| match result {
-        Ok(event) => try_queue_event(&event_sender, &callback_overflow_flag, event),
-        Err(error) => tracing::warn!(?error, "watcher error"),
-    })?;
+    let watcher_config = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
+    let mut watcher = <RecommendedWatcher as notify::Watcher>::new(
+        move |result| match result {
+            Ok(event) => try_queue_event(&event_sender, &callback_overflow_flag, event),
+            Err(error) => tracing::warn!(?error, "watcher error"),
+        },
+        watcher_config,
+    )?;
     let desired_scope = scope::compute(&repo_root, &worktree_git_dir, &common_git_dir);
     let watch_count = desired_scope.len();
     let mut watch_scope = WatchScope::install(&mut watcher, desired_scope)?;
@@ -342,6 +346,17 @@ mod tests {
             notify::Event {
                 kind: notify::EventKind::Access(notify::event::AccessKind::Open(
                     notify::event::AccessMode::Any,
+                )),
+                paths: vec![PathBuf::from("/repo/file.txt")],
+                attrs: Default::default(),
+            },
+        );
+        try_queue_event(
+            &sender,
+            &overflow_flag,
+            notify::Event {
+                kind: notify::EventKind::Modify(notify::event::ModifyKind::Metadata(
+                    notify::event::MetadataKind::AccessTime,
                 )),
                 paths: vec![PathBuf::from("/repo/file.txt")],
                 attrs: Default::default(),

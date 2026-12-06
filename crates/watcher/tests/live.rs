@@ -46,6 +46,30 @@ impl Repo {
     }
 }
 
+/// Confirms the OS watcher stream is delivering live events and drains any
+/// delayed pre-subscribe events (e.g. FSEvents pipeline lag from setup).
+fn settle_watcher(repo_root: &Path, rx: &Receiver<Refresh>) {
+    let probe = repo_root.join(".watcher-ready-probe");
+    fs::write(&probe, "1").unwrap();
+    wait_for_condition(rx, |r| r.worktree, "probe create");
+    fs::remove_file(&probe).unwrap();
+    wait_for_condition(rx, |r| r.worktree, "probe remove");
+    while rx.recv_timeout(Duration::from_millis(150)).is_ok() {}
+}
+
+fn wait_for_condition(rx: &Receiver<Refresh>, expected: impl Fn(Refresh) -> bool, label: &str) {
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let refresh = rx
+            .recv_timeout(remaining)
+            .unwrap_or_else(|err| panic!("timed out waiting for {label}: {err}"));
+        if expected(refresh) {
+            return;
+        }
+    }
+}
+
 fn setup() -> (Repo, Subscription, Receiver<Refresh>) {
     let dir = tempfile::tempdir().unwrap();
     let repo = Repo { dir };
@@ -63,9 +87,7 @@ fn setup() -> (Repo, Subscription, Receiver<Refresh>) {
 
     let (tx, rx) = std::sync::mpsc::channel();
     let watcher = watcher::subscribe(repo.path(), move |r| tx.send(r).is_ok()).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    // Drain any events from the setup operations that arrived after start.
-    while rx.try_recv().is_ok() {}
+    settle_watcher(repo.path(), &rx);
 
     (repo, watcher, rx)
 }
@@ -76,6 +98,21 @@ fn drain(rx: &Receiver<Refresh>) -> Refresh {
         combined = combined.union(r);
     }
     combined
+}
+
+fn drain_until_quiet(rx: &Receiver<Refresh>) {
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!remaining.is_zero(), "watcher never became quiet");
+        match rx.recv_timeout(SHORT.min(remaining)) {
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("watcher disconnected")
+            }
+        }
+    }
 }
 
 fn wait_for(rx: &Receiver<Refresh>) -> Refresh {
@@ -247,9 +284,8 @@ fn git_hooks_is_silent() {
 fn git_add_triggers_index() {
     let (repo, _w, rx) = setup();
     fs::write(repo.path().join("file.txt"), "modified").unwrap();
-    let _ = wait_for(&rx); // consume worktree event
-    std::thread::sleep(SHORT);
-    drain(&rx);
+    wait_for_condition(&rx, |r| r.worktree, "worktree edit before git add");
+    drain_until_quiet(&rx);
     repo.git(&["add", "file.txt"]);
     let r = wait_for(&rx);
     assert!(r.index, "git add must set index, got {r}");
@@ -260,8 +296,8 @@ fn git_reset_triggers_index() {
     let (repo, _w, rx) = setup();
     fs::write(repo.path().join("file.txt"), "mod").unwrap();
     repo.git(&["add", "file.txt"]);
-    std::thread::sleep(Duration::from_millis(200));
-    drain(&rx);
+    wait_for_condition(&rx, |r| r.index, "git add before git reset");
+    drain_until_quiet(&rx);
     repo.git(&["reset", "file.txt"]);
     let r = wait_for(&rx);
     assert!(r.index, "git reset must set index, got {r}");
@@ -273,8 +309,8 @@ fn git_reset_triggers_index() {
 fn git_checkout_branch_triggers_head() {
     let (repo, _w, rx) = setup();
     repo.git(&["branch", "feature"]);
-    std::thread::sleep(Duration::from_millis(200));
-    drain(&rx);
+    wait_for_condition(&rx, |r| r.refs, "branch create before checkout");
+    drain_until_quiet(&rx);
     repo.git(&["checkout", "feature"]);
     let r = wait_for(&rx);
     assert!(r.head, "checkout must set head, got {r}");
@@ -284,8 +320,8 @@ fn git_checkout_branch_triggers_head() {
 fn git_switch_branch_triggers_head() {
     let (repo, _w, rx) = setup();
     repo.git(&["branch", "other"]);
-    std::thread::sleep(Duration::from_millis(200));
-    drain(&rx);
+    wait_for_condition(&rx, |r| r.refs, "branch create before switch");
+    drain_until_quiet(&rx);
     repo.git(&["switch", "other"]);
     let r = wait_for(&rx);
     assert!(r.head, "switch must set head, got {r}");
@@ -298,8 +334,8 @@ fn git_commit_triggers_refs() {
     let (repo, _w, rx) = setup();
     fs::write(repo.path().join("file.txt"), "v2").unwrap();
     repo.git(&["add", "."]);
-    std::thread::sleep(Duration::from_millis(200));
-    drain(&rx);
+    wait_for_condition(&rx, |r| r.index, "git add before commit");
+    drain_until_quiet(&rx);
     repo.git(&["commit", "-m", "second"]);
     let r = wait_for(&rx);
     assert!(r.refs, "commit must set refs, got {r}");
@@ -332,8 +368,8 @@ fn git_tag_triggers_refs() {
 fn git_commit_all_triggers_index_and_refs() {
     let (repo, _w, rx) = setup();
     fs::write(repo.path().join("file.txt"), "v3").unwrap();
-    std::thread::sleep(Duration::from_millis(200));
-    drain(&rx);
+    wait_for_condition(&rx, |r| r.worktree, "worktree edit before commit -am");
+    drain_until_quiet(&rx);
     repo.git(&["commit", "-am", "all"]);
     let r = wait_for(&rx);
     assert!(r.index || r.refs, "expected index|refs, got {r}");
