@@ -181,9 +181,11 @@ fn changing_revision_range_requests_the_new_revision_range_and_drops_stale_in_fl
                     released.recv().unwrap();
                     Ok(vec![file("worktree.rs")])
                 }
-                vcs::RevisionRange::Between(first, second) if first == "a" && second == "b" => {
-                    Ok(vec![file("between.rs")])
-                }
+                vcs::RevisionRange::Range {
+                    from: first,
+                    to: second,
+                    ..
+                } if first == "a" && second == "b" => Ok(vec![file("between.rs")]),
                 other => panic!("unexpected revision_range {other:?}"),
             }
         },
@@ -205,7 +207,11 @@ fn changing_revision_range_requests_the_new_revision_range_and_drops_stale_in_fl
         .expect("the vcs worker started listing Worktree");
 
     harness.set_props::<RevisionRangeHost>(RevisionRangeHostProps {
-        revision_range: vcs::RevisionRange::Between("a".into(), "b".into()),
+        revision_range: vcs::RevisionRange::Range {
+            from: "a".into(),
+            to: "b".into(),
+            base: vcs::RangeBase::Direct,
+        },
         vcs: Rc::clone(&vcs),
         watcher: Rc::clone(&watcher),
     });
@@ -223,7 +229,11 @@ fn changing_revision_range_requests_the_new_revision_range_and_drops_stale_in_fl
         *seen.lock().unwrap(),
         vec![
             vcs::RevisionRange::Worktree,
-            vcs::RevisionRange::Between("a".into(), "b".into()),
+            vcs::RevisionRange::Range {
+                from: "a".into(),
+                to: "b".into(),
+                base: vcs::RangeBase::Direct
+            },
         ]
     );
 }
@@ -244,7 +254,11 @@ fn worktree_only_refresh_does_not_relist_commit_to_commit_range() {
     let watcher = Rc::new(WatcherService::fake());
     let mut harness = Harness::new::<RevisionRangeHost>(
         RevisionRangeHostProps {
-            revision_range: vcs::RevisionRange::Between("a".into(), "b".into()),
+            revision_range: vcs::RevisionRange::Range {
+                from: "a".into(),
+                to: "b".into(),
+                base: vcs::RangeBase::Direct,
+            },
             vcs: Rc::clone(&vcs),
             watcher: Rc::clone(&watcher),
         },
@@ -340,7 +354,11 @@ fn pressing_space_on_a_commit_to_commit_file_does_not_stage_worktree_changes() {
     let vcs = Rc::new(VcsService::new(pool.clone(), repo));
     let mut harness = Harness::new::<RevisionRangeHost>(
         RevisionRangeHostProps {
-            revision_range: vcs::RevisionRange::Between(first, second),
+            revision_range: vcs::RevisionRange::Range {
+                from: first,
+                to: second,
+                base: vcs::RangeBase::Direct,
+            },
             vcs: Rc::clone(&vcs),
             watcher: Rc::new(WatcherService::fake()),
         },

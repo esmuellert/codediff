@@ -7,7 +7,10 @@ pub mod theme;
 
 pub use keybindings::{Action, KeyMap};
 pub use theme::{Flavour, Rgb, TerminalProbe, Theme, blend, catppuccin, probe};
-pub use vcs::{Commit, CommitDetail, CommitScope, RevisionRange, find_commit};
+pub use vcs::{
+    Commit, CommitDetail, CommitScope, RangeBase, RevisionRange, find_commit, head_commit,
+    is_head_rev,
+};
 
 pub use crossterm;
 pub use ratatui;
@@ -154,7 +157,10 @@ mod tests {
 
         let error = open_repository(
             repo.path(),
-            &vcs::RevisionRange::Against("nonexistent-rev".to_owned()),
+            &vcs::RevisionRange::WorkingTree {
+                from: "nonexistent-rev".to_owned(),
+                base: vcs::RangeBase::Direct,
+            },
         )
         .unwrap_err();
         assert!(

@@ -5,7 +5,7 @@ use loom::testing::Harness;
 
 use ratatui::style::{Color, Modifier};
 use ui::RevisionRange;
-use ui::components::RevisionSide;
+use ui::components::PickerTarget;
 use ui::{Commit, Theme};
 
 use crate::common::{
@@ -219,7 +219,7 @@ fn terminal_resize_dynamically_adapts_long_edge_fade_threshold_to_viewport_heigh
             commits: Rc::new(commits),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -495,7 +495,7 @@ fn parent_jump_auto_paginates_across_batches_to_out_of_slice_fork_base_and_jumps
             vcs: Rc::clone(&vcs),
             watcher,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,

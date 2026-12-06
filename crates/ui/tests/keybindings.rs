@@ -526,3 +526,60 @@ fn app_honors_graph_style_config_advanced_and_native() {
         "expected box-drawing commit dot for Native: {never_screen}"
     );
 }
+
+#[test]
+fn commit_mode_a_and_b_toggle_commit_picker_without_working_tree_and_esc_closes() {
+    let c1 = commit("1111111", &[], "initial");
+    let mut c2 = commit("2222222", &["1111111"], "feat: single commit mode");
+    c2.current = true;
+    c2.branches = vec!["main".to_owned()];
+
+    let (mut h, pool) = mount_app(Vec::new(), Vec::new(), vec![c2, c1], true, 100, 16);
+    fake_services::wait_pool(&pool, &mut h);
+
+    // Click "From" pill -> enters Commit mode AND automatically opens Commit picker without Working tree.
+    let header = h.screen_line(0);
+    let from_col = header.find("From").expect("From pill") as u16;
+    h.click(from_col, 0).force_draw();
+    fake_services::wait_pool(&pool, &mut h);
+    assert!(
+        h.screen_line(0).contains("Commit"),
+        "expected Commit mode pill: {}",
+        h.screen_line(0)
+    );
+    let opened = h.screen().join("\n");
+    assert!(
+        opened.contains("feat: single commit mode") && opened.contains("initial"),
+        "expected commits in picker: {opened}"
+    );
+    assert!(
+        !opened
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .contains("Working tree"),
+        "Commit picker must not show Working tree: {opened}"
+    );
+
+    // Press Esc -> closes picker.
+    h.press(key!(esc)).force_draw();
+    let closed = h.screen().join("\n");
+    assert!(
+        !closed.contains("initial"),
+        "Esc should close Commit picker: {closed}"
+    );
+
+    // Press 'b' -> also opens Commit picker, and pressing 'b' again closes it.
+    h.press(key!(b)).force_draw();
+    fake_services::wait_pool(&pool, &mut h);
+    assert!(
+        h.screen().join("\n").contains("initial"),
+        "b should open Commit picker"
+    );
+    h.press(key!(b)).force_draw();
+    assert!(
+        !h.screen().join("\n").contains("initial"),
+        "pressing b again should close Commit picker"
+    );
+}

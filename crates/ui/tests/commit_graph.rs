@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use file_types::CommitHash;
 use ui::Commit;
-use ui::components::revision_picker::commit_graph::{
+use ui::components::revision::picker::commit_graph::{
     CommitGraph, DEFAULT_MAX_EDGE_SPAN, GraphCell, GraphColor, Spotlight, SpotlightTarget,
     SymbolSet, format_cells,
 };

@@ -10,9 +10,8 @@ use loom::{
     use_layout_effect,
 };
 
-use super::super::context::{Context, Ui};
-use super::super::revisions::{apply_picked_revision, initial_for_side};
 use super::build::{ListItem, PickerPool, RevisionList, build_list};
+use crate::components::context::{Context, Ui};
 use ratatui::layout::Rect;
 
 use super::commit_entry::{EntryCapsules, EntryColumns};
@@ -221,7 +220,7 @@ pub(super) struct PickerViewport {
 
 fn confirm_revision(rev: Rev, commits: &[Commit], ctx: &Context) {
     if let (Some(side), Some(set_range)) = (ctx.picking, ctx.set_revision_range)
-        && let Some(next_range) = apply_picked_revision(side, rev, &ctx.revision_range, commits)
+        && let Some(next_range) = side.apply(rev, &ctx.revision_range, commits)
     {
         set_range.set(next_range);
     }
@@ -317,7 +316,7 @@ pub(super) fn use_picker_navigation(
     };
     let initial = ui
         .picking
-        .and_then(|side| initial_for_side(side, &ui.revision_range, &list.commits));
+        .and_then(|side| side.initial(&ui.revision_range, &list.commits));
     let can_close = ui.picking.is_some() && ui.set_picking.is_some();
 
     let rendered_query = picker.query.clone();

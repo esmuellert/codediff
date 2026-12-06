@@ -14,11 +14,11 @@ pub mod stage;
 pub mod status;
 pub mod worktree;
 
-use file_types::{DiffVersion, File, FileContent, Rev, Revs};
+use file_types::{CommitHash, DiffVersion, File, FileContent, Rev, Revs};
 
 use crate::Repo;
 use crate::error::Result;
-use crate::repository::RevisionRange;
+use crate::repository::{RangeBase, RevisionRange};
 use status::{Entry, Untracked};
 
 /// Which git command answers a comparison.
@@ -29,34 +29,52 @@ pub enum GitCommand {
     Diff { args: Vec<String>, revs: Revs },
 }
 
+/// Returns the first parent commit, or the empty tree hash for a root commit.
+pub(crate) fn parent_or_empty(first_parent: Option<&str>) -> CommitHash {
+    first_parent
+        .map(CommitHash::new)
+        .unwrap_or_else(|| CommitHash::new(rev_parse::EMPTY_TREE))
+}
+
 /// Resolves revision names to commit hashes and picks the command shape.
 pub fn resolve_command(repo: &Repo, revision_range: &RevisionRange) -> Result<GitCommand> {
     Ok(match revision_range {
         RevisionRange::Worktree => GitCommand::Worktree,
-        RevisionRange::Against(rev) => {
-            let hash = rev_parse::resolve(repo, rev)?;
+        RevisionRange::Commit(rev) => {
+            let oid = rev_parse::resolve(repo, rev)?;
+            let detail = log::detail(repo, oid.as_str())?;
+            let before = parent_or_empty(detail.entry.parents.first().map(String::as_str));
             GitCommand::Diff {
-                args: vec![hash.as_str().to_owned()],
-                revs: Revs::new(Rev::Commit(hash), Rev::Worktree),
+                args: vec![before.as_str().to_owned(), oid.as_str().to_owned()],
+                revs: Revs::new(Rev::Commit(before), Rev::Commit(oid)),
             }
         }
-        RevisionRange::Between(a, b) => {
-            let first = rev_parse::resolve(repo, a)?;
-            let second = rev_parse::resolve(repo, b)?;
+        RevisionRange::WorkingTree { from, base } => {
+            let from_oid = rev_parse::resolve(repo, from)?;
+            let start = match base {
+                RangeBase::Direct => from_oid,
+                RangeBase::MergeBase => {
+                    let head_oid = rev_parse::resolve(repo, "HEAD")?;
+                    merge_base::run(repo, from_oid.as_str(), head_oid.as_str())?
+                }
+            };
             GitCommand::Diff {
-                args: vec![first.as_str().to_owned(), second.as_str().to_owned()],
-                revs: Revs::new(Rev::Commit(first), Rev::Commit(second)),
+                args: vec![start.as_str().to_owned()],
+                revs: Revs::new(Rev::Commit(start), Rev::Worktree),
             }
         }
-        RevisionRange::MergeBase(base, target) => {
+        RevisionRange::Range { from, to, base } => {
             // Resolve both sides first so unknown revisions report `UnknownRevision`
             // and `merge-base` plus `diff` see immutable commit hashes.
-            let base = rev_parse::resolve(repo, base)?;
-            let target = rev_parse::resolve(repo, target)?;
-            let merge_base = merge_base::run(repo, base.as_str(), target.as_str())?;
+            let first = rev_parse::resolve(repo, from)?;
+            let second = rev_parse::resolve(repo, to)?;
+            let start = match base {
+                RangeBase::Direct => first,
+                RangeBase::MergeBase => merge_base::run(repo, first.as_str(), second.as_str())?,
+            };
             GitCommand::Diff {
-                args: vec![merge_base.as_str().to_owned(), target.as_str().to_owned()],
-                revs: Revs::new(Rev::Commit(merge_base), Rev::Commit(target)),
+                args: vec![start.as_str().to_owned(), second.as_str().to_owned()],
+                revs: Revs::new(Rev::Commit(start), Rev::Commit(second)),
             }
         }
         RevisionRange::Staged(rev) => {

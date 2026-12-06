@@ -7,8 +7,8 @@ use loom::{
     Basis, Canvas, CanvasProps, Layout, Node as LoomNode, Scope, component, rsx, use_context,
 };
 
-use crate::components::commit_format::text::{cell_width, extract_pr_and_subject};
 use crate::components::context::Ui;
+use crate::components::revision::format::text::{cell_width, extract_pr_and_subject};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct MessageLine {

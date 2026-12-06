@@ -14,9 +14,8 @@ use ui::components::diff_viewer::{
     DiffViewerContainerProps, DiffViewerProps, ScrollPosition,
 };
 use ui::components::explorer::Explorer;
-use ui::components::revision_header::RevisionHeader;
-use ui::components::revision_picker::{RevisionPicker, RevisionPickerProps};
 use ui::components::{Context, DirectorySelection, Split, SplitProps, Ui, UiProps};
+use ui::components::{RevisionHeader, RevisionPicker, RevisionPickerProps};
 
 use super::definition::{StoryComponent, StoryDefinition};
 use super::gallery_header::{GalleryHeader, GalleryHeaderProps, Shortcut};

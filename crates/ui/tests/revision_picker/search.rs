@@ -4,10 +4,10 @@ use std::rc::Rc;
 use loom::crokey::key;
 use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx};
-use ui::RevisionRange;
-use ui::components::{Context, RevisionPicker, RevisionPickerProps, RevisionSide, Ui, UiProps};
+use ui::components::{Context, PickerTarget, RevisionPicker, RevisionPickerProps, Ui, UiProps};
 use ui::services::{VcsService, WorkPool};
 use ui::{Commit, Theme};
+use ui::{RangeBase, RevisionRange};
 
 use crate::common::{
     PickerFixture, PickerHost, PickerHostProps, commit, decorated_commits, fake_worktree_files,
@@ -150,7 +150,7 @@ fn cjk_query_backspace_enter_on_open_and_empty_no_matches_state() {
             commits: Rc::new(commits),
             worktree_files: Some(6),
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: Some(Rc::clone(&range_log)),
@@ -180,7 +180,11 @@ fn cjk_query_backspace_enter_on_open_and_empty_no_matches_state() {
     h.press(key!(enter)).force_draw();
     assert_eq!(
         *range_log.borrow(),
-        RevisionRange::Between("fb0d76c".to_owned(), "c7c7c7c".to_owned())
+        RevisionRange::Range {
+            from: "fb0d76c".to_owned(),
+            to: "c7c7c7c".to_owned(),
+            base: RangeBase::MergeBase
+        }
     );
 
     // Non-matching query renders " No revisions match." and Enter is a safe no-op.
@@ -229,7 +233,7 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
             commits: Rc::new(decorated_commits()),
             worktree_files: Some(6),
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: Some(Rc::clone(&range_log)),
@@ -274,7 +278,11 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
     assert_eq!(h.screen_line(1), " > v0.28.3");
     assert_eq!(
         *range_log.borrow(),
-        RevisionRange::Between("fb0d76c".to_owned(), "89480e6".to_owned())
+        RevisionRange::Range {
+            from: "fb0d76c".to_owned(),
+            to: "89480e6".to_owned(),
+            base: RangeBase::MergeBase
+        }
     );
 
     // Burst 4: multiple Backspaces in a single batch (`".3"` removed -> back to `"v0.28"`),
@@ -288,7 +296,11 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
     assert_eq!(h.style_at(0, 3).bg, cursor_bg);
     assert_eq!(
         *range_log.borrow(),
-        RevisionRange::Between("fb0d76c".to_owned(), "89480e6".to_owned())
+        RevisionRange::Range {
+            from: "fb0d76c".to_owned(),
+            to: "89480e6".to_owned(),
+            base: RangeBase::MergeBase
+        }
     );
 
     // Burst 5: `Esc` + `q` in one batch closes search (restoring commit #2) and quits!
@@ -299,14 +311,14 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
 
 #[test]
 fn two_step_esc_exits_search_before_closing_picking_and_q_closes_without_exiting() {
-    let picking_log = Rc::new(RefCell::new(Some(RevisionSide::Right)));
+    let picking_log = Rc::new(RefCell::new(Some(PickerTarget::To)));
 
     let mut h = mount_picker(
         PickerFixture {
             commits: Rc::new(decorated_commits()),
             worktree_files: Some(6),
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: false,
             range_log: None,
@@ -320,13 +332,13 @@ fn two_step_esc_exits_search_before_closing_picking_and_q_closes_without_exiting
     h.press(key!('/')).force_draw();
     press_text(&mut h, "v0.28");
     assert_eq!(h.screen_line(1), " > v0.28");
-    assert_eq!(*picking_log.borrow(), Some(RevisionSide::Right));
+    assert_eq!(*picking_log.borrow(), Some(PickerTarget::To));
 
     // First `Esc`: closes search and restores browse mode; keeps `picking` open.
     h.press(key!(esc)).force_draw();
     assert!(h.screen_line(0).ends_with("\u{e0b6}/ search\u{e0b4}"));
     assert!(h.screen_line(1).contains("Working tree"));
-    assert_eq!(*picking_log.borrow(), Some(RevisionSide::Right));
+    assert_eq!(*picking_log.borrow(), Some(PickerTarget::To));
     assert!(!h.exiting());
 
     // Second `Esc` in browse mode: clears `picking` without exiting the app.
@@ -335,13 +347,13 @@ fn two_step_esc_exits_search_before_closing_picking_and_q_closes_without_exiting
     assert!(!h.exiting());
 
     // Pressing `q` in browse mode with `picking: Some(...)` also clears `picking` instead of `exit()`.
-    let picking_log_q = Rc::new(RefCell::new(Some(RevisionSide::Left)));
+    let picking_log_q = Rc::new(RefCell::new(Some(PickerTarget::From)));
     let mut h_q = mount_picker(
         PickerFixture {
             commits: Rc::new(decorated_commits()),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: false,
             range_log: None,
@@ -394,7 +406,7 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
             vcs: Rc::clone(&vcs),
             watcher,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: false,
             range_log: None,
@@ -540,7 +552,7 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
             vcs: Rc::clone(&vcs),
             watcher,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Right),
+            initial_picking: Some(PickerTarget::To),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: Some(Rc::clone(&range_log)),
@@ -595,7 +607,11 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
     h.press(key!(enter)).force_draw();
     assert_eq!(
         *range_log.borrow(),
-        RevisionRange::Between("a000000".to_owned(), format!("a{:06x}", 695))
+        RevisionRange::Range {
+            from: "a000000".to_owned(),
+            to: format!("a{:06x}", 695),
+            base: RangeBase::MergeBase
+        }
     );
 
     // 3. Pressing `Esc` restores the exact prior Smart browse scroll offset and selected commit!
@@ -667,7 +683,7 @@ fn slash_search_with_real_vcs_preserves_commit_body_and_author_email_hits_withou
             Ui {
                 value: Context {
                     theme: Rc::new(Theme::DARK),
-                    picking: Some(RevisionSide::Left),
+                    picking: Some(PickerTarget::From),
                     vcs: Some(Rc::clone(vcs)),
                     ..Context::default()
                 },

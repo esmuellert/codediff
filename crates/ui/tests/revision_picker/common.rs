@@ -6,7 +6,7 @@ use file_types::{CommitHash, File, RepoPath, Revs};
 use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx, use_memo, use_state};
 use ui::RevisionRange;
-use ui::components::{Context, RevisionPicker, RevisionPickerProps, RevisionSide, Ui, UiProps};
+use ui::components::{Context, PickerTarget, RevisionPicker, RevisionPickerProps, Ui, UiProps};
 use ui::services::VcsService;
 use ui::services::WorkPool;
 use ui::{Commit, Theme};
@@ -78,11 +78,11 @@ pub fn PickerHost(
     vcs: Rc<VcsService>,
     watcher: Rc<ui::services::WatcherService>,
     initial_range: RevisionRange,
-    initial_picking: Option<RevisionSide>,
+    initial_picking: Option<PickerTarget>,
     theme: Theme,
     branch_drawing: bool,
     range_log: Option<Rc<RefCell<RevisionRange>>>,
-    picking_log: Option<Rc<RefCell<Option<RevisionSide>>>>,
+    picking_log: Option<Rc<RefCell<Option<PickerTarget>>>>,
 ) -> Node {
     let init_range = initial_range.clone();
     let init_picking = *initial_picking;
@@ -138,11 +138,11 @@ pub struct PickerFixture {
     pub commits: Rc<Vec<Commit>>,
     pub worktree_files: Option<usize>,
     pub initial_range: RevisionRange,
-    pub initial_picking: Option<RevisionSide>,
+    pub initial_picking: Option<PickerTarget>,
     pub theme: Theme,
     pub branch_drawing: bool,
     pub range_log: Option<Rc<RefCell<RevisionRange>>>,
-    pub picking_log: Option<Rc<RefCell<Option<RevisionSide>>>>,
+    pub picking_log: Option<Rc<RefCell<Option<PickerTarget>>>>,
 }
 
 pub fn mount_picker(props: PickerFixture, width: u16, height: u16) -> Harness {
@@ -187,7 +187,7 @@ pub fn harness(
         Some("changed · 6 files") => (Some(6), None),
         Some("changed · 1 file") => (Some(1), None),
         Some(_) => (Some(0), None),
-        None => (None, Some(RevisionSide::Left)),
+        None => (None, Some(PickerTarget::From)),
     };
     mount_picker(
         PickerFixture {

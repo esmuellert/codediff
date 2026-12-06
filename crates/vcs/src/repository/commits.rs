@@ -84,6 +84,16 @@ pub fn find_commit<'a>(rev: &str, commits: &'a [Commit]) -> Option<&'a Commit> {
     commits.iter().find(|commit| commit.matches_rev(rev))
 }
 
+/// Returns the currently checked-out commit, if present in `commits`.
+pub fn head_commit(commits: &[Commit]) -> Option<&Commit> {
+    commits.iter().find(|commit| commit.current)
+}
+
+/// Whether `rev` names the currently checked-out commit (`HEAD` or a ref/hash on it).
+pub fn is_head_rev(rev: &str, commits: &[Commit]) -> bool {
+    rev == "HEAD" || find_commit(rev, commits).is_some_and(|commit| commit.current)
+}
+
 /// Reference scope for [`Repository::list_commits`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CommitScope {
@@ -167,11 +177,7 @@ impl Repository {
         let oid = rev_parse::resolve(&self.repo, hash.as_str())?;
         let detail = log::detail(&self.repo, oid.as_str())?;
         let commit = entry_to_commit(detail.entry);
-        let before = commit
-            .parents
-            .first()
-            .cloned()
-            .unwrap_or_else(|| CommitHash::new(rev_parse::EMPTY_TREE));
+        let before = crate::git::parent_or_empty(commit.parents.first().map(CommitHash::as_str));
         let revs = Revs::new(
             Rev::Commit(before.clone()),
             Rev::Commit(commit.hash.clone()),

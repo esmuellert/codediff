@@ -20,7 +20,7 @@ use ui::Theme;
 use ui::components::diff_viewer::{DiffViewer, DiffViewerProps};
 use ui::components::{Context, Ui, UiProps};
 use ui::services::{DiffService, SyntaxService, VcsService, WatcherService, WorkPool};
-use vcs::{Commit, RevisionRange};
+use vcs::{Commit, RangeBase, RevisionRange};
 
 fn file(path: &str) -> File {
     File::unchanged_path(
@@ -606,7 +606,14 @@ fn commit_to_commit_listing_open_and_colour_produce_aligned_diffs_and_spans() {
     let syntax = SyntaxService::new(pool.clone());
 
     let files = eval_promise(&pool, move |r| {
-        vcs.list_files(RevisionRange::Between(first, second), r)
+        vcs.list_files(
+            RevisionRange::Range {
+                from: first,
+                to: second,
+                base: RangeBase::Direct,
+            },
+            r,
+        )
     })
     .expect("files loaded")
     .expect("listing succeeded");
@@ -930,7 +937,7 @@ fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before
         pool.clone(),
         move |range| {
             let label = match range {
-                RevisionRange::Against(rev) => rev.clone(),
+                RevisionRange::WorkingTree { from: rev, .. } => rev.clone(),
                 _ => "worktree".to_owned(),
             };
             order_for_files.lock().unwrap().push(label);
@@ -951,7 +958,13 @@ fn shared_work_pool_runs_four_workers_in_parallel_and_drains_normal_queue_before
         for name in ["normal-1", "normal-2"] {
             let (resolver, reply) = promise();
             reply.then(|_| {});
-            vcs.list_files(RevisionRange::Against(name.to_owned()), resolver);
+            vcs.list_files(
+                RevisionRange::WorkingTree {
+                    from: name.to_owned(),
+                    base: RangeBase::Direct,
+                },
+                resolver,
+            );
         }
     });
 
@@ -1371,7 +1384,7 @@ fn vcs_service_caches_file_listings_and_invalidates_mutable_ranges_selectively()
             calls_in_worker.fetch_add(1, Ordering::SeqCst);
             Ok(match range {
                 RevisionRange::Worktree => vec![file("worktree.rs")],
-                RevisionRange::Between(_, _) => vec![file("between.rs")],
+                RevisionRange::Range { .. } => vec![file("between.rs")],
                 _ => Vec::new(),
             })
         },
@@ -1390,7 +1403,11 @@ fn vcs_service_caches_file_listings_and_invalidates_mutable_ranges_selectively()
         rsx! { Column {} }
     }
 
-    let between = RevisionRange::Between("c1".to_owned(), "c2".to_owned());
+    let between = RevisionRange::Range {
+        from: "c1".to_owned(),
+        to: "c2".to_owned(),
+        base: RangeBase::Direct,
+    };
     let out = Rc::new(RefCell::new(Vec::new()));
     let mut h = Harness::new::<FilesProbe>(
         FilesProbeProps {
@@ -1496,7 +1513,7 @@ fn use_commit_detail_caches_in_32_entry_lru_and_preserves_across_worktree_refres
         move |range| {
             file_calls_worker.fetch_add(1, Ordering::SeqCst);
             let path = match range {
-                RevisionRange::Between(_, to) => format!("{to}.rs"),
+                RevisionRange::Range { to, .. } => format!("{to}.rs"),
                 _ => "other.rs".to_owned(),
             };
             Ok(vec![file(&path)])

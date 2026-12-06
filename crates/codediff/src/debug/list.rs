@@ -1,7 +1,7 @@
 //! Prints the groups and files produced by a list request.
 
 use anyhow::{Context, Result};
-use vcs::RevisionRange;
+use vcs::{RangeBase, RevisionRange};
 
 use crate::cli::parse_revision;
 
@@ -12,7 +12,11 @@ pub fn revision_range(rev: &[String], staged: bool) -> RevisionRange {
         // what `git diff --cached` means with no revision.
         (true, rev, _) => RevisionRange::Staged(rev.unwrap_or_else(|| "HEAD".to_owned())),
         (false, None, _) => RevisionRange::Worktree,
-        (false, Some(a), Some(b)) => RevisionRange::Between(a, b),
+        (false, Some(a), Some(b)) => RevisionRange::Range {
+            from: a,
+            to: b,
+            base: RangeBase::Direct,
+        },
         (false, Some(a), None) => parse_revision(&a),
     }
 }

@@ -201,8 +201,8 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
             && s.contains("dirty.txt")
     });
     assert!(
-        !initial.contains("⇄"),
-        "worktree should hide swap:
+        initial.contains("⇄"),
+        "worktree should keep muted swap visible:
 {initial}"
     );
 
@@ -250,8 +250,8 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
             && !s.contains("git log")
     });
     assert!(
-        !against.contains("⇄"),
-        "Against(rev) should still hide swap:
+        against.contains("⇄"),
+        "WorkingTree(rev) should keep muted swap visible:
 {against}"
     );
 

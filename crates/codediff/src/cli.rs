@@ -1,7 +1,7 @@
 //! The command tree.
 
 use clap::{Parser, Subcommand, ValueEnum};
-use vcs::RevisionRange;
+use vcs::{RangeBase, RevisionRange};
 
 #[derive(Parser)]
 #[command(
@@ -52,12 +52,25 @@ pub fn parse_revision(spec: &str) -> RevisionRange {
         }
     };
 
-    if let Some((left, right)) = spec.split_once("...") {
-        RevisionRange::MergeBase(default_head(left), default_head(right))
+    if let Some(rev) = spec.strip_suffix("^!") {
+        RevisionRange::Commit(default_head(rev))
+    } else if let Some((left, right)) = spec.split_once("...") {
+        RevisionRange::Range {
+            from: default_head(left),
+            to: default_head(right),
+            base: RangeBase::MergeBase,
+        }
     } else if let Some((left, right)) = spec.split_once("..") {
-        RevisionRange::Between(default_head(left), default_head(right))
+        RevisionRange::Range {
+            from: default_head(left),
+            to: default_head(right),
+            base: RangeBase::Direct,
+        }
     } else {
-        RevisionRange::Against(spec.to_owned())
+        RevisionRange::WorkingTree {
+            from: spec.to_owned(),
+            base: RangeBase::Direct,
+        }
     }
 }
 
@@ -211,7 +224,10 @@ mod tests {
         assert_eq!(cli.command, None);
         assert_eq!(
             cli.revision_range(),
-            RevisionRange::Against("main".to_owned())
+            RevisionRange::WorkingTree {
+                from: "main".to_owned(),
+                base: RangeBase::Direct
+            }
         );
     }
 
@@ -219,19 +235,35 @@ mod tests {
     fn two_dots_parse_as_between_and_default_empty_sides_to_head() {
         assert_eq!(
             parse(&["HEAD~2..HEAD"]).revision_range(),
-            RevisionRange::Between("HEAD~2".to_owned(), "HEAD".to_owned())
+            RevisionRange::Range {
+                from: "HEAD~2".to_owned(),
+                to: "HEAD".to_owned(),
+                base: RangeBase::Direct
+            }
         );
         assert_eq!(
             parse(&["main.."]).revision_range(),
-            RevisionRange::Between("main".to_owned(), "HEAD".to_owned())
+            RevisionRange::Range {
+                from: "main".to_owned(),
+                to: "HEAD".to_owned(),
+                base: RangeBase::Direct
+            }
         );
         assert_eq!(
             parse(&["..feat"]).revision_range(),
-            RevisionRange::Between("HEAD".to_owned(), "feat".to_owned())
+            RevisionRange::Range {
+                from: "HEAD".to_owned(),
+                to: "feat".to_owned(),
+                base: RangeBase::Direct
+            }
         );
         assert_eq!(
             parse(&[".."]).revision_range(),
-            RevisionRange::Between("HEAD".to_owned(), "HEAD".to_owned())
+            RevisionRange::Range {
+                from: "HEAD".to_owned(),
+                to: "HEAD".to_owned(),
+                base: RangeBase::Direct
+            }
         );
     }
 
@@ -239,19 +271,51 @@ mod tests {
     fn three_dots_parse_as_merge_base_before_two_dots() {
         assert_eq!(
             parse(&["main...feat"]).revision_range(),
-            RevisionRange::MergeBase("main".to_owned(), "feat".to_owned())
+            RevisionRange::Range {
+                from: "main".to_owned(),
+                to: "feat".to_owned(),
+                base: RangeBase::MergeBase
+            }
         );
         assert_eq!(
             parse(&["main..."]).revision_range(),
-            RevisionRange::MergeBase("main".to_owned(), "HEAD".to_owned())
+            RevisionRange::Range {
+                from: "main".to_owned(),
+                to: "HEAD".to_owned(),
+                base: RangeBase::MergeBase
+            }
         );
         assert_eq!(
             parse(&["...feat"]).revision_range(),
-            RevisionRange::MergeBase("HEAD".to_owned(), "feat".to_owned())
+            RevisionRange::Range {
+                from: "HEAD".to_owned(),
+                to: "feat".to_owned(),
+                base: RangeBase::MergeBase
+            }
         );
         assert_eq!(
             parse(&["..."]).revision_range(),
-            RevisionRange::MergeBase("HEAD".to_owned(), "HEAD".to_owned())
+            RevisionRange::Range {
+                from: "HEAD".to_owned(),
+                to: "HEAD".to_owned(),
+                base: RangeBase::MergeBase
+            }
+        );
+    }
+
+    #[test]
+    fn caret_bang_parses_as_single_commit() {
+        assert_eq!(
+            parse(&["HEAD^!"]).revision_range(),
+            RevisionRange::Commit("HEAD".to_owned())
+        );
+        assert_eq!(
+            parse(&["abc123^!"]).revision_range(),
+            RevisionRange::Commit("abc123".to_owned())
+        );
+        assert_eq!(
+            parse(&["^!"]).revision_range(),
+            RevisionRange::Commit("HEAD".to_owned())
         );
     }
 
@@ -279,7 +343,10 @@ mod tests {
         assert_eq!(doctor.revision.as_deref(), Some("doctor"));
         assert_eq!(
             doctor.revision_range(),
-            RevisionRange::Against("doctor".to_owned())
+            RevisionRange::WorkingTree {
+                from: "doctor".to_owned(),
+                base: RangeBase::Direct
+            }
         );
 
         let debug = parse(&["--", "debug"]);
@@ -287,7 +354,10 @@ mod tests {
         assert_eq!(debug.revision.as_deref(), Some("debug"));
         assert_eq!(
             debug.revision_range(),
-            RevisionRange::Against("debug".to_owned())
+            RevisionRange::WorkingTree {
+                from: "debug".to_owned(),
+                base: RangeBase::Direct
+            }
         );
     }
 }

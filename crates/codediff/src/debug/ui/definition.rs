@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 use diff::DiffContent;
 use file_types::File;
 use loom::crokey::KeyCombination;
-use ui::components::RevisionSide;
+use ui::components::PickerTarget;
 use vcs::{Commit, RevisionRange};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +83,7 @@ pub enum StoryFixture {
     },
     RevisionHeader {
         commits: Vec<Commit>,
-        active: Option<RevisionSide>,
+        active: Option<PickerTarget>,
     },
     SideBySide(Rc<DiffContent>),
     Inline(Rc<DiffContent>),

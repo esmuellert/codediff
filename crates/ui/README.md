@@ -9,13 +9,16 @@ The application UI for `codediff`. It owns the terminal-facing component tree, n
 ```text
 App
 ├─ RevisionHeader
-└─ Row
-   ├─ Border ─ Explorer / CommitInspector
-   └─ Border ─ DiffViewer / RevisionPicker
-                  ├─ DiffHeader
-                  ├─ SideBySide
-                  ├─ Inline
-                  └─ SingleFile
+├─ Split (review)
+│  ├─ Explorer
+│  └─ DiffViewer
+│        ├─ DiffHeader
+│        ├─ SideBySide
+│        ├─ Inline
+│        └─ SingleFile
+└─ RevisionBrowser (when picking)
+   ├─ CommitInspector
+   └─ RevisionPicker
 ```
 
 `Explorer` owns its loaded file list, selection, folds, and tree/list mode. `DiffViewer` requests the selected file's diff from `DiffService` (or opens a selected directory's files one card at a time), streams syntax chunks from `SyntaxService::use_spans` via `loom::observable`, chooses the layout, and keeps the active diff's screen state. `Gutter`, `CodeText`, and `Filler` receive the values they paint as props.

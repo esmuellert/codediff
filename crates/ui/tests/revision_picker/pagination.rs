@@ -4,7 +4,7 @@ use std::rc::Rc;
 use loom::crokey::key;
 use loom::testing::Harness;
 use ui::RevisionRange;
-use ui::components::RevisionSide;
+use ui::components::PickerTarget;
 use ui::services::{VcsService, WorkPool};
 use ui::{Commit, Theme};
 
@@ -79,7 +79,7 @@ fn lazy_loads_five_hundred_commit_batches_at_four_hundred_waterline_without_jump
             vcs: Rc::clone(&vcs),
             watcher,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -169,7 +169,7 @@ fn page_and_half_page_keys_step_by_viewport_height_in_browse_and_search_modes() 
             commits: Rc::new(commits),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: None,
@@ -246,7 +246,7 @@ fn pagination_boundary_row_renders_trailing_fade_stub_without_becoming_selectabl
             commits: Rc::new(commits),
             worktree_files: None,
             initial_range: RevisionRange::Worktree,
-            initial_picking: Some(RevisionSide::Left),
+            initial_picking: Some(PickerTarget::From),
             theme: Theme::DARK,
             branch_drawing: true,
             range_log: Some(Rc::clone(&range_log)),
