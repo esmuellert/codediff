@@ -32,7 +32,7 @@ use self::navigation::JumpHistory;
 use self::navigation::{PickerViewport, use_picker_navigation};
 use self::worktree::{WorktreeEntry, WorktreeEntryProps, use_worktree_summary};
 use crate::components::context::Ui;
-use crate::components::revision::{PickerTarget, initial_for_target};
+use crate::components::revision::PickerTarget;
 use crate::services::VcsService;
 use crate::{Commit, CommitScope};
 
@@ -321,7 +321,7 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
     );
     let initial = ctx
         .picking
-        .and_then(|side| initial_for_target(side, &ctx.revision_range, &list.commits));
+        .and_then(|side| side.initial(&ctx.revision_range, &list.commits));
 
     let filtering = !picker.query.trim().is_empty();
     let target = picker.browse_anchor.as_ref().or(initial.as_ref());

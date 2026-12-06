@@ -7,7 +7,9 @@ pub(crate) mod list;
 mod read;
 mod revision_range;
 
-pub use commits::{Commit, CommitDetail, CommitOrder, CommitScope, find_commit};
+pub use commits::{
+    Commit, CommitDetail, CommitOrder, CommitScope, find_commit, head_commit, is_head_rev,
+};
 pub use revision_range::{RangeBase, RevisionRange};
 
 use std::path::Path;

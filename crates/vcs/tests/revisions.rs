@@ -1022,3 +1022,189 @@ fn revision_range_merge_base_on_orphan_branch_returns_clear_error() {
         "expected clear merge-base error, got: {msg}"
     );
 }
+
+#[test]
+fn revision_range_transitions_cover_revs_swap_toggle_base_to_commit_and_expand_commit() {
+    use vcs::Commit;
+
+    let make_commit = |hash: &str, parents: &[&str], current: bool, branches: &[&str]| Commit {
+        hash: CommitHash::new(hash),
+        parents: parents.iter().map(|p| CommitHash::new(*p)).collect(),
+        current,
+        origin_head: false,
+        branches: branches.iter().map(|b| (*b).to_owned()).collect(),
+        remotes: Vec::new(),
+        tags: Vec::new(),
+        subject: format!("commit {hash}"),
+        author: "Alice".to_owned(),
+        date: "2026-11-20".to_owned(),
+        timestamp: 0,
+    };
+
+    let commits = vec![
+        make_commit("cccc333", &["bbbb222"], true, &["feat/topic"]),
+        make_commit("bbbb222", &["aaaa111"], false, &["main"]),
+        make_commit("aaaa111", &[], false, &[]),
+    ];
+
+    // revs(): always includes HEAD first and deduplicates identical endpoints.
+    assert_eq!(RevisionRange::Worktree.revs(), vec!["HEAD"]);
+    assert_eq!(
+        RevisionRange::Commit("HEAD".to_owned()).revs(),
+        vec!["HEAD"]
+    );
+    assert_eq!(
+        RevisionRange::Staged("main".to_owned()).revs(),
+        vec!["HEAD", "main"]
+    );
+    assert_eq!(
+        RevisionRange::Range {
+            from: "main".to_owned(),
+            to: "main".to_owned(),
+            base: RangeBase::Direct,
+        }
+        .revs(),
+        vec!["HEAD", "main"]
+    );
+    assert_eq!(
+        RevisionRange::Range {
+            from: "main".to_owned(),
+            to: "HEAD".to_owned(),
+            base: RangeBase::MergeBase,
+        }
+        .revs(),
+        vec!["HEAD", "main"]
+    );
+
+    // swap(): only Range swaps endpoints, preserving RangeBase.
+    assert_eq!(RevisionRange::Worktree.swap(), None);
+    assert_eq!(RevisionRange::Commit("cccc333".to_owned()).swap(), None);
+    assert_eq!(RevisionRange::Staged("main".to_owned()).swap(), None);
+    assert_eq!(
+        RevisionRange::WorkingTree {
+            from: "main".to_owned(),
+            base: RangeBase::Direct,
+        }
+        .swap(),
+        None
+    );
+    assert_eq!(
+        RevisionRange::Range {
+            from: "main".to_owned(),
+            to: "feat/topic".to_owned(),
+            base: RangeBase::MergeBase,
+        }
+        .swap(),
+        Some(RevisionRange::Range {
+            from: "feat/topic".to_owned(),
+            to: "main".to_owned(),
+            base: RangeBase::MergeBase,
+        })
+    );
+
+    // toggle_base(): Range toggles; WorkingTree toggles unless `from` is HEAD; others return None.
+    assert_eq!(RevisionRange::Worktree.toggle_base(&commits), None);
+    assert_eq!(
+        RevisionRange::Commit("cccc333".to_owned()).toggle_base(&commits),
+        None
+    );
+    assert_eq!(
+        RevisionRange::Staged("main".to_owned()).toggle_base(&commits),
+        None
+    );
+    assert_eq!(
+        RevisionRange::WorkingTree {
+            from: "HEAD".to_owned(),
+            base: RangeBase::Direct,
+        }
+        .toggle_base(&commits),
+        None
+    );
+    assert_eq!(
+        RevisionRange::WorkingTree {
+            from: "feat/topic".to_owned(),
+            base: RangeBase::Direct,
+        }
+        .toggle_base(&commits),
+        None,
+        "checked-out branch resolves to HEAD so merge-base toggle is disabled"
+    );
+    assert_eq!(
+        RevisionRange::WorkingTree {
+            from: "cccc333".to_owned(),
+            base: RangeBase::MergeBase,
+        }
+        .toggle_base(&commits),
+        None,
+        "HEAD hash resolves to HEAD so merge-base toggle is disabled"
+    );
+    assert_eq!(
+        RevisionRange::WorkingTree {
+            from: "main".to_owned(),
+            base: RangeBase::Direct,
+        }
+        .toggle_base(&commits),
+        Some(RevisionRange::WorkingTree {
+            from: "main".to_owned(),
+            base: RangeBase::MergeBase,
+        })
+    );
+    assert_eq!(
+        RevisionRange::Range {
+            from: "main".to_owned(),
+            to: "cccc333".to_owned(),
+            base: RangeBase::MergeBase,
+        }
+        .toggle_base(&commits),
+        Some(RevisionRange::Range {
+            from: "main".to_owned(),
+            to: "cccc333".to_owned(),
+            base: RangeBase::Direct,
+        })
+    );
+
+    // to_commit(): Commit returns None; Range targets `to`; others target HEAD hash (or "HEAD").
+    assert_eq!(
+        RevisionRange::Commit("cccc333".to_owned()).to_commit(&commits),
+        None
+    );
+    assert_eq!(
+        RevisionRange::Range {
+            from: "aaaa111".to_owned(),
+            to: "bbbb222".to_owned(),
+            base: RangeBase::Direct,
+        }
+        .to_commit(&commits),
+        Some(RevisionRange::Commit("bbbb222".to_owned()))
+    );
+    assert_eq!(
+        RevisionRange::Worktree.to_commit(&commits),
+        Some(RevisionRange::Commit("cccc333".to_owned()))
+    );
+    assert_eq!(
+        RevisionRange::WorkingTree {
+            from: "main".to_owned(),
+            base: RangeBase::Direct,
+        }
+        .to_commit(&[]),
+        Some(RevisionRange::Commit("HEAD".to_owned()))
+    );
+
+    // expand_commit(): non-root expands to Direct parent..commit; root & unknown fall back to Worktree.
+    assert_eq!(
+        RevisionRange::expand_commit("HEAD", &commits),
+        RevisionRange::Range {
+            from: "bbbb222".to_owned(),
+            to: "cccc333".to_owned(),
+            base: RangeBase::Direct,
+        }
+    );
+    assert_eq!(
+        RevisionRange::expand_commit("aaaa111", &commits),
+        RevisionRange::Worktree
+    );
+    assert_eq!(
+        RevisionRange::expand_commit("unknown", &commits),
+        RevisionRange::Worktree
+    );
+}

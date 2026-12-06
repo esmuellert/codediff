@@ -7,7 +7,10 @@ pub mod theme;
 
 pub use keybindings::{Action, KeyMap};
 pub use theme::{Flavour, Rgb, TerminalProbe, Theme, blend, catppuccin, probe};
-pub use vcs::{Commit, CommitDetail, CommitScope, RangeBase, RevisionRange, find_commit};
+pub use vcs::{
+    Commit, CommitDetail, CommitScope, RangeBase, RevisionRange, find_commit, head_commit,
+    is_head_rev,
+};
 
 pub use crossterm;
 pub use ratatui;

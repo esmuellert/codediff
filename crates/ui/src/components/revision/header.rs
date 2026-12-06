@@ -2,19 +2,15 @@
 
 use std::rc::Rc;
 
-use crate::{RangeBase, RevisionRange};
+use crate::{Commit, RangeBase, RevisionRange, find_commit, head_commit};
 use loom::{
     Basis, Gap, GapProps, Layout, Node, NodeHandle, Ref, Row, RowProps, Scope, SetState, Text,
     TextProps, component, rsx, use_context, use_measure,
 };
 use ratatui::style::Color;
 
+use super::PickerTarget;
 use super::format::text::{cell_width, extract_pr_and_subject, truncate};
-use super::{
-    PickerTarget, enter_commit_mode, expand_commit_to_range, find_commit, head_commit, range_revs,
-    swap_revision_range, toggle_range_base,
-};
-use crate::Commit;
 use crate::components::context::{Context, Ui};
 use crate::components::pill::{Pill, PillProps, PillSegment};
 use crate::services::VcsService;
@@ -342,7 +338,7 @@ fn commit_mode_parts(
     ]);
     let set_range_for_mode = ctx.set_revision_range;
     let set_picking_for_mode = ctx.set_picking;
-    let expanded = expand_commit_to_range(rev, commits);
+    let expanded = RevisionRange::expand_commit(rev, commits);
     let mode_pill = rsx! {
         Pill {
             key: 1u32,
@@ -479,7 +475,7 @@ fn range_mode_parts(
     let mode_segments: Rc<[PillSegment]> = Rc::from([PillSegment::new("From", theme.tree.name)]);
     let set_range_for_mode = ctx.set_revision_range;
     let set_picking_for_mode = ctx.set_picking;
-    let entered = enter_commit_mode(&ctx.revision_range, commits);
+    let entered = ctx.revision_range.to_commit(commits);
     let mode_pill = rsx! {
         Pill {
             key: 1u32,
@@ -511,7 +507,7 @@ fn range_mode_parts(
         },
     );
 
-    let toggled_base = toggle_range_base(&ctx.revision_range, commits);
+    let toggled_base = ctx.revision_range.toggle_base(commits);
     let set_range_for_base = ctx.set_revision_range;
     let (connector_segments, connector_width) = if is_merge_base {
         let icon = format!("{ICON_MERGE_BASE} ");
@@ -560,7 +556,7 @@ fn range_mode_parts(
         },
     );
 
-    let swapped = swap_revision_range(&ctx.revision_range);
+    let swapped = ctx.revision_range.swap();
     let swap_width = Pill::width(["⇄ "]);
     let swap_fg = if swapped.is_some() {
         theme.tree.name
@@ -647,7 +643,7 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
         scope,
         ctx.vcs.as_ref(),
         ctx.watcher.as_ref(),
-        range_revs(&ctx.revision_range),
+        ctx.revision_range.revs(),
     );
     let meta = HeaderMeta::from_context(ctx.repo_name.as_deref(), &commits);
     let meta_width = meta.total_width();

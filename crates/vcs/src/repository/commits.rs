@@ -84,6 +84,16 @@ pub fn find_commit<'a>(rev: &str, commits: &'a [Commit]) -> Option<&'a Commit> {
     commits.iter().find(|commit| commit.matches_rev(rev))
 }
 
+/// Returns the currently checked-out commit, if present in `commits`.
+pub fn head_commit(commits: &[Commit]) -> Option<&Commit> {
+    commits.iter().find(|commit| commit.current)
+}
+
+/// Whether `rev` names the currently checked-out commit (`HEAD` or a ref/hash on it).
+pub fn is_head_rev(rev: &str, commits: &[Commit]) -> bool {
+    rev == "HEAD" || find_commit(rev, commits).is_some_and(|commit| commit.current)
+}
+
 /// Reference scope for [`Repository::list_commits`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum CommitScope {
