@@ -204,7 +204,7 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
             slot(7, right, &ctx, PickerTarget::To),
             pill(
                 9,
-                &[("⇄ ", swap_fg)],
+                &[("\u{ebcb} ", swap_fg)],
                 false,
                 apply(set_r, None, swapped, None),
             ),

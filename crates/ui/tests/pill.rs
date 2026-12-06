@@ -77,7 +77,7 @@ fn PaintPillHost(scope: &mut Scope, outer_bg: Option<Color>, fill: PillFill) -> 
 #[test]
 fn pill_width_matches_rendered_cells() {
     assert_eq!(Pill::width(["View", " ▾"]), 8);
-    assert_eq!(Pill::width(["⇄ "]), 4);
+    assert_eq!(Pill::width(["\u{ebcb} "]), 4);
     assert_eq!(Pill::width(["r ", "smart"]), 9);
     assert_eq!(Pill::width([]), 2);
 }
