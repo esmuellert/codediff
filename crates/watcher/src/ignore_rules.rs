@@ -5,12 +5,14 @@ use std::path::Path;
 use ignore::WalkBuilder;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
+use crate::filter::is_ignored_kind;
+
 pub(super) fn requires_reload(
     event: &notify::Event,
     repo_root: &Path,
     common_git_dir: &Path,
 ) -> bool {
-    if matches!(event.kind, notify::EventKind::Access(_)) {
+    if is_ignored_kind(event.kind) {
         return false;
     }
     let exclude_path = common_git_dir.join("info/exclude");
@@ -87,6 +89,19 @@ mod tests {
         };
         assert!(!requires_reload(
             &event,
+            Path::new("/repo"),
+            Path::new("/repo/.git")
+        ));
+
+        let atime_event = notify::Event {
+            kind: notify::EventKind::Modify(notify::event::ModifyKind::Metadata(
+                notify::event::MetadataKind::AccessTime,
+            )),
+            paths: vec![PathBuf::from("/repo/.gitignore")],
+            attrs: Default::default(),
+        };
+        assert!(!requires_reload(
+            &atime_event,
             Path::new("/repo"),
             Path::new("/repo/.git")
         ));

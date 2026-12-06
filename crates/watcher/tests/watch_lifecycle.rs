@@ -3,7 +3,7 @@ mod repository;
 use std::fs;
 use std::path::Path;
 
-use repository::{drain_events, wait_for_refresh, watched};
+use repository::{settle, wait_for_refresh, watched};
 
 fn subscribe(path: &Path) -> anyhow::Result<watcher::Subscription> {
     let (tx, _rx) = std::sync::mpsc::channel();
@@ -73,8 +73,7 @@ fn one_hundred_start_stop_cycles_leave_a_usable_watcher() {
 
     let (tx, rx) = std::sync::mpsc::channel();
     let final_watcher = watcher::subscribe(repo.path(), move |r| tx.send(r).is_ok()).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    drain_events(&rx);
+    settle(repo.path(), &rx);
 
     fs::write(repo.path().join("file.txt"), "after cycles\n").unwrap();
     let refresh = wait_for_refresh(&rx);

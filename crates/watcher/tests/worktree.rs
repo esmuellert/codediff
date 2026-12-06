@@ -105,6 +105,14 @@ fn setup_worktree() -> (Linked, Subscription, Receiver<Refresh>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let watcher = watcher::subscribe(&linked.wt, move |r| tx.send(r).is_ok()).unwrap();
 
+    // Confirm the stream is live and drain any delayed pre-subscribe setup events.
+    let probe = linked.wt.join(".watcher-ready-probe");
+    fs::write(&probe, "1").unwrap();
+    let _ = wait_for(&rx, |refresh| refresh.worktree);
+    fs::remove_file(&probe).unwrap();
+    let _ = wait_for(&rx, |refresh| refresh.worktree);
+    while rx.recv_timeout(Duration::from_millis(150)).is_ok() {}
+
     (linked, watcher, rx)
 }
 

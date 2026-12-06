@@ -49,11 +49,33 @@ pub fn committed() -> Repo {
     repo
 }
 
+pub fn settle(repo_root: &Path, rx: &Receiver<Refresh>) {
+    let probe = repo_root.join(".watcher-ready-probe");
+    fs::write(&probe, "1").unwrap();
+    wait_for_condition(rx, |r| r.worktree, "probe create");
+    fs::remove_file(&probe).unwrap();
+    wait_for_condition(rx, |r| r.worktree, "probe remove");
+    while rx.recv_timeout(Duration::from_millis(150)).is_ok() {}
+    drain_events(rx);
+}
+
+fn wait_for_condition(rx: &Receiver<Refresh>, expected: impl Fn(Refresh) -> bool, label: &str) {
+    let deadline = std::time::Instant::now() + EVENT_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let refresh = rx
+            .recv_timeout(remaining)
+            .unwrap_or_else(|err| panic!("timed out waiting for {label}: {err}"));
+        if expected(refresh) {
+            return;
+        }
+    }
+}
+
 pub fn subscribe(repo: &Repo) -> (Subscription, Receiver<Refresh>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let watcher = watcher::subscribe(repo.path(), move |r| tx.send(r).is_ok()).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    drain_events(&rx);
+    settle(repo.path(), &rx);
     (watcher, rx)
 }
 

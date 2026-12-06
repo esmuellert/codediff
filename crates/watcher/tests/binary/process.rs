@@ -28,6 +28,29 @@ pub(super) fn committed() -> tempfile::TempDir {
     committed_with_prefix("codediff-watcher")
 }
 
+fn flush_setup_events(repo_root: &Path) {
+    let (tx, rx) = mpsc::channel();
+    let probe_watcher = watcher::subscribe(repo_root, move |r| tx.send(r).is_ok()).unwrap();
+    let probe = repo_root.join(".watcher-ready-probe");
+    std::fs::write(&probe, "1").unwrap();
+    let deadline = Instant::now() + PROCESS_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if rx.recv_timeout(remaining).expect("probe create").worktree {
+            break;
+        }
+    }
+    std::fs::remove_file(&probe).unwrap();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if rx.recv_timeout(remaining).expect("probe remove").worktree {
+            break;
+        }
+    }
+    while rx.recv_timeout(Duration::from_millis(150)).is_ok() {}
+    drop(probe_watcher);
+}
+
 pub(super) fn committed_with_prefix(prefix: &str) -> tempfile::TempDir {
     let repo = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
     assert!(git(repo.path(), &["init", "-b", "main"]));
@@ -35,6 +58,7 @@ pub(super) fn committed_with_prefix(prefix: &str) -> tempfile::TempDir {
     std::fs::write(repo.path().join("file.txt"), "before\n").unwrap();
     assert!(git(repo.path(), &["add", "."]));
     assert!(git(repo.path(), &["commit", "-m", "init"]));
+    flush_setup_events(repo.path());
     repo
 }
 
