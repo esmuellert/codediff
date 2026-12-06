@@ -456,8 +456,8 @@ fn distant_default_branch_beyond_horizon_uses_lane_zero_at_top_and_smoothly_clai
 }
 
 #[test]
-fn bidirectional_same_parent_coalescing_curves_downward_and_absorbs_right_pipes() {
-    // Leftward downward join (`\u{f5db}` / `├`)
+fn same_parent_coalescing_curves_downward_without_plugging_into_sibling_commit_dots() {
+    // Leftward downward join (`\u{f5db}` / `├`) into an established pass-through pipe
     let mut m1 = commit("m1", &["m2", "pr1"]);
     m1.current = true;
     m1.branches = vec!["main".to_owned()];
@@ -470,8 +470,6 @@ fn bidirectional_same_parent_coalescing_curves_downward_and_absorbs_right_pipes(
     ];
     let built = CommitGraph::new(&commits);
     verify_graph_topology(&built, &commits);
-    verify_graph_topology(&built, &commits);
-    verify_graph_topology(&built, &commits);
 
     let r3_branch = built.cells(3, &commits, &Spotlight::NONE, SymbolSet::BranchDrawing);
     assert_eq!(
@@ -481,7 +479,8 @@ fn bidirectional_same_parent_coalescing_curves_downward_and_absorbs_right_pipes(
     let r3_box = built.cells(3, &commits, &Spotlight::NONE, SymbolSet::BoxDrawing);
     assert_eq!((r3_box[1].node, r3_box[1].link), ("├", "─"));
 
-    // Right-to-left absorption closes the right duplicate lane immediately!
+    // Sibling branches `b_right` (lane 2) and `b_left` (lane 1) sharing `shared` must NOT connect
+    // at `b_left`'s commit dot (`○─╯`); both continue straight and join at `shared` (`◎─┴─╯`).
     let mut top2 = commit("top2", &["trunk_mid", "b_left", "b_right"]);
     top2.current = true;
     top2.branches = vec!["main".to_owned()];
@@ -494,8 +493,61 @@ fn bidirectional_same_parent_coalescing_curves_downward_and_absorbs_right_pipes(
     ];
     let rl_built = CommitGraph::new(&rl_commits);
     verify_graph_topology(&rl_built, &rl_commits);
+
+    let r2_box = rl_built.cells(2, &rl_commits, &Spotlight::NONE, SymbolSet::BoxDrawing);
+    assert_eq!(format_cells(&r2_box), "│ ○ │");
+    let r2_branch = rl_built.cells(2, &rl_commits, &Spotlight::NONE, SymbolSet::BranchDrawing);
+    assert_eq!(r2_branch[1].link, " ");
     let r3_rl = rl_built.cells(3, &rl_commits, &Spotlight::NONE, SymbolSet::BoxDrawing);
-    assert_eq!(format_cells(&r3_rl), "○ │");
+    assert_eq!(format_cells(&r3_rl), "○ │ │");
+    let r4_box = rl_built.cells(4, &rl_commits, &Spotlight::NONE, SymbolSet::BoxDrawing);
+    assert_eq!(format_cells(&r4_box), "○─┴─╯");
+
+    // Spotlighting `b_right` leaves `b_left` dimmed with zero horizontal arm and keeps `shared`'s
+    // crossing over lane 1 unbroken and bright (`─` / `\u{f5d0}`, undimmed).
+    let spot = rl_built.spotlight(
+        &rl_commits,
+        SpotlightTarget {
+            commit_index: 1,
+            lane: None,
+        },
+    );
+    let spot_b_left_box = rl_built.cells(2, &rl_commits, &spot, SymbolSet::BoxDrawing);
+    assert_eq!(format_cells(&spot_b_left_box), "│ ○ │");
+    assert!(spot_b_left_box[1].node_dimmed);
+    assert_eq!(spot_b_left_box[1].link, " ");
+    assert!(!spot_b_left_box[2].node_dimmed);
+
+    let spot_shared_box = rl_built.cells(4, &rl_commits, &spot, SymbolSet::BoxDrawing);
+    assert_eq!(
+        (
+            spot_shared_box[0].link,
+            spot_shared_box[1].node,
+            spot_shared_box[1].link,
+            spot_shared_box[2].node
+        ),
+        ("─", "─", "─", "╯")
+    );
+    assert!(!spot_shared_box[0].node_dimmed);
+    assert!(!spot_shared_box[0].link_dimmed);
+    assert!(!spot_shared_box[1].node_dimmed);
+    assert!(!spot_shared_box[1].link_dimmed);
+    assert!(!spot_shared_box[2].node_dimmed);
+
+    let spot_shared_branch = rl_built.cells(4, &rl_commits, &spot, SymbolSet::BranchDrawing);
+    assert_eq!(
+        (
+            spot_shared_branch[0].link,
+            spot_shared_branch[1].node,
+            spot_shared_branch[1].link,
+            spot_shared_branch[2].node
+        ),
+        ("\u{f5d0}", "\u{f5d0}", "\u{f5d0}", "\u{f5d9}")
+    );
+    assert!(!spot_shared_branch[0].link_dimmed);
+    assert!(!spot_shared_branch[1].node_dimmed);
+    assert!(!spot_shared_branch[1].link_dimmed);
+    assert!(!spot_shared_branch[2].node_dimmed);
 
     // Left-to-right downward join (`\u{f5de}` / `┤`)
     let mut head_c = commit("head_c", &["base_c", "m_side", "existing_right"]);

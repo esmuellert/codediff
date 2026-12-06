@@ -237,7 +237,6 @@ struct CommitStep {
     commit_lane: usize,
     is_trunk: bool,
     lane_zero_reserved: bool,
-    merged_right_pipe: Option<usize>,
     continuing_destinations: Vec<Option<usize>>,
     coalesced_lanes: LaneSet,
     extra_origins_by_active: Vec<Vec<usize>>,
@@ -338,14 +337,10 @@ impl<'a> GraphBuilder<'a> {
 
         let parents = self.ordered_parents(commit_index, is_trunk);
         let first_parent = parents.first().copied();
-        let mut first_coalesce = first_parent
+        let first_coalesce = first_parent
             .filter(|_| !is_trunk)
-            .and_then(|target| self.find_coalesce_target(commit_index, None, target));
-        let merged_right_pipe =
-            first_coalesce.filter(|&index| self.active[index].lane > commit_lane);
-        if merged_right_pipe.is_some() {
-            first_coalesce = None;
-        }
+            .and_then(|target| self.find_coalesce_target(commit_index, None, target))
+            .filter(|&index| self.active[index].lane < commit_lane);
 
         let mut taken_lanes = LaneSet::default();
         let mut traversed_lanes = LaneSet::default();
@@ -355,8 +350,8 @@ impl<'a> GraphBuilder<'a> {
             taken_lanes.insert(0);
             continuing_mask.insert(0);
         }
-        for (index, pipe) in self.active.iter().enumerate() {
-            if pipe.target != commit_index && Some(index) != merged_right_pipe {
+        for pipe in &self.active {
+            if pipe.target != commit_index {
                 continuing_mask.insert(pipe.lane);
             }
         }
@@ -383,13 +378,9 @@ impl<'a> GraphBuilder<'a> {
         {
             let pipe_is_trunk =
                 is_trunk && self.trunk.next_index(commit_index) == Some(target) && commit_lane == 0;
-            let mut start_origins = Rc::clone(&self_origin);
-            if let Some(merged) = merged_right_pipe.map(|index| &self.active[index]) {
-                start_origins = merge_origins(&start_origins, &merged.origins);
-            }
             pipes.push(GraphPipe {
                 source: Some(commit_index),
-                origins: Rc::clone(&start_origins),
+                origins: Rc::clone(&self_origin),
                 target: Some(target),
                 has_target: true,
                 from: commit_lane,
@@ -401,31 +392,11 @@ impl<'a> GraphBuilder<'a> {
             });
             taken_lanes.insert(commit_lane);
             traversed_lanes.insert(commit_lane);
-            new_starts.push((commit_lane, target, commit_color, start_origins));
-
-            if let Some(merged) = merged_right_pipe.map(|index| &self.active[index]) {
-                pipes.push(GraphPipe {
-                    source: merged.source,
-                    origins: Rc::clone(&merged.origins),
-                    target: Some(merged.target),
-                    has_target: false,
-                    from: merged.lane,
-                    to: commit_lane,
-                    step: PipeStep::Terminates,
-                    color: merged.color,
-                    coalesced: false,
-                    is_trunk: merged.is_trunk,
-                });
-                traversed_lanes.insert_span(merged.lane, commit_lane);
-                taken_lanes.insert(commit_lane);
-            }
+            new_starts.push((commit_lane, target, commit_color, Rc::clone(&self_origin)));
         }
 
         let mut continuing_destinations = vec![None; self.active.len()];
         for (index, pipe) in self.active.iter().enumerate() {
-            if Some(index) == merged_right_pipe {
-                continue;
-            }
             if pipe.target == commit_index {
                 pipes.push(GraphPipe {
                     source: pipe.source,
@@ -460,8 +431,7 @@ impl<'a> GraphBuilder<'a> {
 
         let mut reserved_right_straight = vec![false; self.active.len()];
         for (index, pipe) in self.active.iter().enumerate() {
-            if Some(index) != merged_right_pipe
-                && pipe.target != commit_index
+            if pipe.target != commit_index
                 && pipe.lane > commit_lane
                 && (pipe.pending_fade || parents.contains(&pipe.target))
                 && !taken_lanes.contains(pipe.lane)
@@ -500,7 +470,7 @@ impl<'a> GraphBuilder<'a> {
             started_parents.push(secondary_parent);
 
             let (destination, color, coalesced) = if let Some(target_index) =
-                self.find_coalesce_target(commit_index, merged_right_pipe, secondary_parent)
+                self.find_coalesce_target(commit_index, None, secondary_parent)
             {
                 let destination =
                     continuing_destinations[target_index].unwrap_or(self.active[target_index].lane);
@@ -531,10 +501,7 @@ impl<'a> GraphBuilder<'a> {
         }
 
         for (index, pipe) in self.active.iter().enumerate() {
-            if Some(index) == merged_right_pipe
-                || pipe.target == commit_index
-                || pipe.lane <= commit_lane
-            {
+            if pipe.target == commit_index || pipe.lane <= commit_lane {
                 continue;
             }
             let destination = if reserved_right_straight[index] {
@@ -557,7 +524,6 @@ impl<'a> GraphBuilder<'a> {
             commit_lane,
             is_trunk,
             lane_zero_reserved,
-            merged_right_pipe,
             continuing_destinations,
             coalesced_lanes,
             extra_origins_by_active,
@@ -587,7 +553,6 @@ impl<'a> GraphBuilder<'a> {
         let commit_lane = step.commit_lane;
         let is_trunk = step.is_trunk;
         let lane_zero_reserved = step.lane_zero_reserved;
-        let merged_right_pipe = step.merged_right_pipe;
         let continuing_destinations = &step.continuing_destinations;
         let coalesced_lanes = &step.coalesced_lanes;
         let extra_origins_by_active = &step.extra_origins_by_active;
@@ -614,7 +579,7 @@ impl<'a> GraphBuilder<'a> {
         };
 
         for (index, pipe) in self.active.iter().enumerate() {
-            if Some(index) == merged_right_pipe || pipe.target == commit_index {
+            if pipe.target == commit_index {
                 continue;
             }
             let destination = continuing_destinations[index].unwrap_or(pipe.lane);

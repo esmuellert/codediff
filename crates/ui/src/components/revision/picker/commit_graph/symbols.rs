@@ -503,8 +503,7 @@ impl CommitGraph {
 fn elevate_crossing_pipe(junctions: &mut [LaneJunction], pipe: &GraphPipe, color: GraphColor) {
     for junction in &mut junctions[(pipe.left() + 1)..pipe.right()] {
         let can_paint_over = junction.center == Center::PassThrough
-            && junction.up == VerticalArm::Straight
-            && junction.down == VerticalArm::Straight
+            && (junction.up.is_present() || junction.down.is_present())
             && !junction.crossing.has_join()
             && junction.node_dimmed;
         if can_paint_over {
