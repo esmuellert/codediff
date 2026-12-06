@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
-use crokey::crossterm::event::{KeyCode, KeyModifiers, MouseButton};
-use crokey::{KeyCombination, OneToThree, key};
+use crokey::crossterm::event::MouseButton;
+use crokey::key;
 use file_types::{CommitHash, Rev};
 use loom::{
     Bubble, Listeners, Scope, ScrollHandle, ScrollOffset, SetState, use_context, use_effect,
@@ -12,11 +12,12 @@ use loom::{
 
 use super::build::{ListItem, PickerPool, RevisionList, build_list};
 use crate::components::context::{Context, Ui};
+use crate::components::search_bar::{TextInput, apply_text_input};
 use ratatui::layout::Rect;
 
 use super::commit_entry::{EntryCapsules, EntryColumns};
 use super::commit_graph::{CommitGraph, Spotlight, SpotlightTarget, SymbolSet, graph_end_x};
-use super::{PickerState, SCROLLOFF};
+use super::{PickerState, SCROLLOFF, SearchMode};
 use crate::Commit;
 use crate::keybindings::{Action, VerticalStep};
 
@@ -347,7 +348,7 @@ pub(super) fn use_picker_navigation(
                 ))
             };
             let init_ref = initial_for_keys.as_ref();
-            if state.searching {
+            if state.mode == SearchMode::Editing {
                 if pressed == key!(esc) {
                     state.close_search(
                         build_list(&pool_for_keys, "", &state.expanded_refs, pane_width),
@@ -357,9 +358,13 @@ pub(super) fn use_picker_navigation(
                     return;
                 }
                 if pressed == key!(enter) {
-                    let index = state.active_index(init_ref, &current_list);
-                    if let Some(rev) = current_list.candidates.get(index).cloned() {
-                        opened = Some((rev, Rc::clone(&current_list)));
+                    if state.query.trim().is_empty() {
+                        state.close_search(
+                            build_list(&pool_for_keys, "", &state.expanded_refs, pane_width),
+                            scroll,
+                        );
+                    } else {
+                        state.mode = SearchMode::Locked;
                     }
                     bubble = Bubble::Stop;
                     return;
@@ -374,20 +379,8 @@ pub(super) fn use_picker_navigation(
                     bubble = Bubble::Stop;
                     return;
                 }
-                if (keybindings.matches(Action::HalfPageDown, pressed)
-                    || keybindings.matches(Action::HalfPageUp, pressed)
-                    || keybindings.matches(Action::PageDown, pressed)
-                    || keybindings.matches(Action::PageUp, pressed))
-                    && let Some(VerticalStep::Lines(delta)) =
-                        keybindings.vertical_step(pressed, viewport_height)
-                {
-                    state.move_by(delta as isize, init_ref, &current_list, scroll);
-                    bubble = Bubble::Stop;
-                    return;
-                }
-                if pressed == key!(backspace) {
-                    let mut next = state.query.clone();
-                    if next.pop().is_some() {
+                match apply_text_input(&state.query, pressed) {
+                    TextInput::Changed(next) => {
                         let next_list =
                             build_list(&pool_for_keys, &next, &state.expanded_refs, pane_width);
                         state.apply_query(
@@ -398,45 +391,57 @@ pub(super) fn use_picker_navigation(
                             top_line,
                             scroll,
                         );
+                        bubble = Bubble::Stop;
+                        return;
                     }
-                    bubble = Bubble::Stop;
-                    return;
+                    TextInput::Consumed => {
+                        bubble = Bubble::Stop;
+                        return;
+                    }
+                    TextInput::Ignored => {}
                 }
-                if let Some(ch) = plain_character(pressed) {
-                    let mut next = state.query.clone();
-                    next.push(ch);
-                    let next_list =
-                        build_list(&pool_for_keys, &next, &state.expanded_refs, pane_width);
-                    state.apply_query(next, init_ref, &current_list, next_list, top_line, scroll);
+                if (keybindings.matches(Action::HalfPageDown, pressed)
+                    || keybindings.matches(Action::HalfPageUp, pressed)
+                    || keybindings.matches(Action::PageDown, pressed)
+                    || keybindings.matches(Action::PageUp, pressed))
+                    && let Some(VerticalStep::Lines(delta)) =
+                        keybindings.vertical_step(pressed, viewport_height)
+                {
+                    state.move_by(delta as isize, init_ref, &current_list, scroll);
                     bubble = Bubble::Stop;
                 }
                 return;
             }
 
+            let search_open = state.mode != SearchMode::Closed;
             match pressed {
                 k if keybindings.matches(Action::Search, k) => {
                     state.open_search(init_ref, &current_list, top_line);
                     bubble = Bubble::Stop;
                 }
                 k if keybindings.matches(Action::ToggleScope, k) => {
-                    state.toggle_scope(init_ref, &current_list);
+                    if !search_open {
+                        state.toggle_scope(init_ref, &current_list);
+                    }
                     bubble = Bubble::Stop;
                 }
                 k if keybindings.matches(Action::ToggleSpotlight, k) => {
-                    let index = state.active_index(init_ref, &current_list);
-                    if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
-                        && let Some(commit_index) =
-                            pool_for_keys.browse.iter().position(|c| &c.hash == hash)
-                    {
-                        state.toggle_pinned_spotlight(
-                            SpotlightTarget {
-                                commit_index,
-                                lane: None,
-                            },
-                            hash,
-                            &graph_for_keys,
-                            &pool_for_keys.browse,
-                        );
+                    if !search_open {
+                        let index = state.active_index(init_ref, &current_list);
+                        if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
+                            && let Some(commit_index) =
+                                pool_for_keys.browse.iter().position(|c| &c.hash == hash)
+                        {
+                            state.toggle_pinned_spotlight(
+                                SpotlightTarget {
+                                    commit_index,
+                                    lane: None,
+                                },
+                                hash,
+                                &graph_for_keys,
+                                &pool_for_keys.browse,
+                            );
+                        }
                     }
                     bubble = Bubble::Stop;
                 }
@@ -462,8 +467,8 @@ pub(super) fn use_picker_navigation(
                     bubble = Bubble::Stop;
                 }
                 k if keybindings.matches(Action::JumpParent, k) => {
-                    state.hovered_graph = None;
-                    if state.query.trim().is_empty() {
+                    if !search_open && state.query.trim().is_empty() {
+                        state.hovered_graph = None;
                         let current = state.active_index(init_ref, &current_list);
                         if let Some((target_candidate, target_rev)) = state.jump.jump_to_parent(
                             current_list.candidates.get(current),
@@ -480,26 +485,29 @@ pub(super) fn use_picker_navigation(
                     bubble = Bubble::Stop;
                 }
                 k if keybindings.matches(Action::JumpBack, k) => {
-                    state.hovered_graph = None;
-                    if let Some((candidate, rev)) = state.jump.jump_back(&current_list, scroll) {
-                        if let Some(candidate) = candidate {
-                            state.selected = candidate;
+                    if !search_open {
+                        state.hovered_graph = None;
+                        if let Some((candidate, rev)) = state.jump.jump_back(&current_list, scroll)
+                        {
+                            if let Some(candidate) = candidate {
+                                state.selected = candidate;
+                            }
+                            state.browse_anchor = Some(rev);
                         }
-                        state.browse_anchor = Some(rev);
                     }
                     bubble = Bubble::Stop;
                 }
                 k if k == key!(esc) => {
                     if state.jump.cancel_pending() {
                         bubble = Bubble::Stop;
-                    } else if !state.query.is_empty() {
+                    } else if !state.expanded_refs.is_empty() {
+                        state.expanded_refs.clear();
+                        bubble = Bubble::Stop;
+                    } else if search_open {
                         state.close_search(
                             build_list(&pool_for_keys, "", &state.expanded_refs, pane_width),
                             scroll,
                         );
-                        bubble = Bubble::Stop;
-                    } else if !state.expanded_refs.is_empty() {
-                        state.expanded_refs.clear();
                         bubble = Bubble::Stop;
                     } else if state.pinned_spotlight.is_some() || state.hovered_graph.is_some() {
                         state.pinned_spotlight = None;
@@ -688,15 +696,4 @@ pub(super) fn use_picker_navigation(
         });
 
     (key_listeners, mouse_listeners)
-}
-
-fn plain_character(pressed: KeyCombination) -> Option<char> {
-    let forbidden = KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER;
-    if pressed.modifiers.intersects(forbidden) {
-        return None;
-    }
-    match pressed.codes {
-        OneToThree::One(KeyCode::Char(character)) => Some(character),
-        _ => None,
-    }
 }

@@ -2,8 +2,10 @@
 
 use std::rc::Rc;
 
+use super::SearchMode;
 use crate::CommitScope;
 use crate::components::pill::{Pill, PillProps, PillSegment};
+use crate::components::search_bar::{SearchBar, SearchBarProps, SearchPill, SearchPillProps};
 use crate::theme::Theme;
 use loom::{
     Basis, Column, ColumnProps, Gap, GapProps, Layout, Node as LoomNode, Row, RowProps, Text,
@@ -15,18 +17,19 @@ fn cell_width(text: &str) -> u16 {
 }
 
 pub(super) fn header(
-    query: Option<&str>,
+    mode: SearchMode,
+    query: &str,
     scope: (CommitScope, u16),
     theme: &Theme,
     toggle_scope: impl Fn() + 'static,
     toggle_search: impl Fn() + 'static,
+    focus_search: impl Fn() + 'static,
 ) -> LoomNode {
-    let searching = query.is_some();
-    let top = top_bar(searching, scope, theme, toggle_scope, toggle_search);
-    let Some(query) = query else {
+    let open = mode != SearchMode::Closed;
+    let top = top_bar(open, scope, theme, toggle_scope, toggle_search);
+    if !open {
         return top;
-    };
-    let input = search_bar(query, theme);
+    }
     rsx! {
         Column {
             key: 0u32,
@@ -38,7 +41,14 @@ pub(super) fn header(
             },
             ..,
             { top }
-            { input }
+            SearchBar {
+                key: 1u32,
+                text: Rc::from(query),
+                hint: "Search revisions…",
+                editing: mode == SearchMode::Editing,
+                status: None,
+                on_click: Some(Rc::new(focus_search)),
+            }
         }
     }
 }
@@ -71,14 +81,14 @@ fn scope_action(
 }
 
 fn top_bar(
-    searching: bool,
+    open: bool,
     (scope, width): (CommitScope, u16),
     theme: &Theme,
     toggle_scope: impl Fn() + 'static,
     toggle_search: impl Fn() + 'static,
 ) -> LoomNode {
     let base = theme.normal;
-    let show_scope = !searching && (width == 0 || width >= 36);
+    let show_scope = !open && (width == 0 || width >= 36);
     let scope_node = scope_action(show_scope, scope, theme, toggle_scope);
     let scope_gap = if show_scope {
         rsx! {
@@ -94,23 +104,6 @@ fn top_bar(
         }
     } else {
         LoomNode::Empty
-    };
-    let (action_key, action_label) = if searching {
-        ("Esc ", "close")
-    } else {
-        ("/ ", "search")
-    };
-    let action_segments: Rc<[PillSegment]> = Rc::from([
-        PillSegment::new(action_key, theme.change.modified),
-        PillSegment::new(action_label, theme.tree.name),
-    ]);
-    let action_pill = rsx! {
-        Pill {
-            key: 4u32,
-            segments: action_segments,
-            active: searching,
-            on_click: Some(Rc::new(toggle_search)),
-        }
     };
 
     rsx! {
@@ -146,53 +139,10 @@ fn top_bar(
             }
             { scope_node }
             { scope_gap }
-            { action_pill }
-        }
-    }
-}
-
-fn search_bar(query: &str, theme: &Theme) -> LoomNode {
-    let style = theme.normal.patch(theme.surface);
-    let prompt_style = style.fg(theme.tree.heading);
-    let (body_text, body_style): (Rc<str>, _) = if query.is_empty() {
-        (Rc::from("Search revisions…"), style.fg(theme.tree.count))
-    } else {
-        (Rc::from(query), style.fg(theme.tree.name))
-    };
-
-    rsx! {
-        Row {
-            key: 1u32,
-            layout: Layout {
-                basis: Basis::Length(1),
-                shrink: 0,
-                clip: true,
-                fill: Some(style),
-                ..Default::default()
-            },
-            ..,
-            Text {
-                key: 0u32,
-                text: Rc::from(" > "),
-                style: prompt_style,
-                layout: Layout {
-                    basis: Basis::Length(3),
-                    shrink: 0,
-                    ..Default::default()
-                },
-                ..
-            }
-            Text {
-                key: 1u32,
-                text: body_text,
-                style: body_style,
-                layout: Layout {
-                    grow: 1,
-                    shrink: 1,
-                    clip: true,
-                    ..Default::default()
-                },
-                ..
+            SearchPill {
+                key: 4u32,
+                open,
+                on_click: Some(Rc::new(toggle_search)),
             }
         }
     }

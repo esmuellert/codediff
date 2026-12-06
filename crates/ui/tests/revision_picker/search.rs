@@ -27,7 +27,11 @@ fn search_filters_into_compact_flat_list_without_pipes_and_treats_j_k_q_as_query
     // Click `[/] search` on the right side of header row 0 to open search.
     h.click(105, 0).force_draw();
     assert!(h.screen_line(0).ends_with("\u{e0b6}Esc close\u{e0b4}"));
-    assert!(h.screen_line(1).contains("> Search revisions…"));
+    assert!(
+        h.screen_line(1)
+            .starts_with(" \u{e0b6} \u{f422} ▏Search revisions…")
+    );
+    assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
     // Empty query keeps Browse Mode continuous graph visible below search bar.
     assert!(h.screen_line(2).contains("Working tree"));
     assert!(h.screen_line(3).chars().all(|ch| ch == '─'));
@@ -35,7 +39,8 @@ fn search_filters_into_compact_flat_list_without_pipes_and_treats_j_k_q_as_query
 
     // Type "v0.28" — distant commits #3 and #4 pack into rows 2 and 3 at 1-col left margin!
     press_text(&mut h, "v0.28");
-    assert_eq!(h.screen_line(1), " > v0.28");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28▏"));
+    assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
     let first_match = h.screen_line(2);
     let second_match = h.screen_line(3);
     assert!(
@@ -59,7 +64,8 @@ fn search_filters_into_compact_flat_list_without_pipes_and_treats_j_k_q_as_query
     }
     press_text(&mut h, "j k q");
     assert!(!h.exiting());
-    assert_eq!(h.screen_line(1), " > j k q");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} j k q▏"));
+    assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
     assert!(h.screen_line(2).contains("quick jump keys j k q in viewer"));
     assert!(h.screen_line(3).is_empty());
 }
@@ -167,16 +173,25 @@ fn cjk_query_backspace_enter_on_open_and_empty_no_matches_state() {
     // Search with CJK + emoji, Backspace emoji + one CJK char safely on char boundaries, then Enter.
     h.press(key!('/')).force_draw();
     press_text(&mut h, "搜索过滤🦀");
-    assert_eq!(h.screen_line(1), " > 搜索过滤🦀");
+    assert!(
+        h.screen_line(1)
+            .starts_with(" \u{e0b6} \u{f422} 搜索过滤🦀▏")
+    );
+    assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
     assert_eq!(h.screen_line(2), " No revisions match.");
 
     // Backspace deletes '🦀' (4-byte UTF-8), then '滤' (3-byte UTF-8) -> "搜索过" matches!
     h.press(key!(backspace)).force_draw();
-    assert_eq!(h.screen_line(1), " > 搜索过滤");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} 搜索过滤▏"));
     assert!(h.screen_line(2).contains("修复修订选择器搜索过滤"));
 
     h.press(key!(backspace)).force_draw();
-    assert_eq!(h.screen_line(1), " > 搜索过");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} 搜索过▏"));
+    // First Enter locks the query, second Enter confirms the selected revision.
+    h.press(key!(enter)).force_draw();
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} 搜索过 "));
+    assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
+    assert_eq!(*range_log.borrow(), RevisionRange::Worktree);
     h.press(key!(enter)).force_draw();
     assert_eq!(
         *range_log.borrow(),
@@ -187,9 +202,18 @@ fn cjk_query_backspace_enter_on_open_and_empty_no_matches_state() {
         }
     );
 
-    // Non-matching query renders " No revisions match." and Enter is a safe no-op.
+    // Re-enter editing, append non-matching suffix -> " No revisions match.", Enter locks cleanly.
+    h.press(key!('/')).force_draw();
     press_text(&mut h, "zzzz");
     assert_eq!(h.screen_line(2), " No revisions match.");
+    h.press(key!(enter)).force_draw();
+    assert!(
+        h.screen_line(1)
+            .starts_with(" \u{e0b6} \u{f422} 搜索过zzzz ")
+    );
+    assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
+    assert_eq!(h.screen_line(2), " No revisions match.");
+    // Second Enter on empty locked list is a safe no-op.
     h.press(key!(enter)).force_draw();
 }
 
@@ -262,12 +286,13 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
         h.press(combo);
     }
     h.force_draw().force_draw();
-    assert_eq!(h.screen_line(1), " > v0.28");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28▏"));
+    assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
     assert!(h.screen_line(2).starts_with(" \u{e0b6}v0.28.4\u{e0b4}"));
     assert!(h.screen_line(3).starts_with(" \u{e0b6}v0.28.3\u{e0b4}"));
     assert_eq!(h.style_at(0, 2).bg, cursor_bg);
 
-    // Burst 3: appending `".3"` + `Enter` in one batch selects/opens 89480e6 (v0.28.3)!
+    // Burst 3: appending `".3"` + `Enter` locks `"v0.28.3"`, then `Enter` opens 89480e6 (v0.28.3)!
     for ch in ".3".chars() {
         let combo =
             loom::crokey::KeyCombination::from(loom::crokey::crossterm::event::KeyCode::Char(ch));
@@ -275,7 +300,11 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
     }
     h.press(key!(enter));
     h.force_draw().force_draw();
-    assert_eq!(h.screen_line(1), " > v0.28.3");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28.3 "));
+    assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
+    assert_eq!(*range_log.borrow(), RevisionRange::Worktree);
+
+    h.press(key!(enter)).force_draw().force_draw();
     assert_eq!(
         *range_log.borrow(),
         RevisionRange::Range {
@@ -285,14 +314,16 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
         }
     );
 
-    // Burst 4: multiple Backspaces in a single batch (`".3"` removed -> back to `"v0.28"`),
-    // followed by `Down` + `Enter` in the same batch!
-    h.press(key!(backspace))
+    // Burst 4: `/` re-enters Editing, two Backspaces -> `"v0.28"`, `Down` + `Enter` (lock) + `Enter` (open)!
+    h.press(key!('/'))
+        .press(key!(backspace))
         .press(key!(backspace))
         .press(key!(down))
+        .press(key!(enter))
         .press(key!(enter));
     h.force_draw().force_draw();
-    assert_eq!(h.screen_line(1), " > v0.28");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28 "));
+    assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
     assert_eq!(h.style_at(0, 3).bg, cursor_bg);
     assert_eq!(
         *range_log.borrow(),
@@ -331,7 +362,8 @@ fn two_step_esc_exits_search_before_closing_picking_and_q_closes_without_exiting
     // Open search and type a query.
     h.press(key!('/')).force_draw();
     press_text(&mut h, "v0.28");
-    assert_eq!(h.screen_line(1), " > v0.28");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28▏"));
+    assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
     assert_eq!(*picking_log.borrow(), Some(PickerTarget::To));
 
     // First `Esc`: closes search and restores browse mode; keeps `picking` open.
@@ -488,7 +520,8 @@ fn scope_toggle_via_r_key_and_header_click_switches_smart_and_all_refs_with_fram
     // While typing in `/` search mode, `r` types `'r'` into query rather than toggling scope!
     h.press(key!('/')).force_draw();
     press_text(&mut h, "release");
-    assert_eq!(h.screen_line(1), " > release");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} release▏"));
+    assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
     assert!(h.screen_line(2).contains("stale release branch"));
     h.press(key!(esc)).force_draw();
     assert!(h.screen_line(0).contains("\u{e0b6}r all refs\u{e0b4}"));
@@ -593,7 +626,7 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
     );
 
     // 2. Searching by author (`lovelace`) finds commit #695 via full-repo `search_commits`, and
-    //    pressing Enter on that search-only commit applies its revision cleanly!
+    //    locking + pressing Enter on that search-only commit applies its revision cleanly!
     for _ in 0.."unmerged-experiment".len() {
         h.press(key!(backspace)).force_draw();
     }
@@ -604,6 +637,8 @@ fn slash_search_finds_distant_tags_branches_and_commits_outside_smart_scope_and_
         "expected full-repo author search result beyond page 1:\n{}",
         h.screen().join("\n")
     );
+    h.press(key!(enter)).force_draw();
+    assert_eq!(*range_log.borrow(), RevisionRange::Worktree);
     h.press(key!(enter)).force_draw();
     assert_eq!(
         *range_log.borrow(),
@@ -735,4 +770,127 @@ fn slash_search_with_real_vcs_preserves_commit_body_and_author_email_hits_withou
         "author email match from git log --author must survive into RevisionPicker:\n{}",
         h.screen().join("\n")
     );
+}
+
+#[test]
+fn two_step_search_locks_on_enter_navigates_with_j_k_re_edits_and_restores_on_esc() {
+    let range_log = Rc::new(RefCell::new(RevisionRange::Worktree));
+    let mut h = mount_picker(
+        PickerFixture {
+            commits: Rc::new(decorated_commits()),
+            worktree_files: Some(6),
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(PickerTarget::To),
+            theme: Theme::DARK,
+            branch_drawing: true,
+            range_log: Some(Rc::clone(&range_log)),
+            picking_log: None,
+        },
+        100,
+        10,
+    );
+
+    let cursor_bg = Theme::DARK.normal.patch(Theme::DARK.cursor_line).bg;
+    let accent = Theme::DARK
+        .border_focused
+        .fg
+        .unwrap_or(Theme::DARK.tree.heading);
+
+    // Move selection to commit #1 before opening search, and capture the browse screen.
+    h.press(key!(j)).press(key!(j)).force_draw();
+    let pre_search_row = selected_row_containing(&mut h, "restore native scrollbind")
+        .expect("expected commit #1 selected before search");
+    let pre_search_screen = h.screen();
+
+    // Enter Editing mode with `/` and type "v0.28".
+    h.press(key!('/')).force_draw();
+    assert!(
+        h.screen_line(1)
+            .starts_with(" \u{e0b6} \u{f422} ▏Search revisions…")
+    );
+    assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
+    assert_eq!(h.style_at(3, 1).fg, Some(accent));
+    assert_eq!(h.style_at(5, 1).fg, Some(accent));
+    press_text(&mut h, "v0.28");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28▏"));
+    assert_eq!(h.style_at(10, 1).fg, Some(accent));
+
+    // Pressing Enter on non-empty query locks it without confirming: range_log stays unchanged!
+    h.press(key!(enter)).force_draw();
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28 "));
+    assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
+    assert_eq!(h.style_at(3, 1).fg, Some(Theme::DARK.tree.count));
+    assert_eq!(*range_log.borrow(), RevisionRange::Worktree);
+    assert_eq!(h.style_at(0, 2).bg, cursor_bg);
+
+    // In Locked mode, `j` and `k` navigate the filtered list instead of mutating the query.
+    h.press(key!(j)).force_draw();
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28 "));
+    assert_eq!(h.style_at(0, 3).bg, cursor_bg);
+    h.press(key!(k)).force_draw();
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28 "));
+    assert_eq!(h.style_at(0, 2).bg, cursor_bg);
+
+    // Clicking row 1 on the SearchBar re-enters Editing mode while keeping the query and selection.
+    h.click(5, 1).force_draw();
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28▏"));
+    assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
+    assert_eq!(h.style_at(3, 1).fg, Some(accent));
+
+    // Ctrl+U clears the query in Editing mode, type a new query, lock with Enter, then open with Enter.
+    h.press(key!(ctrl - u)).force_draw();
+    assert!(
+        h.screen_line(1)
+            .starts_with(" \u{e0b6} \u{f422} ▏Search revisions…")
+    );
+    press_text(&mut h, "quick jump");
+    assert!(
+        h.screen_line(1)
+            .starts_with(" \u{e0b6} \u{f422} quick jump▏")
+    );
+    h.press(key!(enter)).force_draw();
+    assert!(
+        h.screen_line(1)
+            .starts_with(" \u{e0b6} \u{f422} quick jump ")
+    );
+    assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
+    assert_eq!(*range_log.borrow(), RevisionRange::Worktree);
+
+    // Re-enter Editing with `/`, delete word with Ctrl+W, type "v0.28.3", lock + open!
+    h.press(key!('/')).force_draw();
+    assert!(
+        h.screen_line(1)
+            .starts_with(" \u{e0b6} \u{f422} quick jump▏")
+    );
+    h.press(key!(ctrl - w)).force_draw();
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} quick ▏"));
+    h.press(key!(ctrl - u)).force_draw();
+    press_text(&mut h, "v0.28.3");
+    h.press(key!(enter)).force_draw();
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28.3 "));
+    assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
+    assert_eq!(*range_log.borrow(), RevisionRange::Worktree);
+    h.press(key!(enter)).force_draw();
+    assert_eq!(
+        *range_log.borrow(),
+        RevisionRange::Range {
+            from: "fb0d76c".to_owned(),
+            to: "89480e6".to_owned(),
+            base: RangeBase::MergeBase
+        }
+    );
+
+    // Pressing Esc in Locked mode closes search and restores the exact pre-search browse selection and scroll!
+    h.press(key!(esc)).force_draw().force_draw();
+    assert_eq!(h.screen(), pre_search_screen);
+    assert_eq!(h.style_at(0, pre_search_row).bg, cursor_bg);
+
+    // Pressing Enter on an empty Editing query also closes search cleanly.
+    h.press(key!('/')).force_draw();
+    assert!(
+        h.screen_line(1)
+            .starts_with(" \u{e0b6} \u{f422} ▏Search revisions…")
+    );
+    h.press(key!(enter)).force_draw();
+    assert_eq!(h.screen(), pre_search_screen);
 }

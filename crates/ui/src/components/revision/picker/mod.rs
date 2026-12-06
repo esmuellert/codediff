@@ -39,6 +39,14 @@ use crate::{Commit, CommitScope};
 const SCROLLOFF: u32 = 3;
 const PREFETCH_MARGIN: usize = 100;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum SearchMode {
+    #[default]
+    Closed,
+    Editing,
+    Locked,
+}
+
 fn toggle_commit_scope(scope: CommitScope) -> CommitScope {
     match scope {
         CommitScope::Smart => CommitScope::All,
@@ -67,7 +75,7 @@ fn resolve_pinned_spotlight(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct PickerState {
     scope: CommitScope,
-    searching: bool,
+    mode: SearchMode,
     query: String,
     selected: usize,
     browse_anchor: Option<Rev>,
@@ -106,18 +114,20 @@ impl PickerState {
     fn open_search(&mut self, initial: Option<&Rev>, current_list: &RevisionList, top_line: u32) {
         self.jump.cancel_pending();
         self.hovered_graph = None;
-        let current = self.active_index(initial, current_list);
-        self.selected = current;
-        if self.browse_anchor.is_none() {
-            self.browse_anchor = current_list.candidates.get(current).cloned();
+        if self.mode == SearchMode::Closed {
+            let current = self.active_index(initial, current_list);
+            self.selected = current;
+            if self.browse_anchor.is_none() {
+                self.browse_anchor = current_list.candidates.get(current).cloned();
+            }
+            if self.saved_browse.is_none() {
+                self.saved_browse = Some(SavedBrowse {
+                    selected: current,
+                    scroll_offset: ScrollOffset { x: 0, y: top_line },
+                });
+            }
         }
-        if self.saved_browse.is_none() {
-            self.saved_browse = Some(SavedBrowse {
-                selected: current,
-                scroll_offset: ScrollOffset { x: 0, y: top_line },
-            });
-        }
-        self.searching = true;
+        self.mode = SearchMode::Editing;
     }
 
     fn close_search(&mut self, browse_list: RevisionList, scroll: ScrollHandle) {
@@ -130,7 +140,7 @@ impl PickerState {
             clamp_index(self.selected, browse_list.candidates.len())
         };
         let next_rev = browse_list.candidates.get(restored).cloned();
-        self.searching = false;
+        self.mode = SearchMode::Closed;
         self.query.clear();
         self.selected = restored;
         self.browse_anchor = next_rev;
@@ -333,7 +343,7 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
     let active_selected =
         anchor_index.unwrap_or_else(|| clamp_index(picker.selected, list.candidates.len()));
 
-    let spotlight_target = if filtering || picker.searching {
+    let spotlight_target = if filtering || picker.mode != SearchMode::Closed {
         None
     } else {
         picker
@@ -360,7 +370,11 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
         }
     });
     let (view, scroll) = use_scroll(scope, || ScrollOffset::ZERO);
-    let header_lines: u16 = if picker.searching { 2 } else { 1 };
+    let header_lines: u16 = if picker.mode != SearchMode::Closed {
+        2
+    } else {
+        1
+    };
     let viewport_lines = size.height.saturating_sub(header_lines);
     let top_line = view.clamped_offset().y;
     let visible_start = top_line.min(item_count.saturating_sub(1));
@@ -568,25 +582,33 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
     let list_for_header = Rc::clone(&list);
     let initial_for_header = initial;
     let header_node = header(
-        picker.searching.then_some(picker.query.as_str()),
+        picker.mode,
+        &picker.query,
         (picker.scope, size.width),
         theme,
         move || {
             set_picker.update(|state| {
-                if !state.searching {
+                if state.mode == SearchMode::Closed {
                     state.toggle_scope(initial_for_scope.as_ref(), &list_for_scope);
                 }
             });
         },
         move || {
             set_picker.update(|state| {
-                if state.searching {
+                if state.mode != SearchMode::Closed {
                     state.close_search(
                         build_list(&pool_for_header, "", &state.expanded_refs, size.width),
                         scroll,
                     );
                 } else {
                     state.open_search(initial_for_header.as_ref(), &list_for_header, top_line);
+                }
+            });
+        },
+        move || {
+            set_picker.update(|state| {
+                if state.mode != SearchMode::Closed {
+                    state.mode = SearchMode::Editing;
                 }
             });
         },

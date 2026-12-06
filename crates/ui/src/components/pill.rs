@@ -119,6 +119,36 @@ impl Pill {
         2u16.saturating_add(segments.into_iter().map(cell_width).sum::<u16>())
     }
 
+    pub fn paint_box(
+        paint: &mut Paint<'_>,
+        x: u16,
+        y: u16,
+        width: u16,
+        fill: PillFill,
+        fallback: Style,
+        background: Option<Color>,
+    ) -> Style {
+        let (cap_l, cap_r, cap_style, interior) =
+            if let Some((pill_rgb, bg_rgb)) = resolve_pill_rgb(fill, background) {
+                let pill_color = Color::from(pill_rgb);
+                let bg_color = Color::from(bg_rgb);
+                (
+                    "\u{e0b6}",
+                    "\u{e0b4}",
+                    Style::new().fg(pill_color).bg(bg_color),
+                    Style::new().bg(pill_color),
+                )
+            } else {
+                ("[", "]", fallback, fallback.fg(Color::Reset))
+            };
+        paint.set(x, y, cap_l, cap_style);
+        paint.set(x + width - 1, y, cap_r, cap_style);
+        for col in (x + 1)..(x + width - 1) {
+            paint.set(col, y, " ", interior);
+        }
+        interior
+    }
+
     pub fn paint<'a>(
         paint: &mut Paint<'_>,
         x: u16,
