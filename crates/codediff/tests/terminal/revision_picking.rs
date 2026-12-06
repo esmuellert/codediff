@@ -201,9 +201,8 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
             && s.contains("dirty.txt")
     });
     assert!(
-        initial.contains("⇄"),
-        "worktree should keep muted swap visible:
-{initial}"
+        initial.contains("\u{ebcb}"),
+        "worktree should keep muted swap visible:\n{initial}"
     );
 
     // 2. Press 'a' -> left picker opens, MUST NOT show Working tree row inside picker
@@ -250,9 +249,8 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
             && !s.contains("git log")
     });
     assert!(
-        against.contains("⇄"),
-        "WorkingTree(rev) should keep muted swap visible:
-{against}"
+        against.contains("\u{ebcb}"),
+        "WorkingTree(rev) should keep muted swap visible:\n{against}"
     );
 
     // 5. Press 'b' -> right picker opens WITH Working tree pinned at top; pick second v2 (HEAD)
@@ -275,7 +273,7 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
     });
     app.send(b"\r\r");
     let between = app.wait_for("between v0.1.0 and main", |s| {
-        s.contains("⇄") && s.contains("v0.1.0") && s.contains("\u{f418} main ▾")
+        s.contains("\u{ebcb}") && s.contains("v0.1.0") && s.contains("\u{f418} main ▾")
     });
     let header_before_swap = between.lines().next().unwrap_or_default().to_owned();
     assert!(
@@ -284,9 +282,9 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
         "expected v0.1.0 on left before swap: {header_before_swap}"
     );
 
-    // 6. Click '⇄' to swap endpoints
+    // 6. Click '\u{ebcb}' to swap endpoints
     let swap_col = header_before_swap
-        .split('⇄')
+        .split('\u{ebcb}')
         .next()
         .expect("swap button in header")
         .chars()
@@ -301,7 +299,7 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
             && h.find("\u{f418} main").unwrap() < h.find("v0.1.0").unwrap()
     });
     assert!(
-        swapped.contains("⇄"),
+        swapped.contains("\u{ebcb}"),
         "swapped Between should still show swap"
     );
 

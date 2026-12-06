@@ -151,7 +151,7 @@ fn worktree_renders_from_to_semantic_icons_repo_branch_and_muted_swap() {
         line.contains("\u{e0b6}\u{e5fe} Working tree ▾\u{e0b4}"),
         "{line:?}"
     );
-    assert!(line.contains("\u{e0b6}⇄ \u{e0b4}"), "{line:?}");
+    assert!(line.contains("\u{e0b6}\u{ebcb} \u{e0b4}"), "{line:?}");
     assert!(line.contains("codediff  \u{f418} main"), "{line:?}");
     assert!(
         col_of(&line, "codediff") > col_of(&line, "Working tree") + 10,
@@ -161,7 +161,7 @@ fn worktree_renders_from_to_semantic_icons_repo_branch_and_muted_swap() {
     let pill_bg = Theme::DARK.normal.patch(Theme::DARK.surface).bg;
     let icon_style = harness.style_at(col_of(&line, "\u{f418}"), 0);
     let label_style = harness.style_at(col_of(&line, "main"), 0);
-    let swap_style = harness.style_at(col_of(&line, "⇄"), 0);
+    let swap_style = harness.style_at(col_of(&line, "\u{ebcb}"), 0);
     let to_style = harness.style_at(col_of(&line, "\u{e0b6}to\u{e0b4}") + 1, 0);
     assert_eq!(harness.style_at(0, 0).bg, Theme::DARK.normal.bg);
     assert_eq!(icon_style.bg, pill_bg);
@@ -194,8 +194,8 @@ fn between_and_merge_base_render_tag_and_commit_icons_and_swap() {
         before.contains("\u{e0b6}\u{f417} deadbee ▾\u{e0b4}"),
         "{before:?}"
     );
-    assert!(before.contains(" \u{e0b6}⇄ \u{e0b4}"), "{before:?}");
-    harness.click(col_of(&before, "⇄"), 0);
+    assert!(before.contains(" \u{e0b6}\u{ebcb} \u{e0b4}"), "{before:?}");
+    harness.click(col_of(&before, "\u{ebcb}"), 0);
     support::fake_services::wait_pool(&pool, &mut harness);
     let after = harness.screen_line(0);
     assert!(
@@ -226,10 +226,13 @@ fn between_and_merge_base_render_tag_and_commit_icons_and_swap() {
         mb_line.contains("\u{e0b6}\u{f418} main ▾\u{e0b4}"),
         "{mb_line:?}"
     );
-    assert!(mb_line.contains(" \u{e0b6}⇄ \u{e0b4}"), "{mb_line:?}");
+    assert!(
+        mb_line.contains(" \u{e0b6}\u{ebcb} \u{e0b4}"),
+        "{mb_line:?}"
+    );
 
     // Clicking swap preserves MergeBase.
-    merge_base.click(col_of(&mb_line, "⇄"), 0);
+    merge_base.click(col_of(&mb_line, "\u{ebcb}"), 0);
     support::fake_services::wait_pool(&mb_pool, &mut merge_base);
     let mb_swapped = merge_base.screen_line(0);
     assert!(
@@ -290,7 +293,7 @@ fn clicking_to_toggles_direct_and_merge_base_and_is_disabled_on_worktree() {
         "{wt_mb:?}"
     );
     // Muted swap does nothing on WorkingTree.
-    wt_h.click(col_of(&wt_mb, "⇄"), 0);
+    wt_h.click(col_of(&wt_mb, "\u{ebcb}"), 0);
     support::fake_services::wait_pool(&wt_pool, &mut wt_h);
     assert!(
         wt_h.screen_line(0).contains("Working tree"),
@@ -336,7 +339,7 @@ fn from_commit_mode_toggle_is_stateless_and_expands_commit_to_parent_range() {
         commit_line.contains("\u{e0b6}\u{f417} 6152138  feat: revision header ▾\u{e0b4}"),
         "{commit_line:?}"
     );
-    assert!(!commit_line.contains("⇄"), "{commit_line:?}");
+    assert!(!commit_line.contains("\u{ebcb}"), "{commit_line:?}");
     assert_eq!(
         harness.style_at(col_of(&commit_line, "6152138"), 0).fg,
         Some(accent),
