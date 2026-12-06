@@ -28,12 +28,13 @@ pub(super) fn screen_text(output: &Arc<Mutex<Output>>, rows: u16, cols: u16) -> 
         .expect("nothing else holds the lock")
         .bytes
         .clone();
+    let end = super::pty::committed_len(&bytes);
     let mut screen = vt100::Parser::new(
         NonZero::new(rows).expect("non-zero rows"),
         NonZero::new(cols).expect("non-zero cols"),
         0,
     );
-    screen.process(&bytes);
+    screen.process(&bytes[..end]);
     screen.screen().contents()
 }
 

@@ -115,6 +115,11 @@ fn run_app_steps(
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "");
     command.env("COLORFGBG", "0;0");
+    command.env_remove("TERM_PROGRAM");
+    command.env_remove("WT_SESSION");
+    command.env_remove("KONSOLE_VERSION");
+    command.env_remove("VTE_VERSION");
+    command.env_remove("NO_COLOR");
 
     let mut child = pty.slave.spawn_command(command).expect("spawning codediff");
     drop(pty.slave);
@@ -200,12 +205,13 @@ fn wait_for_screen(output: &Arc<Mutex<Output>>, what: &str, ready: impl Fn(&str)
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let bytes = output.lock().expect("output lock").bytes.clone();
+        let end = super::pty::committed_len(&bytes);
         let mut screen = vt100::Parser::new(
             NonZero::new(HEIGHT).expect("non-zero height"),
             NonZero::new(COLS).expect("non-zero cols"),
             0,
         );
-        screen.process(&bytes);
+        screen.process(&bytes[..end]);
         let contents = screen.screen().contents();
         if ready(&contents) {
             return;

@@ -5,6 +5,40 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
+/// DEC Mode 2026 Synchronized Output start and end markers.
+const SYNC_START: &[u8] = b"\x1b[?2026h";
+const SYNC_END: &[u8] = b"\x1b[?2026l";
+
+/// Returns the byte prefix length excluding any trailing unclosed DEC Mode 2026
+/// synchronized update and any trailing proper prefix of [`SYNC_START`].
+pub fn committed_len(bytes: &[u8]) -> usize {
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(SYNC_START) {
+            let search_from = i + SYNC_START.len();
+            let Some(rel_end) = bytes[search_from..]
+                .windows(SYNC_END.len())
+                .position(|w| w == SYNC_END)
+            else {
+                return i;
+            };
+            i = search_from + rel_end + SYNC_END.len();
+        } else {
+            i += 1;
+        }
+    }
+
+    // Hold back a trailing proper prefix of SYNC_START so incremental readers
+    // never split SYNC_START across two committed_len slices.
+    let max_prefix = bytes.len().min(SYNC_START.len() - 1);
+    for len in (1..=max_prefix).rev() {
+        if bytes[bytes.len() - len..] == SYNC_START[..len] {
+            return bytes.len() - len;
+        }
+    }
+    bytes.len()
+}
+
 /// Everything the child has written, and when it last wrote.
 #[derive(Default)]
 pub struct Output {
@@ -132,4 +166,54 @@ pub fn on_a_terminal(args: &[&str], cwd: Option<&PathBuf>, keys: &[u8]) -> (Stri
 
     drop(pty.master);
     (written(collector, &output), status.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SYNC_END, SYNC_START, committed_len};
+
+    #[test]
+    fn committed_len_handles_plain_complete_partial_and_incremental_frames() {
+        // Plain non-TUI output passes through in full.
+        assert_eq!(committed_len(b"hello world"), 11);
+
+        // Trailing proper prefix of SYNC_START is held back.
+        let mut with_prefix = b"hello".to_vec();
+        with_prefix.extend_from_slice(b"\x1b[?20");
+        assert_eq!(committed_len(&with_prefix), 5);
+
+        // Complete synchronized frame passes through in full.
+        let mut one_frame = Vec::new();
+        one_frame.extend_from_slice(SYNC_START);
+        one_frame.extend_from_slice(b"hello");
+        one_frame.extend_from_slice(SYNC_END);
+        assert_eq!(committed_len(&one_frame), one_frame.len());
+
+        // Two frames where the second is half-written stops right before frame 2.
+        let mut two_frames = one_frame.clone();
+        let frame1_end = two_frames.len();
+        two_frames.extend_from_slice(SYNC_START);
+        two_frames.extend_from_slice(b"f2_partial");
+        assert_eq!(committed_len(&two_frames), frame1_end);
+
+        // Incremental slicing across a split SYNC_START and frame body.
+        let mut stream = Vec::new();
+        let mut processed = 0;
+
+        stream.extend_from_slice(b"pre\x1b[?20");
+        let safe = committed_len(&stream);
+        assert_eq!(&stream[processed..safe], b"pre");
+        processed = safe;
+
+        stream.extend_from_slice(b"26hpartial");
+        let safe = committed_len(&stream);
+        assert_eq!(safe, processed);
+
+        stream.extend_from_slice(SYNC_END);
+        let safe = committed_len(&stream);
+        assert_eq!(
+            &stream[processed..safe],
+            [SYNC_START, b"partial", SYNC_END].concat().as_slice()
+        );
+    }
 }
