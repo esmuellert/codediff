@@ -4,17 +4,14 @@ use std::rc::Rc;
 
 use file_types::{File, ViewerMode};
 use loom::{
-    Bubble, Column, ColumnProps, Layout, Listeners, Node, Scope, component, crokey::key, rsx,
-    use_effect, use_exit, use_memo, use_state,
+    Basis, Bubble, Column, ColumnProps, Layout, Listeners, Node, Scope, component, crokey::key,
+    rsx, use_effect, use_exit, use_memo, use_state,
 };
 
 use super::context::{Context, DirectorySelection, Ui, UiProps};
 use super::diff_viewer::{DiffViewer, DiffViewerProps};
 use super::explorer::Explorer;
-use super::revision::{
-    CommitInspector, CommitInspectorProps, InspectedRev, PickerTarget, RevisionHeader,
-    RevisionPicker, RevisionPickerProps,
-};
+use super::revision::{PickerTarget, RevisionBrowser, RevisionBrowserProps, RevisionHeader};
 use super::split::{Split, SplitProps};
 use crate::RevisionRange;
 use crate::keybindings::{Action, KeyMap};
@@ -47,7 +44,6 @@ pub fn App(
     let (file, set_file) = use_state(scope, || None::<Rc<File>>);
     let (directory, set_directory) = use_state(scope, || None::<Rc<DirectorySelection>>);
     let (picking, set_picking) = use_state(scope, || None::<PickerTarget>);
-    let (inspected, set_inspected) = use_state(scope, || None::<InspectedRev>);
     let (viewer_mode, set_viewer_mode) = use_state(scope, || match config.ui.viewer_mode {
         config::ViewerMode::SideBySide => ViewerMode::SideBySide,
         config::ViewerMode::Inline => ViewerMode::Inline,
@@ -64,11 +60,6 @@ pub fn App(
         config::GraphStyle::Advanced => true,
         config::GraphStyle::Native => false,
     });
-    use_effect(scope, picking.is_none(), move || {
-        if picking.is_none() {
-            set_inspected.set(None);
-        }
-    });
     let vcs_for_prefetch = Rc::clone(vcs);
     use_effect(scope, (), move || {
         vcs_for_prefetch.prefetch_commits();
@@ -77,11 +68,6 @@ pub fn App(
     let exit = use_exit(scope);
     let (explorer_width, set_explorer_width) = use_state(scope, || config.ui.explorer_width);
     let (inspector_width, set_inspector_width) = use_state(scope, || config.ui.inspector_width);
-    let (sidebar_size, set_sidebar_size) = if picking.is_some() {
-        (inspector_width, set_inspector_width)
-    } else {
-        (explorer_width, set_explorer_width)
-    };
     let keybindings_for_keys = Rc::clone(keybindings);
     let revision_range_for_keys = revision_range.clone();
 
@@ -137,35 +123,36 @@ pub fn App(
         Bubble::Continue
     });
 
-    let content = match picking {
-        Some(side) => {
-            rsx! { RevisionPicker { key: side as u32, on_highlight: Some(set_inspected) } }
-        }
-        None => rsx! { DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap } },
-    };
-    let sidebar = rsx! {
+    let review = rsx! {
         Column {
-            layout: Layout { grow: 1, ..Default::default() },
-            ..,
-            Column {
-                layout: Layout {
-                    grow: u16::from(picking.is_none()),
-                    basis: if picking.is_none() {
-                        loom::Basis::Length(0)
-                    } else {
-                        loom::Basis::Auto
-                    },
-                    hidden: picking.is_some(),
-                    ..Default::default()
+            layout: Layout {
+                grow: u16::from(picking.is_none()),
+                basis: if picking.is_none() {
+                    Basis::Length(0)
+                } else {
+                    Basis::Auto
                 },
-                ..,
+                hidden: picking.is_some(),
+                ..Default::default()
+            },
+            ..,
+            Split {
+                size: explorer_width,
+                set_size: set_explorer_width,
                 Explorer {}
-            }
-            {
-                picking.is_some().then(|| rsx! { CommitInspector { selection: inspected } })
+                DiffViewer { viewer_mode, set_viewer_mode, wrap, set_wrap }
             }
         }
     };
+    let browser = picking.map_or(Node::Empty, |target| {
+        rsx! {
+            RevisionBrowser {
+                target,
+                size: inspector_width,
+                set_size: set_inspector_width,
+            }
+        }
+    });
 
     rsx! {
         Ui {
@@ -193,12 +180,8 @@ pub fn App(
                 layout: Layout { grow: 1, ..Default::default() },
                 ..,
                 RevisionHeader {}
-                Split {
-                    size: sidebar_size,
-                    set_size: set_sidebar_size,
-                    { sidebar }
-                    { content }
-                }
+                { review }
+                { browser }
             }
         }
     }

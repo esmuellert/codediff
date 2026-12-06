@@ -9,10 +9,11 @@ pub use header::{RevisionHeader, RevisionHeaderProps};
 pub use inspector::{CommitInspector, CommitInspectorProps};
 pub use picker::{RevisionPicker, RevisionPickerProps};
 
-use crate::{RangeBase, RevisionRange};
 use file_types::{CommitHash, Rev};
+use loom::{Node, Scope, SetState, component, rsx, use_state};
 
-use crate::Commit;
+use super::split::{Split, SplitProps};
+use crate::{Commit, RangeBase, RevisionRange};
 
 /// Which header slot `RevisionPicker` is currently choosing for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,11 +23,25 @@ pub enum PickerTarget {
     Commit,
 }
 
-/// Which item the revision picker is currently highlighting for inspection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InspectedRev {
-    Worktree,
-    Commit(Box<Commit>),
+/// Two-pane revision browser pairing [`CommitInspector`] on the left with
+/// [`RevisionPicker`] on the right.
+#[component]
+pub fn RevisionBrowser(
+    scope: &mut Scope,
+    target: PickerTarget,
+    size: u16,
+    set_size: SetState<u16>,
+) -> Node {
+    let (highlighted, set_highlighted) = use_state(scope, || None::<Rev>);
+
+    rsx! {
+        Split {
+            size: *size,
+            set_size: *set_size,
+            CommitInspector { rev: highlighted }
+            RevisionPicker { key: *target as u32, on_highlight: Some(set_highlighted) }
+        }
+    }
 }
 
 /// Revision names needed to resolve `HEAD` and the active revisions of `range`.

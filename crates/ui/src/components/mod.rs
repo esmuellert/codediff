@@ -18,7 +18,7 @@ pub use diff_viewer::{
 pub use explorer::{Explorer, ExplorerProps, letter};
 pub use pill::{Pill, PillFill, PillProps, PillSegment};
 pub use revision::{
-    CommitInspector, CommitInspectorProps, InspectedRev, PickerTarget, RevisionHeader,
-    RevisionHeaderProps, RevisionPicker, RevisionPickerProps,
+    CommitInspector, CommitInspectorProps, PickerTarget, RevisionBrowser, RevisionBrowserProps,
+    RevisionHeader, RevisionHeaderProps, RevisionPicker, RevisionPickerProps,
 };
 pub use split::{Split, SplitProps};

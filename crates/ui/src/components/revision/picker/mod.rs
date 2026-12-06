@@ -32,7 +32,7 @@ use self::navigation::JumpHistory;
 use self::navigation::{PickerViewport, use_picker_navigation};
 use self::worktree::{WorktreeEntry, WorktreeEntryProps, use_worktree_summary};
 use crate::components::context::Ui;
-use crate::components::revision::{InspectedRev, PickerTarget, initial_for_target};
+use crate::components::revision::{PickerTarget, initial_for_target};
 use crate::services::VcsService;
 use crate::{Commit, CommitScope};
 
@@ -244,10 +244,7 @@ fn clamp_index(index: usize, len: usize) -> usize {
 }
 
 #[component]
-pub fn RevisionPicker(
-    scope: &mut Scope,
-    on_highlight: Option<SetState<Option<InspectedRev>>>,
-) -> LoomNode {
+pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Rev>>>) -> LoomNode {
     let ctx = use_context::<Ui>(scope);
     let theme = &ctx.theme;
     let base = theme.normal;
@@ -370,13 +367,8 @@ pub fn RevisionPicker(
     let visible_count = u32::from(size.height).saturating_add(4);
 
     let highlighted = match list.candidates.get(active_selected) {
-        Some(Rev::Worktree) => Some(InspectedRev::Worktree),
-        Some(Rev::Commit(hash)) => list
-            .commits
-            .iter()
-            .find(|c| &c.hash == hash)
-            .cloned()
-            .map(|c| InspectedRev::Commit(Box::new(c))),
+        Some(Rev::Worktree) => Some(Rev::Worktree),
+        Some(Rev::Commit(hash)) => Some(Rev::Commit(hash.clone())),
         _ => None,
     };
     let on_highlight_cb = *on_highlight;

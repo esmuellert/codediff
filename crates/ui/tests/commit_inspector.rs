@@ -4,13 +4,11 @@ use std::process::Command;
 use std::rc::Rc;
 
 use crokey::key;
-use file_types::{CommitHash, File, RepoPath, Revs, Stats};
+use file_types::{CommitHash, File, RepoPath, Rev, Revs, Stats};
 use loom::testing::Harness;
 use loom::{Node, Scope, component, rsx, use_memo, use_state};
 use ratatui::style::Modifier;
-use ui::components::{
-    App, AppProps, CommitInspector, CommitInspectorProps, Context, InspectedRev, Ui, UiProps,
-};
+use ui::components::{App, AppProps, CommitInspector, CommitInspectorProps, Context, Ui, UiProps};
 use ui::services::{DiffService, SyntaxService, VcsService, WatcherService, WorkPool};
 use ui::{Commit, KeyMap, RevisionRange, Theme};
 
@@ -45,7 +43,7 @@ fn InspectorHost(
     rsx! {
         Ui {
             value: ctx,
-            CommitInspector { selection: Some(InspectedRev::Commit(Box::new(commit.clone()))) }
+            CommitInspector { rev: Some(Rev::Commit(commit.hash.clone())) }
         }
     }
 }

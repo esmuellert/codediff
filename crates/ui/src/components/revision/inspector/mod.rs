@@ -6,7 +6,7 @@ mod metadata;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use file_types::{CommitHash, File};
+use file_types::{File, Rev};
 use loom::{
     Basis, Bubble, Column, ColumnProps, Divider, DividerProps, Edges, Layout, Listeners,
     Node as LoomNode, Row, RowProps, Scope, Scroll, ScrollOffset, ScrollProps, Text, TextProps,
@@ -15,7 +15,6 @@ use loom::{
 
 use self::message::{MessageEntry, MessageEntryProps, MessageLine};
 use self::metadata::{MetadataEntry, MetadataEntryProps, MetadataField, RefField};
-use super::InspectedRev;
 use crate::components::context::{Ui, directory_key};
 use crate::components::explorer::build::{Node as ExplorerNode, grouped_list, grouped_tree};
 use crate::components::explorer::entry::{Entry, EntryProps};
@@ -33,23 +32,32 @@ enum InspectorItem {
 }
 
 #[component]
-pub fn CommitInspector(scope: &mut Scope, selection: Option<InspectedRev>) -> LoomNode {
+pub fn CommitInspector(scope: &mut Scope, rev: Option<Rev>) -> LoomNode {
     let ctx = use_context::<Ui>(scope);
     let theme = *ctx.theme;
     let base = theme.normal;
     let vcs = ctx.vcs.as_ref().map(Rc::clone);
 
-    let commit_target = match selection {
-        Some(InspectedRev::Commit(commit)) => Some((**commit).clone()),
+    let commit_hash = match rev {
+        Some(Rev::Commit(hash)) => Some(hash.clone()),
         _ => None,
     };
-    let is_worktree = matches!(selection, Some(InspectedRev::Worktree));
+    let is_worktree = matches!(rev, Some(Rev::Worktree));
 
     let (detail, detail_error) = VcsService::use_commit_detail(
         scope,
         vcs.as_ref(),
         ctx.watcher.as_ref(),
-        commit_target.as_ref().map(|c| c.hash.clone()),
+        commit_hash.clone(),
+    );
+    let resolved_commits = VcsService::use_resolved_commits(
+        scope,
+        vcs.as_ref(),
+        ctx.watcher.as_ref(),
+        commit_hash
+            .as_ref()
+            .map(|h| vec![h.as_str().to_owned()])
+            .unwrap_or_default(),
     );
     let worktree_files =
         VcsService::use_worktree_files(scope, vcs.as_ref(), ctx.watcher.as_ref(), is_worktree);
@@ -64,10 +72,7 @@ pub fn CommitInspector(scope: &mut Scope, selection: Option<InspectedRev>) -> Lo
     let (node_ref, size) = use_measure(scope);
     let (view, scroll) = use_scroll(scope, || ScrollOffset::ZERO);
 
-    let selection_key: Option<Option<CommitHash>> = selection.as_ref().map(|s| match s {
-        InspectedRev::Worktree => None,
-        InspectedRev::Commit(commit) => Some(commit.hash.clone()),
-    });
+    let selection_key = rev.clone();
     use_effect(scope, selection_key, move || {
         scroll.scroll_y_to_start();
         set_refs_expanded.set(false);
@@ -108,17 +113,16 @@ pub fn CommitInspector(scope: &mut Scope, selection: Option<InspectedRev>) -> Lo
     );
 
     let inner_width = size.width;
-    let active_commit = match selection {
-        Some(InspectedRev::Commit(commit)) => Some(
-            detail
-                .as_ref()
-                .map_or_else(|| (**commit).clone(), |d| d.commit.clone()),
-        ),
-        _ => None,
-    };
+    let has_commit = commit_hash.is_some();
+    let active_commit = detail.as_ref().map(|d| d.commit.clone()).or_else(|| {
+        commit_hash
+            .as_ref()
+            .and_then(|h| crate::find_commit(h.as_str(), &resolved_commits).cloned())
+    });
     let items = use_memo(
         scope,
         (
+            has_commit,
             is_worktree,
             active_commit.clone(),
             detail.as_ref().map(|d| Rc::as_ptr(d) as usize),
@@ -156,6 +160,18 @@ pub fn CommitInspector(scope: &mut Scope, selection: Option<InspectedRev>) -> Lo
                     }
                     out.push(InspectorItem::Divider);
                     push_file_items(&mut out, files_loaded, detail_error.as_deref(), &nodes);
+                } else if has_commit {
+                    if let Some(err) = detail_error.as_deref() {
+                        out.push(InspectorItem::Notice {
+                            text: format!(" Cannot inspect commit: {err}"),
+                            is_warning: true,
+                        });
+                    } else {
+                        out.push(InspectorItem::Notice {
+                            text: " Loading commit…".to_owned(),
+                            is_warning: false,
+                        });
+                    }
                 } else if is_worktree {
                     out.push(InspectorItem::WorktreeStatus);
                     out.push(InspectorItem::Divider);
