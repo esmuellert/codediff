@@ -1,4 +1,18 @@
-//! Terminal cell-width measurement, truncation, middle-ellipsis, and PR extraction.
+//! Terminal cell-width measurement, truncation, middle-ellipsis, hash/rev formatting, and PR extraction.
+
+/// Truncates a commit hash to the 7-character display prefix.
+pub(crate) fn short_hash(hash: &str) -> &str {
+    &hash[..hash.len().min(7)]
+}
+
+/// Shortens hex commit IDs (>= 12 chars) to 7 chars while leaving symbolic refs intact.
+pub(crate) fn display_rev(rev: &str) -> &str {
+    if rev.len() >= 12 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+        short_hash(rev)
+    } else {
+        rev
+    }
+}
 
 pub(crate) fn cell_width(text: &str) -> u16 {
     line_index::LineIndex::new(text, 1).width().0 as u16

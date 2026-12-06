@@ -677,3 +677,54 @@ fn resolves_old_tag_and_branch_beyond_first_five_hundred_commits() {
     );
     assert!(line.contains("codediff  \u{f418} main"), "{line:?}");
 }
+
+#[test]
+fn multiple_tags_pick_semver_via_shared_tag_priority() {
+    let commits = vec![
+        Commit {
+            hash: CommitHash::new("aaaa111"),
+            parents: Vec::new(),
+            current: true,
+            origin_head: false,
+            branches: vec!["main".to_owned()],
+            remotes: Vec::new(),
+            tags: Vec::new(),
+            subject: "feat: head".to_owned(),
+            author: "Alex".to_owned(),
+            date: "1h ago".to_owned(),
+            timestamp: 0,
+        },
+        Commit {
+            hash: CommitHash::new("bbbb222"),
+            parents: vec![CommitHash::new("aaaa111")],
+            current: false,
+            origin_head: false,
+            branches: Vec::new(),
+            remotes: Vec::new(),
+            tags: vec!["ci/build-1".to_owned(), "v1.2.0".to_owned()],
+            subject: "release: v1.2.0".to_owned(),
+            author: "Alex".to_owned(),
+            date: "1d ago".to_owned(),
+            timestamp: 0,
+        },
+    ];
+    let (mut harness, _pool) = mount_with_commits(
+        RevisionRange::Range {
+            from: "bbbb222".to_owned(),
+            to: "aaaa111".to_owned(),
+            base: RangeBase::Direct,
+        },
+        None,
+        commits,
+        110,
+    );
+    let line = harness.screen_line(0);
+    assert!(
+        line.contains("\u{e0b6}\u{f412} v1.2.0 ▾\u{e0b4}"),
+        "semver tag should win over ci/build-1: {line:?}"
+    );
+    assert!(
+        !line.contains("ci/build-1"),
+        "lower-priority tag should not be shown: {line:?}"
+    );
+}

@@ -4,26 +4,12 @@ use loom::Paint;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
-use super::text::{cell_width, extract_pr_and_subject, middle_ellipsis};
+use super::text::{cell_width, display_rev, extract_pr_and_subject, middle_ellipsis, short_hash};
 use crate::components::pill::{Pill, PillFill};
 use crate::theme::{Rgb, Theme, blend};
-use crate::{Commit, find_commit, head_commit};
+use crate::{Commit, RangeBase, RevisionRange, find_commit, head_commit};
 
 pub(crate) const ICON_BRANCH: &str = "\u{f418}";
-
-/// Truncates a commit hash to the 7-character display prefix.
-pub(crate) fn short_hash(hash: &str) -> &str {
-    &hash[..hash.len().min(7)]
-}
-
-/// Shortens hex commit IDs (>= 12 chars) to 7 chars while leaving symbolic refs intact.
-pub(crate) fn display_rev(rev: &str) -> &str {
-    if rev.len() >= 12 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
-        short_hash(rev)
-    } else {
-        rev
-    }
-}
 
 /// Returns the currently checked-out branch name, or its short hash when detached.
 pub(crate) fn current_branch(commits: &[Commit]) -> Option<String> {
@@ -42,40 +28,26 @@ pub(crate) struct RevBadge {
 }
 
 impl RevBadge {
+    fn from_capsule_type(capsule_type: CapsuleType, text: String, theme: &Theme) -> Self {
+        let (icon, color) = capsule_type.header_icon_and_color(theme);
+        Self { icon, color, text }
+    }
+
     fn from_commit(commit: &Commit, theme: &Theme) -> Self {
-        if let Some(branch) = commit.branches.first() {
-            return Self::branch(branch.clone(), theme);
-        }
-        if let Some(remote) = commit.remotes.first() {
-            return Self::branch(remote.clone(), theme);
-        }
-        if let Some(tag) = commit.tags.first() {
-            return Self::tag(tag.clone(), theme);
+        if let Some(capsule) = Capsule::from_commit(commit)
+            .into_iter()
+            .find(|c| !(commit.current && commit.branches.is_empty() && c.label == "HEAD"))
+        {
+            let label = match capsule.label.strip_prefix("⇅ ") {
+                Some(stripped) => stripped.to_owned(),
+                None => capsule.label,
+            };
+            return Self::from_capsule_type(capsule.capsule_type, label, theme);
         }
         if let (Some(pr), _) = extract_pr_and_subject(&commit.subject) {
-            return Self {
-                icon: concat!("\u{f407}", " "),
-                color: theme.code.keyword,
-                text: pr,
-            };
+            return Self::from_capsule_type(CapsuleType::Pr, pr, theme);
         }
         Self::commit(short_hash(commit.hash.as_str()).to_owned(), theme)
-    }
-
-    fn branch(text: String, theme: &Theme) -> Self {
-        Self {
-            icon: concat!("\u{f418}", " "),
-            color: theme.tree.directory,
-            text,
-        }
-    }
-
-    fn tag(text: String, theme: &Theme) -> Self {
-        Self {
-            icon: concat!("\u{f412}", " "),
-            color: theme.change.modified,
-            text,
-        }
     }
 
     fn commit(text: String, theme: &Theme) -> Self {
@@ -98,10 +70,10 @@ impl RevBadge {
         }
         if let Some(commit) = find_commit(rev, commits) {
             if commit.branches.iter().any(|b| b == rev) || commit.remotes.iter().any(|r| r == rev) {
-                return Self::branch(rev.to_owned(), theme);
+                return Self::from_capsule_type(CapsuleType::LocalBranch, rev.to_owned(), theme);
             }
             if commit.tags.iter().any(|t| t == rev) {
-                return Self::tag(rev.to_owned(), theme);
+                return Self::from_capsule_type(CapsuleType::Tag, rev.to_owned(), theme);
             }
             return Self::from_commit(commit, theme);
         }
@@ -125,80 +97,27 @@ impl RevBadge {
     }
 
     pub(crate) fn range_pair(
-        range: &crate::RevisionRange,
+        range: &RevisionRange,
         commits: &[Commit],
         theme: &Theme,
     ) -> (Self, Self, bool) {
         match range {
-            crate::RevisionRange::Worktree => {
-                (Self::head(commits, theme), Self::worktree(theme), false)
-            }
-            crate::RevisionRange::Staged(rev) => {
+            RevisionRange::Worktree => (Self::head(commits, theme), Self::worktree(theme), false),
+            RevisionRange::Staged(rev) => {
                 (Self::rev(rev, commits, theme), Self::index(theme), false)
             }
-            crate::RevisionRange::WorkingTree { from, base } => (
+            RevisionRange::WorkingTree { from, base } => (
                 Self::rev(from, commits, theme),
                 Self::worktree(theme),
-                *base == crate::RangeBase::MergeBase,
+                *base == RangeBase::MergeBase,
             ),
-            crate::RevisionRange::Range { from, to, base } => (
+            RevisionRange::Range { from, to, base } => (
                 Self::rev(from, commits, theme),
                 Self::rev(to, commits, theme),
-                *base == crate::RangeBase::MergeBase,
+                *base == RangeBase::MergeBase,
             ),
-            crate::RevisionRange::Commit(_) => unreachable!("commit mode handled separately"),
+            RevisionRange::Commit(_) => unreachable!("commit mode handled separately"),
         }
-    }
-
-    pub(crate) fn commit_badge(
-        rev: &str,
-        commits: &[Commit],
-        avail: u16,
-        mode_w: u16,
-        meta_w: u16,
-    ) -> (String, Option<String>, bool) {
-        let commit = find_commit(rev, commits);
-        let hash = commit
-            .map_or_else(|| display_rev(rev), |c| short_hash(c.hash.as_str()))
-            .to_owned();
-        let fixed_w = 1 + mode_w + 1 + Pill::width([concat!("\u{f417}", " "), &hash, " ▾"]) + 1;
-        let fit = |res: u16| (avail >= fixed_w + res + 12).then(|| avail - fixed_w - res - 2);
-        let (show_meta, budget) = if avail == 0 {
-            (meta_w > 0, Some(60))
-        } else if meta_w > 0 && avail >= fixed_w + 2 + meta_w {
-            (true, fit(2 + meta_w))
-        } else {
-            (false, fit(0))
-        };
-        let subject = commit
-            .map(|c| c.subject.as_str())
-            .filter(|s| !s.is_empty())
-            .zip(budget)
-            .map(|(s, b)| format!("  {}", super::text::truncate(s, b)));
-        (hash, subject, show_meta)
-    }
-
-    pub(crate) fn meta_items(
-        repo_name: Option<&str>,
-        commits: &[Commit],
-        theme: &Theme,
-    ) -> (Vec<(String, Color)>, u16) {
-        let repo = repo_name.filter(|n| !n.is_empty()).map(str::to_owned);
-        let branch = current_branch(commits).map(|b| {
-            format!(
-                "{}{ICON_BRANCH} {b}",
-                if repo.is_some() { "  " } else { "" }
-            )
-        });
-        let mut out = Vec::new();
-        let mut width = 0u16;
-        for (text, fg) in [(repo, theme.tree.previous), (branch, theme.tree.directory)] {
-            if let Some(text) = text {
-                width += cell_width(&text);
-                out.push((text, fg));
-            }
-        }
-        (out, width)
     }
 }
 
@@ -222,6 +141,17 @@ impl CapsuleType {
             self,
             Self::HeadBranch | Self::LocalBranch | Self::RemoteBranch
         )
+    }
+
+    pub(crate) fn header_icon_and_color(self, theme: &Theme) -> (&'static str, Color) {
+        match self {
+            Self::HeadBranch | Self::LocalBranch | Self::RemoteBranch => {
+                (concat!("\u{f418}", " "), theme.tree.directory)
+            }
+            Self::Tag => (concat!("\u{f412}", " "), theme.change.modified),
+            Self::Pr => (concat!("\u{f407}", " "), theme.code.keyword),
+            Self::Overflow => (concat!("\u{f417}", " "), theme.tree.count),
+        }
     }
 }
 

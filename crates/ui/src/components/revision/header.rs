@@ -9,12 +9,13 @@ use loom::{
 use ratatui::style::Color;
 
 use super::PickerTarget;
-use super::format::capsule::RevBadge;
-use super::format::text::cell_width;
-use crate::RevisionRange;
+use super::format::capsule::{ICON_BRANCH, RevBadge, current_branch};
+use super::format::text::{cell_width, display_rev, short_hash, truncate};
 use crate::components::context::{Context, Ui};
 use crate::components::pill::{Pill, PillProps, PillSegment};
 use crate::services::VcsService;
+use crate::theme::Theme;
+use crate::{Commit, RevisionRange, find_commit};
 
 fn pill(
     key: u32,
@@ -68,6 +69,57 @@ fn apply(
     })
 }
 
+fn meta_items(
+    repo_name: Option<&str>,
+    commits: &[Commit],
+    theme: &Theme,
+) -> (Vec<(String, Color)>, u16) {
+    let repo = repo_name.filter(|n| !n.is_empty()).map(str::to_owned);
+    let branch = current_branch(commits).map(|b| {
+        format!(
+            "{}{ICON_BRANCH} {b}",
+            if repo.is_some() { "  " } else { "" }
+        )
+    });
+    let mut out = Vec::new();
+    let mut width = 0u16;
+    for (text, fg) in [(repo, theme.tree.previous), (branch, theme.tree.directory)] {
+        if let Some(text) = text {
+            width += cell_width(&text);
+            out.push((text, fg));
+        }
+    }
+    (out, width)
+}
+
+fn fit_commit_badge(
+    rev: &str,
+    commits: &[Commit],
+    avail: u16,
+    mode_w: u16,
+    meta_w: u16,
+) -> (String, Option<String>, bool) {
+    let commit = find_commit(rev, commits);
+    let hash = commit
+        .map_or_else(|| display_rev(rev), |c| short_hash(c.hash.as_str()))
+        .to_owned();
+    let fixed_w = 1 + mode_w + 1 + Pill::width([concat!("\u{f417}", " "), &hash, " ▾"]) + 1;
+    let fit = |res: u16| (avail >= fixed_w + res + 12).then(|| avail - fixed_w - res - 2);
+    let (show_meta, budget) = if avail == 0 {
+        (meta_w > 0, Some(60))
+    } else if meta_w > 0 && avail >= fixed_w + 2 + meta_w {
+        (true, fit(2 + meta_w))
+    } else {
+        (false, fit(0))
+    };
+    let subject = commit
+        .map(|c| c.subject.as_str())
+        .filter(|s| !s.is_empty())
+        .zip(budget)
+        .map(|(s, b)| format!("  {}", truncate(s, b)));
+    (hash, subject, show_meta)
+}
+
 #[component]
 pub fn RevisionHeader(scope: &mut Scope) -> Node {
     let ctx = use_context::<Ui>(scope);
@@ -79,7 +131,7 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
         ctx.watcher.as_ref(),
         ctx.revision_range.revs(),
     );
-    let (meta, meta_w) = RevBadge::meta_items(ctx.repo_name.as_deref(), &commits, theme);
+    let (meta, meta_w) = meta_items(ctx.repo_name.as_deref(), &commits, theme);
     let (set_r, set_p) = (ctx.set_revision_range, ctx.set_picking);
 
     let (pills, show_meta) = if let RevisionRange::Commit(rev) = &ctx.revision_range {
@@ -91,8 +143,7 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
             false,
             apply(set_r, set_p, expanded, None),
         );
-        let (hash, subj, show_meta) =
-            RevBadge::commit_badge(rev, &commits, size.width, mode_w, meta_w);
+        let (hash, subj, show_meta) = fit_commit_badge(rev, &commits, size.width, mode_w, meta_w);
         let mut parts = vec![
             (icon, theme.tree.previous),
             (hash.as_str(), theme.change.modified),
