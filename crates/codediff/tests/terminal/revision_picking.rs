@@ -149,9 +149,10 @@ impl PtyApp {
 
     fn screen(&mut self) -> String {
         let bytes = self.output.lock().unwrap().bytes.clone();
-        if bytes.len() > self.processed {
-            self.parser.process(&bytes[self.processed..]);
-            self.processed = bytes.len();
+        let end = super::pty::committed_len(&bytes);
+        if end > self.processed {
+            self.parser.process(&bytes[self.processed..end]);
+            self.processed = end;
         }
         self.parser.screen().contents()
     }

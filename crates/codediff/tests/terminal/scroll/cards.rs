@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
-use super::super::pty::{Output, collect, drawn, drawn_after};
+use super::super::pty::{Output, collect, committed_len, drawn, drawn_after};
 
 const COLS: u16 = 120;
 const FULL_ROWS: u16 = 512;
@@ -131,8 +131,11 @@ impl Terminal {
 
     fn update(&mut self) {
         let output = self.output.lock().unwrap();
-        self.parser.process(&output.bytes[self.consumed..]);
-        self.consumed = output.bytes.len();
+        let end = committed_len(&output.bytes);
+        if end > self.consumed {
+            self.parser.process(&output.bytes[self.consumed..end]);
+            self.consumed = end;
+        }
     }
 
     fn send(&mut self, input: &[u8]) {

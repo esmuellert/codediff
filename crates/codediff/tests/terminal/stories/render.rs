@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use super::super::pty::{
-    ENTER_ALT, LEAVE_ALT, collect, drawn, drawn_after, on_a_terminal, written,
+    ENTER_ALT, LEAVE_ALT, collect, committed_len, drawn, drawn_after, on_a_terminal, written,
 };
 #[cfg(unix)]
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -449,18 +449,20 @@ fn cards_story_scrolls_a_long_diff_to_its_end() {
     let reader = pty.master.try_clone_reader().expect("reading the pty");
     let (collector, output) = collect(reader);
     drawn(&output);
-    let initial =
-        String::from_utf8_lossy(&output.lock().expect("nothing else holds the lock").bytes)
-            .into_owned();
+    let initial_bytes = output
+        .lock()
+        .expect("nothing else holds the lock")
+        .bytes
+        .clone();
+    let initial_end = committed_len(&initial_bytes);
     // Read the screen, not the bytes: a redraw writes only changed cells.
     let mut screen = vt100::Parser::new(
         NonZero::new(24).expect("non-zero rows"),
         NonZero::new(80).expect("non-zero cols"),
         0,
     );
-    screen.process(initial.as_bytes());
+    screen.process(&initial_bytes[..initial_end]);
     assert!(!screen.screen().contents().contains("PAYLOAD_END;"));
-    let initial_len = initial.len();
 
     let mut writer = pty.master.take_writer().expect("writing to the pty");
     writer
@@ -468,16 +470,17 @@ fn cards_story_scrolls_a_long_diff_to_its_end() {
         .expect("scrolling to the line end");
     writer.flush().expect("flushing the scroll key");
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut processed = initial_len;
+    let mut processed = initial_end;
     loop {
         let bytes = output
             .lock()
             .expect("nothing else holds the lock")
             .bytes
             .clone();
-        if bytes.len() > processed {
-            screen.process(&bytes[processed..]);
-            processed = bytes.len();
+        let end = committed_len(&bytes);
+        if end > processed {
+            screen.process(&bytes[processed..end]);
+            processed = end;
         }
         if screen.screen().contents().contains("PAYLOAD_END;") {
             break;
@@ -529,27 +532,32 @@ fn revision_picker_story_preserves_pasted_slash_query_burst_on_a_real_terminal()
     let reader = pty.master.try_clone_reader().expect("reading the pty");
     let (collector, output) = collect(reader);
     drawn(&output);
-    let initial =
-        String::from_utf8_lossy(&output.lock().expect("nothing else holds the lock").bytes)
-            .into_owned();
+    let initial_bytes = output
+        .lock()
+        .expect("nothing else holds the lock")
+        .bytes
+        .clone();
+    let initial_end = committed_len(&initial_bytes);
     let mut screen = vt100::Parser::new(
         NonZero::new(24).expect("non-zero rows"),
         NonZero::new(110).expect("non-zero cols"),
         0,
     );
-    screen.process(initial.as_bytes());
-    let initial_len = initial.len();
+    screen.process(&initial_bytes[..initial_end]);
 
     let mut writer = pty.master.take_writer().expect("writing to the pty");
     writer
         .write_all(b"/v0.28")
         .expect("writing pasted /v0.28 burst");
     writer.flush().expect("flushing pasted burst");
-    drawn_after(&output, initial_len);
-    let after_burst =
-        String::from_utf8_lossy(&output.lock().expect("nothing else holds the lock").bytes)
-            .into_owned();
-    screen.process(&after_burst.as_bytes()[initial_len..]);
+    drawn_after(&output, initial_bytes.len());
+    let after_burst = output
+        .lock()
+        .expect("nothing else holds the lock")
+        .bytes
+        .clone();
+    let after_end = committed_len(&after_burst);
+    screen.process(&after_burst[initial_end..after_end]);
     let contents = screen.screen().contents();
     assert!(
         contents.contains("\u{f422} v0.28"),
