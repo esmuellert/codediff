@@ -186,7 +186,7 @@ const EXPECTED_STORIES: &[(&str, &[&str], &[&str])] = &[
         &[
             "git log",
             "\u{e0b6}Esc close\u{e0b4}",
-            "> v0.28",
+            "\u{f422} v0.28",
             "\u{e0b6}v0.28.4\u{e0b4}",
             "v0.28.3",
             "v0.28.2",
@@ -552,7 +552,7 @@ fn revision_picker_story_preserves_pasted_slash_query_burst_on_a_real_terminal()
     screen.process(&after_burst.as_bytes()[initial_len..]);
     let contents = screen.screen().contents();
     assert!(
-        contents.contains("> v0.28"),
+        contents.contains("\u{f422} v0.28"),
         "pasted /v0.28 burst lost characters: {contents:?}"
     );
     assert!(

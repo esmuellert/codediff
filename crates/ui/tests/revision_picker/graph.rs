@@ -552,10 +552,14 @@ fn search_mode_treats_p_and_backspace_as_query_edits_without_jumping() {
     // Enter `/` search mode: typing `p` and `Backspace` must edit the query and NEVER pop `jump_stack`!
     h.press(key!('/')).force_draw();
     press_text(&mut h, "sp");
-    assert_eq!(h.screen_line(1), " > sp");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} sp▏"));
+    assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
 
     h.press(key!(backspace)).press(key!(backspace)).force_draw();
-    assert_eq!(h.screen_line(1), " > Search revisions…");
+    assert!(
+        h.screen_line(1)
+            .starts_with(" \u{e0b6} \u{f422} ▏Search revisions…")
+    );
     // Extra Backspace on empty search query stays in search mode without popping jump_stack!
     h.press(key!(backspace)).force_draw();
     assert!(h.screen_line(0).ends_with("\u{e0b6}Esc close\u{e0b4}"));

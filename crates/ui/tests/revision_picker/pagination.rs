@@ -206,20 +206,26 @@ fn page_and_half_page_keys_step_by_viewport_height_in_browse_and_search_modes() 
     assert!(selected_row_containing(&mut h, "entry-00").is_some());
 
     // In `/` search mode: header = 2 rows -> viewport_rows = 9 -> full page = 9, half page = 4,
-    // and Ctrl-d / Ctrl-u / PageDown / PageUp navigate without inserting into the search query!
+    // and Ctrl-d / PageDown / PageUp navigate without inserting into the search query, while
+    // Ctrl-u clears the query in Editing mode and navigates in Locked mode!
     h.press(key!('/')).force_draw();
     press_text(&mut h, "entry-");
     h.force_draw();
-    assert_eq!(h.screen_line(1), " > entry-");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} entry-▏"));
+    assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
     assert!(selected_row_containing(&mut h, "entry-00").is_some());
 
     h.press(key!(pagedown)).force_draw().force_draw();
-    assert_eq!(h.screen_line(1), " > entry-");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} entry-▏"));
     assert!(selected_row_containing(&mut h, "entry-09").is_some());
 
     h.press(key!(ctrl - d)).force_draw().force_draw();
-    assert_eq!(h.screen_line(1), " > entry-");
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} entry-▏"));
     assert!(selected_row_containing(&mut h, "entry-13").is_some());
+
+    h.press(key!(enter)).force_draw();
+    assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} entry- "));
+    assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
 
     h.press(key!(ctrl - u)).force_draw().force_draw();
     assert!(selected_row_containing(&mut h, "entry-09").is_some());

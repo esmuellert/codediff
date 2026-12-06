@@ -225,10 +225,10 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
     // 3. Inside left picker, test '/' search with 'a', 'b', 's', 'q' (must not trigger global actions),
     // then Esc exits search, second Esc closes picker (without quitting codediff!)
     app.send(b"/absq");
-    app.wait_for("search query absq", |s| s.contains("> absq"));
+    app.wait_for("search query absq", |s| s.contains("\u{f422} absq"));
     app.send(b"\x1b");
     app.wait_for("search closed", |s| {
-        !s.contains("> absq") && s.contains("initial v1")
+        !s.contains("\u{f422} absq") && s.contains("initial v1")
     });
     app.send(b"\x1b");
     app.wait_for("picker closed", |s| {
@@ -242,7 +242,7 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
     app.wait_for("left picker filtered to v0.1.0", |s| {
         s.contains("initial v1")
     });
-    app.send(b"\r");
+    app.send(b"\r\r");
     let against = app.wait_for("against v0.1.0", |s| {
         s.contains("v0.1.0 ▾")
             && s.contains("Working tree ▾")
@@ -273,7 +273,7 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
     app.wait_for("right picker filtered to second v2", |s| {
         s.contains("second v2")
     });
-    app.send(b"\r");
+    app.send(b"\r\r");
     let between = app.wait_for("between v0.1.0 and main", |s| {
         s.contains("⇄") && s.contains("v0.1.0") && s.contains("\u{f418} main ▾")
     });
@@ -312,9 +312,9 @@ fn interactive_revision_picking_search_swap_and_return_to_worktree() {
     });
     app.send(b"/Working tree");
     app.wait_for("right picker filtered to Working tree", |s| {
-        s.contains("> Working tree")
+        s.contains("\u{f422} Working tree")
     });
-    app.send(b"\r");
+    app.send(b"\r\r");
     app.wait_for("back to worktree mode", |s| {
         s.contains("Working tree ▾") && s.contains("Staged Changes") && s.contains("dirty.txt")
     });
