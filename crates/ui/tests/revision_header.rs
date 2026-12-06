@@ -456,6 +456,163 @@ fn narrow_width_hides_repo_and_branch_cleanly_without_clipping_endpoints() {
         commit_line.contains("\u{e0b6}\u{f417} 6152138 ▾\u{e0b4}"),
         "narrow Commit mode should degrade cleanly to hash only: {commit_line:?}"
     );
+
+    let mut cjk_commits = (*sample_commits()).clone();
+    cjk_commits[0].subject = "修复中文标题在窄屏下的截断宽度边界处理🚀".to_owned();
+    let (mut cjk_commit, _pool) = mount_with_commits(
+        RevisionRange::Commit("6152138".to_owned()),
+        None,
+        cjk_commits,
+        58,
+    );
+    let cjk_line = cjk_commit.screen_line(0);
+    assert!(
+        cjk_line.contains("\u{e0b6}\u{f417} 6152138  ") && cjk_line.contains("… ▾\u{e0b4}"),
+        "Commit mode should truncate wide-grapheme subject cleanly with ellipsis: {cjk_line:?}"
+    );
+}
+
+#[test]
+fn pr_number_in_subject_renders_when_commit_has_no_refs_and_loses_to_branch_or_tag() {
+    let make = |hash: &str, branches: &[&str], tags: &[&str], subject: &str| Commit {
+        hash: CommitHash::new(hash),
+        parents: Vec::new(),
+        current: false,
+        origin_head: false,
+        branches: branches.iter().copied().map(str::to_owned).collect(),
+        remotes: Vec::new(),
+        tags: tags.iter().copied().map(str::to_owned).collect(),
+        subject: subject.to_owned(),
+        author: "Alex".to_owned(),
+        date: "1d ago".to_owned(),
+        timestamp: 0,
+    };
+
+    let (mut pr_h, _pool) = mount_with_commits(
+        RevisionRange::Range {
+            from: "aaaa111".to_owned(),
+            to: "bbbb222".to_owned(),
+            base: RangeBase::Direct,
+        },
+        None,
+        vec![
+            make(
+                "aaaa111",
+                &[],
+                &[],
+                "Merge pull request #42 from user/feat/topic",
+            ),
+            make("bbbb222", &[], &[], "fix: handle edge case (#42)"),
+        ],
+        110,
+    );
+    let pr_line = pr_h.screen_line(0);
+    assert!(
+        pr_line.contains("\u{e0b6}\u{f407} #42 ▾\u{e0b4}"),
+        "{pr_line:?}"
+    );
+    assert_eq!(
+        pr_h.style_at(col_of(&pr_line, "\u{f407}"), 0).fg,
+        Some(Theme::DARK.code.keyword)
+    );
+
+    let (mut ref_override, _pool) = mount_with_commits(
+        RevisionRange::Range {
+            from: "aaaa111".to_owned(),
+            to: "bbbb222".to_owned(),
+            base: RangeBase::Direct,
+        },
+        None,
+        vec![
+            make("aaaa111", &["feat/topic"], &[], "feat: topic (#42)"),
+            make("bbbb222", &[], &["v0.48.0"], "release: v0.48.0 (#42)"),
+        ],
+        110,
+    );
+    let override_line = ref_override.screen_line(0);
+    assert!(
+        override_line.contains("\u{e0b6}\u{f418} feat/topic ▾\u{e0b4}"),
+        "{override_line:?}"
+    );
+    assert!(
+        override_line.contains("\u{e0b6}\u{f412} v0.48.0 ▾\u{e0b4}"),
+        "{override_line:?}"
+    );
+    assert!(
+        !override_line.contains("#42"),
+        "branch and tag should take priority over PR number: {override_line:?}"
+    );
+
+    let (mut plain_h, _pool) = mount_with_commits(
+        RevisionRange::Range {
+            from: "aaaa111".to_owned(),
+            to: "bbbb222".to_owned(),
+            base: RangeBase::Direct,
+        },
+        None,
+        vec![
+            make("aaaa111", &[], &[], "chore: plain first"),
+            make("bbbb222", &[], &[], "chore: plain second"),
+        ],
+        110,
+    );
+    let plain_line = plain_h.screen_line(0);
+    assert!(
+        plain_line.contains("\u{e0b6}\u{f417} aaaa111 ▾\u{e0b4}")
+            && plain_line.contains("\u{e0b6}\u{f417} bbbb222 ▾\u{e0b4}"),
+        "{plain_line:?}"
+    );
+}
+
+#[test]
+fn remote_branch_takes_priority_over_tag_when_formatting_commit() {
+    let commits = vec![
+        Commit {
+            hash: CommitHash::new("aaaa111"),
+            parents: Vec::new(),
+            current: true,
+            origin_head: false,
+            branches: vec!["main".to_owned()],
+            remotes: Vec::new(),
+            tags: Vec::new(),
+            subject: "feat: head".to_owned(),
+            author: "Alex".to_owned(),
+            date: "1h ago".to_owned(),
+            timestamp: 0,
+        },
+        Commit {
+            hash: CommitHash::new("bbbb222"),
+            parents: vec![CommitHash::new("aaaa111")],
+            current: false,
+            origin_head: false,
+            branches: Vec::new(),
+            remotes: vec!["origin/main".to_owned()],
+            tags: vec!["v0.48.0".to_owned()],
+            subject: "release: v0.48.0 (#42)".to_owned(),
+            author: "Alex".to_owned(),
+            date: "1d ago".to_owned(),
+            timestamp: 0,
+        },
+    ];
+    let (mut harness, _pool) = mount_with_commits(
+        RevisionRange::Range {
+            from: "bbbb222".to_owned(),
+            to: "aaaa111".to_owned(),
+            base: RangeBase::Direct,
+        },
+        None,
+        commits,
+        110,
+    );
+    let line = harness.screen_line(0);
+    assert!(
+        line.contains("\u{e0b6}\u{f418} origin/main ▾\u{e0b4}"),
+        "{line:?}"
+    );
+    assert!(
+        !line.contains("v0.48.0") && !line.contains("#42"),
+        "remote branch should take priority over tag and PR number: {line:?}"
+    );
 }
 
 #[test]

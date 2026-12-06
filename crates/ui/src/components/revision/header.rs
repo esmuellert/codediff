@@ -4,17 +4,18 @@ use std::rc::Rc;
 
 use crate::{RangeBase, RevisionRange};
 use loom::{
-    Basis, Gap, GapProps, Layout, Node, Row, RowProps, Scope, Text, TextProps, component, rsx,
-    use_context, use_measure,
+    Basis, Gap, GapProps, Layout, Node, NodeHandle, Ref, Row, RowProps, Scope, SetState, Text,
+    TextProps, component, rsx, use_context, use_measure,
 };
 use ratatui::style::Color;
 
+use super::format::text::{cell_width, extract_pr_and_subject, truncate};
 use super::{
     PickerTarget, enter_commit_mode, expand_commit_to_range, find_commit, head_commit, range_revs,
     swap_revision_range, toggle_range_base,
 };
 use crate::Commit;
-use crate::components::context::Ui;
+use crate::components::context::{Context, Ui};
 use crate::components::pill::{Pill, PillProps, PillSegment};
 use crate::services::VcsService;
 use crate::theme::Theme;
@@ -22,6 +23,7 @@ use crate::theme::Theme;
 const ICON_BRANCH: &str = "\u{f418}";
 const ICON_TAG: &str = "\u{f412}";
 const ICON_COMMIT: &str = "\u{f417}";
+const ICON_PR: &str = "\u{f407}";
 const ICON_WORKTREE: &str = "\u{e5fe}";
 const ICON_INDEX: &str = "\u{f046}";
 const ICON_MERGE_BASE: &str = "\u{e725}";
@@ -32,6 +34,7 @@ const MIN_SUBJECT_CELLS: u16 = 10;
 enum EndpointGlyph {
     Branch,
     Tag,
+    Pr,
     Commit,
     Worktree,
     Index,
@@ -42,6 +45,7 @@ impl EndpointGlyph {
         match self {
             Self::Branch => ICON_BRANCH,
             Self::Tag => ICON_TAG,
+            Self::Pr => ICON_PR,
             Self::Commit => ICON_COMMIT,
             Self::Worktree => ICON_WORKTREE,
             Self::Index => ICON_INDEX,
@@ -52,6 +56,7 @@ impl EndpointGlyph {
         match self {
             Self::Branch => theme.tree.directory,
             Self::Tag | Self::Worktree => theme.change.modified,
+            Self::Pr => theme.code.keyword,
             Self::Commit | Self::Index => theme.tree.previous,
         }
     }
@@ -62,35 +67,8 @@ struct EndpointLabel {
     text: String,
 }
 
-fn cell_width(text: &str) -> u16 {
-    line_index::LineIndex::new(text, 1).width().0 as u16
-}
-
 fn short_hash(hash: &str) -> &str {
     &hash[..hash.len().min(7)]
-}
-
-fn truncate_cells(text: &str, max_cells: u16) -> String {
-    if cell_width(text) <= max_cells {
-        return text.to_owned();
-    }
-    if max_cells <= 1 {
-        return "…".chars().take(usize::from(max_cells)).collect();
-    }
-    let limit = max_cells - 1;
-    let mut out = String::new();
-    let mut used = 0u16;
-    let mut buf = [0u8; 4];
-    for ch in text.chars() {
-        let w = cell_width(ch.encode_utf8(&mut buf));
-        if used.saturating_add(w) > limit {
-            break;
-        }
-        out.push(ch);
-        used = used.saturating_add(w);
-    }
-    out.push('…');
-    out
 }
 
 fn format_commit(commit: &Commit) -> EndpointLabel {
@@ -100,16 +78,22 @@ fn format_commit(commit: &Commit) -> EndpointLabel {
             text: branch.clone(),
         };
     }
+    if let Some(remote) = commit.remotes.first() {
+        return EndpointLabel {
+            glyph: EndpointGlyph::Branch,
+            text: remote.clone(),
+        };
+    }
     if let Some(tag) = commit.tags.first() {
         return EndpointLabel {
             glyph: EndpointGlyph::Tag,
             text: tag.clone(),
         };
     }
-    if let Some(remote) = commit.remotes.first() {
+    if let (Some(pr), _) = extract_pr_and_subject(&commit.subject) {
         return EndpointLabel {
-            glyph: EndpointGlyph::Branch,
-            text: remote.clone(),
+            glyph: EndpointGlyph::Pr,
+            text: pr,
         };
     }
     EndpointLabel {
@@ -205,244 +189,259 @@ fn gap(key: u32, width: u16) -> Node {
     }
 }
 
-fn meta_part(
-    key: u32,
-    show: bool,
+struct HeaderMeta {
     repo: Option<String>,
     repo_width: u16,
     branch_text: Option<String>,
     branch_width: u16,
-    theme: &Theme,
-) -> Node {
-    if !show {
-        return Node::Empty;
-    }
-    let repo_node = match repo {
-        Some(repo_name) => rsx! {
-            Text {
-                key: 0u32,
-                text: Rc::from(repo_name),
-                style: theme.normal.fg(theme.tree.previous),
-                layout: Layout {
-                    basis: Basis::Length(repo_width),
-                    shrink: 0,
-                    ..Default::default()
-                },
-                ..
-            }
-        },
-        None => Node::Empty,
-    };
-    let branch_node = match branch_text {
-        Some(branch_label) => rsx! {
-            Text {
-                key: 1u32,
-                text: Rc::from(branch_label),
-                style: theme.normal.fg(theme.tree.directory),
-                layout: Layout {
-                    basis: Basis::Length(branch_width),
-                    shrink: 0,
-                    ..Default::default()
-                },
-                ..
-            }
-        },
-        None => Node::Empty,
-    };
-    rsx! {
-        Row {
-            key,
-            layout: Layout {
-                basis: Basis::Length(repo_width.saturating_add(branch_width)),
-                shrink: 0,
-                ..Default::default()
-            },
-            ..,
-            { repo_node }
-            { branch_node }
-        }
-    }
 }
 
-#[component]
-pub fn RevisionHeader(scope: &mut Scope) -> Node {
-    let ctx = use_context::<Ui>(scope);
-    let theme = &ctx.theme;
-    let (node_ref, size) = use_measure(scope);
-
-    let commits = VcsService::use_resolved_commits(
-        scope,
-        ctx.vcs.as_ref(),
-        ctx.watcher.as_ref(),
-        range_revs(&ctx.revision_range),
-    );
-    let commits = &commits;
-
-    let repo = ctx
-        .repo_name
-        .as_deref()
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned);
-    let branch = current_branch(commits);
-    let repo_width = repo.as_deref().map_or(0, cell_width);
-    let branch_text = branch.as_deref().map(|b| {
-        if repo.is_some() {
-            format!("  {ICON_BRANCH} {b}")
-        } else {
-            format!("{ICON_BRANCH} {b}")
-        }
-    });
-    let branch_width = branch_text.as_deref().map_or(0, cell_width);
-    let meta_width = repo_width.saturating_add(branch_width);
-    let available = size.width;
-
-    if let RevisionRange::Commit(rev) = &ctx.revision_range {
-        let mode_icon = format!("{ICON_COMMIT} ");
-        let mode_width = Pill::width([mode_icon.as_str(), "Commit"]);
-        let mode_segments: Rc<[PillSegment]> = Rc::from([
-            PillSegment::new(mode_icon, theme.change.modified),
-            PillSegment::new("Commit", theme.tree.name),
-        ]);
-        let set_range_for_mode = ctx.set_revision_range;
-        let set_picking_for_mode = ctx.set_picking;
-        let expanded = expand_commit_to_range(rev, commits);
-        let mode_pill = rsx! {
-            Pill {
-                key: 1u32,
-                segments: mode_segments,
-                active: false,
-                on_click: Some(Rc::new(move || {
-                    if let Some(set_range) = set_range_for_mode {
-                        set_range.set(expanded.clone());
-                    }
-                    if let Some(set_picking) = set_picking_for_mode {
-                        set_picking.set(None);
-                    }
-                })),
+impl HeaderMeta {
+    fn from_context(repo_name: Option<&str>, commits: &[Commit]) -> Self {
+        let repo = repo_name.filter(|name| !name.is_empty()).map(str::to_owned);
+        let branch = current_branch(commits);
+        let repo_width = repo.as_deref().map_or(0, cell_width);
+        let branch_text = branch.as_deref().map(|b| {
+            if repo.is_some() {
+                format!("  {ICON_BRANCH} {b}")
+            } else {
+                format!("{ICON_BRANCH} {b}")
             }
-        };
-
-        let commit = find_commit(rev, commits);
-        let hash_text = commit
-            .map(|c| short_hash(c.hash.as_str()).to_owned())
-            .unwrap_or_else(|| {
-                if rev.len() >= 12 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    short_hash(rev).to_owned()
-                } else {
-                    rev.clone()
-                }
-            });
-        let subject = commit.map(|c| c.subject.as_str()).filter(|s| !s.is_empty());
-
-        let commit_icon = format!("{ICON_COMMIT} ");
-        let base_commit_width = Pill::width([commit_icon.as_str(), &hash_text, " ▾"]);
-        // Leading 1 + mode + gap 1 + base_commit_width + trailing 1.
-        let fixed_width = 1u16
-            .saturating_add(mode_width)
-            .saturating_add(1)
-            .saturating_add(base_commit_width)
-            .saturating_add(1);
-        let meta_reserved = if meta_width > 0 {
-            2u16.saturating_add(meta_width)
-        } else {
-            0
-        };
-
-        let (show_meta, subject_budget) = if available == 0 {
-            (meta_width > 0, Some(DEFAULT_SUBJECT_BUDGET))
-        } else if available
-            >= fixed_width
-                .saturating_add(meta_reserved)
-                .saturating_add(2 + MIN_SUBJECT_CELLS)
-        {
-            (
-                meta_width > 0,
-                Some(
-                    available
-                        .saturating_sub(fixed_width)
-                        .saturating_sub(meta_reserved)
-                        .saturating_sub(2),
-                ),
-            )
-        } else if available >= fixed_width.saturating_add(meta_reserved) {
-            (meta_width > 0, None)
-        } else {
-            (
-                false,
-                (available >= fixed_width.saturating_add(2 + MIN_SUBJECT_CELLS))
-                    .then(|| available.saturating_sub(fixed_width).saturating_sub(2)),
-            )
-        };
-
-        let mut commit_segments = vec![
-            PillSegment::new(commit_icon, theme.tree.previous),
-            PillSegment::new(hash_text, theme.change.modified),
-        ];
-        if let (Some(subj), Some(budget)) = (subject, subject_budget) {
-            commit_segments.push(PillSegment::new(
-                format!("  {}", truncate_cells(subj, budget)),
-                theme.tree.name,
-            ));
-        }
-        commit_segments.push(PillSegment::new(" ▾", theme.tree.previous));
-
-        let set_picking_commit = ctx.set_picking;
-        let commit_pill = rsx! {
-            Pill {
-                key: 3u32,
-                segments: Rc::from(commit_segments),
-                active: ctx.picking == Some(PickerTarget::Commit),
-                    on_click: Some(Rc::new(move || {
-                    if let Some(set_picking) = set_picking_commit {
-                        set_picking.update(|target| {
-                            *target = (*target != Some(PickerTarget::Commit))
-                                .then_some(PickerTarget::Commit);
-                        });
-                    }
-                })),
-            }
-        };
-
-        let meta = meta_part(
-            5,
-            show_meta,
+        });
+        let branch_width = branch_text.as_deref().map_or(0, cell_width);
+        Self {
             repo,
             repo_width,
             branch_text,
             branch_width,
-            theme,
-        );
+        }
+    }
 
-        return rsx! {
-            Row {
-                node_ref: Some(node_ref),
-                layout: Layout {
-                    basis: Basis::Length(1),
-                    shrink: 0,
-                    clip: true,
-                    fill: Some(theme.normal),
-                    ..Default::default()
-                },
-                ..,
-                { gap(0, 1) }
-                { mode_pill }
-                { gap(2, 1) }
-                { commit_pill }
-                Gap {
-                    key: 4u32,
+    fn total_width(&self) -> u16 {
+        self.repo_width.saturating_add(self.branch_width)
+    }
+
+    fn render(self, key: u32, show: bool, theme: &Theme) -> Node {
+        if !show {
+            return Node::Empty;
+        }
+        let total_width = self.total_width();
+        let repo_node = match self.repo {
+            Some(repo_name) => rsx! {
+                Text {
+                    key: 0u32,
+                    text: Rc::from(repo_name),
+                    style: theme.normal.fg(theme.tree.previous),
                     layout: Layout {
-                        grow: 1,
-                        shrink: 1,
+                        basis: Basis::Length(self.repo_width),
+                        shrink: 0,
                         ..Default::default()
                     },
                     ..
                 }
-                { meta }
-                { gap(6, 1) }
-            }
+            },
+            None => Node::Empty,
         };
+        let branch_node = match self.branch_text {
+            Some(branch_label) => rsx! {
+                Text {
+                    key: 1u32,
+                    text: Rc::from(branch_label),
+                    style: theme.normal.fg(theme.tree.directory),
+                    layout: Layout {
+                        basis: Basis::Length(self.branch_width),
+                        shrink: 0,
+                        ..Default::default()
+                    },
+                    ..
+                }
+            },
+            None => Node::Empty,
+        };
+        rsx! {
+            Row {
+                key,
+                layout: Layout {
+                    basis: Basis::Length(total_width),
+                    shrink: 0,
+                    ..Default::default()
+                },
+                ..,
+                { repo_node }
+                { branch_node }
+            }
+        }
     }
+}
 
+fn toggle_target_callback(
+    set_picking: Option<SetState<Option<PickerTarget>>>,
+    desired: PickerTarget,
+) -> Option<Rc<dyn Fn()>> {
+    Some(Rc::new(move || {
+        if let Some(set_picking) = set_picking {
+            set_picking.update(|target| {
+                *target = (*target != Some(desired)).then_some(desired);
+            });
+        }
+    }))
+}
+
+fn header_row(
+    node_ref: Ref<Option<NodeHandle>>,
+    theme: &Theme,
+    mut left: Vec<Node>,
+    meta: Node,
+) -> Node {
+    let mut children = Vec::with_capacity(left.len() + 4);
+    children.push(gap(0, 1));
+    children.append(&mut left);
+    children.push(rsx! {
+        Gap {
+            key: 90u32,
+            layout: Layout {
+                grow: 1,
+                shrink: 1,
+                ..Default::default()
+            },
+            ..
+        }
+    });
+    children.push(meta);
+    children.push(gap(92, 1));
+
+    rsx! {
+        Row {
+            node_ref: Some(node_ref),
+            layout: Layout {
+                basis: Basis::Length(1),
+                shrink: 0,
+                clip: true,
+                fill: Some(theme.normal),
+                ..Default::default()
+            },
+            ..,
+            { children }
+        }
+    }
+}
+
+fn commit_mode_parts(
+    ctx: &Context,
+    rev: &str,
+    commits: &[Commit],
+    available: u16,
+    meta_width: u16,
+    theme: &Theme,
+) -> (Vec<Node>, bool) {
+    let mode_icon = format!("{ICON_COMMIT} ");
+    let mode_width = Pill::width([mode_icon.as_str(), "Commit"]);
+    let mode_segments: Rc<[PillSegment]> = Rc::from([
+        PillSegment::new(mode_icon, theme.change.modified),
+        PillSegment::new("Commit", theme.tree.name),
+    ]);
+    let set_range_for_mode = ctx.set_revision_range;
+    let set_picking_for_mode = ctx.set_picking;
+    let expanded = expand_commit_to_range(rev, commits);
+    let mode_pill = rsx! {
+        Pill {
+            key: 1u32,
+            segments: mode_segments,
+            active: false,
+            on_click: Some(Rc::new(move || {
+                if let Some(set_range) = set_range_for_mode {
+                    set_range.set(expanded.clone());
+                }
+                if let Some(set_picking) = set_picking_for_mode {
+                    set_picking.set(None);
+                }
+            })),
+        }
+    };
+
+    let commit = find_commit(rev, commits);
+    let hash_text = commit
+        .map(|c| short_hash(c.hash.as_str()).to_owned())
+        .unwrap_or_else(|| {
+            if rev.len() >= 12 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
+                short_hash(rev).to_owned()
+            } else {
+                rev.to_owned()
+            }
+        });
+    let subject = commit.map(|c| c.subject.as_str()).filter(|s| !s.is_empty());
+
+    let commit_icon = format!("{ICON_COMMIT} ");
+    let base_commit_width = Pill::width([commit_icon.as_str(), &hash_text, " ▾"]);
+    // Leading 1 + mode + gap 1 + base_commit_width + trailing 1.
+    let fixed_width = 1u16
+        .saturating_add(mode_width)
+        .saturating_add(1)
+        .saturating_add(base_commit_width)
+        .saturating_add(1);
+    let meta_reserved = if meta_width > 0 {
+        2u16.saturating_add(meta_width)
+    } else {
+        0
+    };
+
+    let (show_meta, subject_budget) = if available == 0 {
+        (meta_width > 0, Some(DEFAULT_SUBJECT_BUDGET))
+    } else if available
+        >= fixed_width
+            .saturating_add(meta_reserved)
+            .saturating_add(2 + MIN_SUBJECT_CELLS)
+    {
+        (
+            meta_width > 0,
+            Some(
+                available
+                    .saturating_sub(fixed_width)
+                    .saturating_sub(meta_reserved)
+                    .saturating_sub(2),
+            ),
+        )
+    } else if available >= fixed_width.saturating_add(meta_reserved) {
+        (meta_width > 0, None)
+    } else {
+        (
+            false,
+            (available >= fixed_width.saturating_add(2 + MIN_SUBJECT_CELLS))
+                .then(|| available.saturating_sub(fixed_width).saturating_sub(2)),
+        )
+    };
+
+    let mut commit_segments = vec![
+        PillSegment::new(commit_icon, theme.tree.previous),
+        PillSegment::new(hash_text, theme.change.modified),
+    ];
+    if let (Some(subj), Some(budget)) = (subject, subject_budget) {
+        commit_segments.push(PillSegment::new(
+            format!("  {}", truncate(subj, budget)),
+            theme.tree.name,
+        ));
+    }
+    commit_segments.push(PillSegment::new(" ▾", theme.tree.previous));
+
+    let commit_pill = rsx! {
+        Pill {
+            key: 3u32,
+            segments: Rc::from(commit_segments),
+            active: ctx.picking == Some(PickerTarget::Commit),
+            on_click: toggle_target_callback(ctx.set_picking, PickerTarget::Commit),
+        }
+    };
+
+    (vec![mode_pill, gap(2, 1), commit_pill], show_meta)
+}
+
+fn range_mode_parts(
+    ctx: &Context,
+    commits: &[Commit],
+    available: u16,
+    meta_width: u16,
+    theme: &Theme,
+) -> (Vec<Node>, bool) {
     let (left, right, is_merge_base) = match &ctx.revision_range {
         RevisionRange::Worktree => (
             format_head(commits),
@@ -473,7 +472,7 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
             format_rev(to, commits),
             *base == RangeBase::MergeBase,
         ),
-        RevisionRange::Commit(_) => unreachable!("handled above"),
+        RevisionRange::Commit(_) => unreachable!("commit mode handled separately"),
     };
 
     let mode_width = Pill::width(["From"]);
@@ -499,17 +498,15 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
         }
     };
 
-    let set_picking_from = ctx.set_picking;
+    let from_cb = toggle_target_callback(ctx.set_picking, PickerTarget::From);
     let (left_pill, left_width) = endpoint_pill(
         3,
         &left,
         ctx.picking == Some(PickerTarget::From),
         theme,
         move || {
-            if let Some(set_picking) = set_picking_from {
-                set_picking.update(|target| {
-                    *target = (*target != Some(PickerTarget::From)).then_some(PickerTarget::From);
-                });
+            if let Some(cb) = &from_cb {
+                cb();
             }
         },
     );
@@ -550,17 +547,15 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
         }
     };
 
-    let set_picking_to = ctx.set_picking;
+    let to_cb = toggle_target_callback(ctx.set_picking, PickerTarget::To);
     let (right_pill, right_width) = endpoint_pill(
         7,
         &right,
         ctx.picking == Some(PickerTarget::To),
         theme,
         move || {
-            if let Some(set_picking) = set_picking_to {
-                set_picking.update(|target| {
-                    *target = (*target != Some(PickerTarget::To)).then_some(PickerTarget::To);
-                });
+            if let Some(cb) = &to_cb {
+                cb();
             }
         },
     );
@@ -619,7 +614,7 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
                     key: 1u32,
                     segments: swap_segments,
                     active: false,
-                            on_click: swap_click,
+                    on_click: swap_click,
                 }
             }
         }
@@ -627,47 +622,42 @@ pub fn RevisionHeader(scope: &mut Scope) -> Node {
         Node::Empty
     };
 
-    let meta = meta_part(
-        10,
+    (
+        vec![
+            mode_pill,
+            gap(2, 1),
+            left_pill,
+            gap(4, 1),
+            connector_pill,
+            gap(6, 1),
+            right_pill,
+            swap_node,
+        ],
         show_meta,
-        repo,
-        repo_width,
-        branch_text,
-        branch_width,
-        theme,
-    );
+    )
+}
 
-    rsx! {
-        Row {
-            node_ref: Some(node_ref),
-            layout: Layout {
-                basis: Basis::Length(1),
-                shrink: 0,
-                clip: true,
-                fill: Some(theme.normal),
-                ..Default::default()
-            },
-            ..,
-            { gap(0, 1) }
-            { mode_pill }
-            { gap(2, 1) }
-            { left_pill }
-            { gap(4, 1) }
-            { connector_pill }
-            { gap(6, 1) }
-            { right_pill }
-            { swap_node }
-            Gap {
-                key: 9u32,
-                layout: Layout {
-                    grow: 1,
-                    shrink: 1,
-                    ..Default::default()
-                },
-                ..
-            }
-            { meta }
-            { gap(11, 1) }
+#[component]
+pub fn RevisionHeader(scope: &mut Scope) -> Node {
+    let ctx = use_context::<Ui>(scope);
+    let theme = &ctx.theme;
+    let (node_ref, size) = use_measure(scope);
+
+    let commits = VcsService::use_resolved_commits(
+        scope,
+        ctx.vcs.as_ref(),
+        ctx.watcher.as_ref(),
+        range_revs(&ctx.revision_range),
+    );
+    let meta = HeaderMeta::from_context(ctx.repo_name.as_deref(), &commits);
+    let meta_width = meta.total_width();
+
+    let (left, show_meta) = match &ctx.revision_range {
+        RevisionRange::Commit(rev) => {
+            commit_mode_parts(&ctx, rev, &commits, size.width, meta_width, theme)
         }
-    }
+        _ => range_mode_parts(&ctx, &commits, size.width, meta_width, theme),
+    };
+
+    header_row(node_ref, theme, left, meta.render(91, show_meta, theme))
 }
