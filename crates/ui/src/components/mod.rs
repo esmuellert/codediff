@@ -7,6 +7,7 @@ pub mod diff_viewer;
 pub mod explorer;
 pub mod pill;
 pub mod revision;
+pub mod search_bar;
 mod split;
 
 pub use app::{App, AppProps};
@@ -20,5 +21,8 @@ pub use pill::{Pill, PillFill, PillProps, PillSegment};
 pub use revision::{
     CommitInspector, CommitInspectorProps, PickerTarget, RevisionBrowser, RevisionBrowserProps,
     RevisionHeader, RevisionHeaderProps, RevisionPicker, RevisionPickerProps,
+};
+pub use search_bar::{
+    SearchBar, SearchBarProps, SearchPill, SearchPillProps, TextInput, apply_text_input,
 };
 pub use split::{Split, SplitProps};

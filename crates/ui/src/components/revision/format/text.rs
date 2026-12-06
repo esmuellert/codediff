@@ -59,25 +59,28 @@ pub(crate) fn middle_ellipsis(text: &str, max_cells: u16) -> String {
     format!("{head}…{tail}")
 }
 
-fn head_fitting_cells(text: &str, budget: u16) -> &str {
+pub(crate) fn head_fitting_cells(text: &str, budget: u16) -> &str {
     let line = line_index::LineIndex::new(text, 1);
     let end = line.cell_to_byte(line_index::CellCol(u32::from(budget))).0 as usize;
     &text[..end]
 }
 
-fn tail_fitting_cells(text: &str, budget: u16) -> String {
-    let mut chars: Vec<char> = Vec::new();
+pub(crate) fn tail_fitting_cells(text: &str, budget: u16) -> &str {
+    if budget == 0 || text.is_empty() {
+        return "";
+    }
+    let line = line_index::LineIndex::new(text, 1);
     let mut used = 0u16;
-    for ch in text.chars().rev() {
-        let mut buf = [0u8; 4];
-        let w = cell_width(ch.encode_utf8(&mut buf));
-        if used + w > budget {
+    let mut start = text.len();
+    for grapheme in line.graphemes().collect::<Vec<_>>().into_iter().rev() {
+        let w = grapheme.width as u16;
+        if used.saturating_add(w) > budget {
             break;
         }
         used += w;
-        chars.push(ch);
+        start = grapheme.byte.0 as usize;
     }
-    chars.into_iter().rev().collect()
+    &text[start..]
 }
 
 pub(crate) fn extract_pr_and_subject(subject: &str) -> (Option<String>, &str) {
