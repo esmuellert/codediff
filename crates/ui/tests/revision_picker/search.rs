@@ -894,3 +894,47 @@ fn two_step_search_locks_on_enter_navigates_with_j_k_re_edits_and_restores_on_es
     h.press(key!(enter)).force_draw();
     assert_eq!(h.screen(), pre_search_screen);
 }
+
+#[test]
+fn bracketed_paste_updates_search_atomically_in_editing_and_ignores_closed_and_locked() {
+    let full_sha = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+    let mut target = commit(full_sha, &["fb0d76c"], "feat: target full sha commit");
+    target.tags = vec!["sha-target".to_owned()];
+    let mut commits = decorated_commits();
+    commits.insert(0, target);
+
+    let mut h = harness(commits, Some("changed · 6 files"), false, 110, 10);
+    let initial_screen = h.screen();
+
+    // In SearchMode::Closed, pasting does not open search or alter selection.
+    h.paste(&format!("{full_sha}\n")).force_draw();
+    assert_eq!(h.screen(), initial_screen);
+
+    // Enter SearchMode::Editing and paste the 40-char SHA with trailing newline.
+    h.press(key!('/')).force_draw();
+    h.paste(&format!("{full_sha}\n")).force_draw();
+    assert!(
+        h.screen_line(1)
+            .starts_with(&format!(" \u{e0b6} \u{f422} {full_sha}▏")),
+        "{:?}",
+        h.screen_line(1)
+    );
+    assert!(
+        h.screen_line(2).contains("feat: target full sha commit"),
+        "expected pasted SHA to filter immediately:\n{}",
+        h.screen().join("\n")
+    );
+    assert!(h.screen_line(3).is_empty());
+
+    // Lock search with Enter: subsequent paste in Locked mode must NOT mutate query.
+    h.press(key!(enter)).force_draw();
+    assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
+    h.paste("extra-ignored").force_draw();
+    assert!(
+        h.screen_line(1)
+            .starts_with(&format!(" \u{e0b6} \u{f422} {full_sha} ")),
+        "{:?}",
+        h.screen_line(1)
+    );
+    assert!(!h.screen_line(1).contains("extra-ignored"));
+}

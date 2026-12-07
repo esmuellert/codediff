@@ -68,6 +68,7 @@ fn take() -> io::Result<()> {
     let mut stdout = io::stdout();
     stdout.execute(terminal::EnterAlternateScreen)?;
     stdout.execute(event::EnableMouseCapture)?;
+    stdout.execute(event::EnableBracketedPaste)?;
     stdout.execute(cursor::Hide)?;
     Ok(())
 }
@@ -79,6 +80,7 @@ pub fn restore() {
     // End any synchronized update in progress, or the terminal stays frozen.
     let _ = stdout.write_all(b"\x1b[?2026l");
     let _ = stdout.execute(cursor::Show);
+    let _ = stdout.execute(event::DisableBracketedPaste);
     let _ = stdout.execute(event::DisableMouseCapture);
     let _ = stdout.execute(terminal::LeaveAlternateScreen);
     let _ = terminal::disable_raw_mode();

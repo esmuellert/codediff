@@ -23,6 +23,7 @@ pub use revision::{
     RevisionHeader, RevisionHeaderProps, RevisionPicker, RevisionPickerProps,
 };
 pub use search_bar::{
-    SearchBar, SearchBarProps, SearchPill, SearchPillProps, TextInput, apply_text_input,
+    SearchBar, SearchBarProps, SearchPill, SearchPillProps, TextInput, apply_paste,
+    apply_text_input,
 };
 pub use split::{Split, SplitProps};

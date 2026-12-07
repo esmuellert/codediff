@@ -176,6 +176,9 @@ fn deliver_input(tree: &mut Tree, event: &Event) {
         Event::Mouse(mouse) => {
             tree.mouse(*mouse);
         }
+        Event::Paste(text) => {
+            tree.paste(text);
+        }
         Event::Resize(..) => tree.redraw_all(),
         _ => {}
     }

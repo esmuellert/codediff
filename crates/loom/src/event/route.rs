@@ -81,6 +81,39 @@ pub(crate) fn key(held: &RuntimeRef, press: KeyCombination) -> bool {
     false
 }
 
+/// Sends pasted text to the focused node, then its ancestors.
+pub(crate) fn paste(held: &RuntimeRef, text: &str) -> bool {
+    let start = {
+        let rt = held.borrow();
+        let focused = rt.focused.and_then(|node| {
+            rt.placed
+                .iter()
+                .position(|p| p.scope == node.scope && p.nth == node.nth)
+        });
+        // Without a placed focused node, start at the deepest node with a paste listener.
+        focused.or_else(|| {
+            rt.placed
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, p)| p.listeners.paste.is_some())
+                .map(|(i, _)| i)
+                .or((!rt.placed.is_empty()).then_some(0))
+        })
+    };
+    let Some(start) = start else { return false };
+
+    for step in chain(held, start, Position { x: 0, y: 0 }) {
+        let Some(listen) = step.listeners.paste.clone() else {
+            continue;
+        };
+        if fire(held, step.node, &*listen, text) == Bubble::Stop {
+            return true;
+        }
+    }
+    false
+}
+
 /// Hit-tests mouse events or uses the captured node, then bubbles.
 pub(crate) fn mouse(held: &RuntimeRef, event: MouseEvent) -> bool {
     let at = Position {

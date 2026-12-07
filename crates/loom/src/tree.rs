@@ -90,6 +90,16 @@ impl Tree {
         })
     }
 
+    /// Routes pasted text to the focused scope, then upward. Returns whether one
+    /// listener stopped it.
+    pub fn paste(&mut self, text: &str) -> bool {
+        let runtime = Rc::clone(&self.runtime);
+        crate::current::enter(&runtime, || {
+            crate::frame::flush_inbox(&runtime);
+            crate::event::route_paste(&runtime, text)
+        })
+    }
+
     pub fn mouse(&mut self, event: crossterm::event::MouseEvent) -> bool {
         let runtime = Rc::clone(&self.runtime);
         crate::current::enter(&runtime, || {

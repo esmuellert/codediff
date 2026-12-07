@@ -12,7 +12,7 @@ use loom::{
 
 use super::build::{ListItem, PickerPool, RevisionList, build_list};
 use crate::components::context::{Context, Ui};
-use crate::components::search_bar::{TextInput, apply_text_input};
+use crate::components::search_bar::{TextInput, apply_paste, apply_text_input};
 use ratatui::layout::Rect;
 
 use super::commit_entry::{EntryCapsules, EntryColumns};
@@ -321,236 +321,280 @@ pub(super) fn use_picker_navigation(
     let can_close = ui.picking.is_some() && ui.set_picking.is_some();
 
     let rendered_query = picker.query.clone();
+    let rendered_query_for_paste = picker.query.clone();
     let pool_for_keys = Rc::clone(&pool);
+    let pool_for_paste = Rc::clone(&pool);
     let list_for_keys = Rc::clone(&list);
+    let list_for_paste = Rc::clone(&list);
     let graph_for_keys = Rc::clone(&graph);
     let initial_for_keys = initial.clone();
+    let initial_for_paste = initial.clone();
     let ui_for_keys = ui.clone();
     let pane_width = viewport.width;
     let viewport_height = viewport.height;
     let top_line = viewport.top_line;
     let last_scroll = ScrollOffset { x: 0, y: top_line };
 
-    let key_listeners = Listeners::new().on_key(move |pressed| {
-        let mut bubble = Bubble::Continue;
-        let mut opened: Option<(Rev, Rc<RevisionList>)> = None;
-        let mut should_close = false;
+    let key_listeners = Listeners::new()
+        .on_key(move |pressed| {
+            let mut bubble = Bubble::Continue;
+            let mut opened: Option<(Rev, Rc<RevisionList>)> = None;
+            let mut should_close = false;
 
-        set_picker.update(|state| {
-            let current_list = if state.query == rendered_query {
-                Rc::clone(&list_for_keys)
-            } else {
-                Rc::new(build_list(
-                    &pool_for_keys,
-                    &state.query,
-                    &state.expanded_refs,
-                    pane_width,
-                ))
-            };
-            let init_ref = initial_for_keys.as_ref();
-            if state.mode == SearchMode::Editing {
-                if pressed == key!(esc) {
-                    state.close_search(
-                        build_list(&pool_for_keys, "", &state.expanded_refs, pane_width),
-                        scroll,
-                    );
-                    bubble = Bubble::Stop;
-                    return;
-                }
-                if pressed == key!(enter) {
-                    if state.query.trim().is_empty() {
+            set_picker.update(|state| {
+                let current_list = if state.query == rendered_query {
+                    Rc::clone(&list_for_keys)
+                } else {
+                    Rc::new(build_list(
+                        &pool_for_keys,
+                        &state.query,
+                        &state.expanded_refs,
+                        pane_width,
+                    ))
+                };
+                let init_ref = initial_for_keys.as_ref();
+                if state.mode == SearchMode::Editing {
+                    if pressed == key!(esc) {
                         state.close_search(
                             build_list(&pool_for_keys, "", &state.expanded_refs, pane_width),
                             scroll,
                         );
-                    } else {
-                        state.mode = SearchMode::Locked;
+                        bubble = Bubble::Stop;
+                        return;
                     }
-                    bubble = Bubble::Stop;
+                    if pressed == key!(enter) {
+                        if state.query.trim().is_empty() {
+                            state.close_search(
+                                build_list(&pool_for_keys, "", &state.expanded_refs, pane_width),
+                                scroll,
+                            );
+                        } else {
+                            state.mode = SearchMode::Locked;
+                        }
+                        bubble = Bubble::Stop;
+                        return;
+                    }
+                    if pressed == key!(down) {
+                        state.move_by(1, init_ref, &current_list, scroll);
+                        bubble = Bubble::Stop;
+                        return;
+                    }
+                    if pressed == key!(up) {
+                        state.move_by(-1, init_ref, &current_list, scroll);
+                        bubble = Bubble::Stop;
+                        return;
+                    }
+                    match apply_text_input(&state.query, pressed) {
+                        TextInput::Changed(next) => {
+                            let next_list =
+                                build_list(&pool_for_keys, &next, &state.expanded_refs, pane_width);
+                            state.apply_query(
+                                next,
+                                init_ref,
+                                &current_list,
+                                next_list,
+                                top_line,
+                                scroll,
+                            );
+                            bubble = Bubble::Stop;
+                            return;
+                        }
+                        TextInput::Consumed => {
+                            bubble = Bubble::Stop;
+                            return;
+                        }
+                        TextInput::Ignored => {}
+                    }
+                    if (keybindings.matches(Action::HalfPageDown, pressed)
+                        || keybindings.matches(Action::HalfPageUp, pressed)
+                        || keybindings.matches(Action::PageDown, pressed)
+                        || keybindings.matches(Action::PageUp, pressed))
+                        && let Some(VerticalStep::Lines(delta)) =
+                            keybindings.vertical_step(pressed, viewport_height)
+                    {
+                        state.move_by(delta as isize, init_ref, &current_list, scroll);
+                        bubble = Bubble::Stop;
+                    }
                     return;
                 }
-                if pressed == key!(down) {
-                    state.move_by(1, init_ref, &current_list, scroll);
-                    bubble = Bubble::Stop;
+
+                let search_open = state.mode != SearchMode::Closed;
+                match pressed {
+                    k if keybindings.matches(Action::Search, k) => {
+                        state.open_search(init_ref, &current_list, top_line);
+                        bubble = Bubble::Stop;
+                    }
+                    k if keybindings.matches(Action::ToggleScope, k) => {
+                        if !search_open {
+                            state.toggle_scope(init_ref, &current_list);
+                        }
+                        bubble = Bubble::Stop;
+                    }
+                    k if keybindings.matches(Action::ToggleSpotlight, k) => {
+                        if !search_open {
+                            let index = state.active_index(init_ref, &current_list);
+                            if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
+                                && let Some(commit_index) =
+                                    pool_for_keys.browse.iter().position(|c| &c.hash == hash)
+                            {
+                                state.toggle_pinned_spotlight(
+                                    SpotlightTarget {
+                                        commit_index,
+                                        lane: None,
+                                    },
+                                    hash,
+                                    &graph_for_keys,
+                                    &pool_for_keys.browse,
+                                );
+                            }
+                        }
+                        bubble = Bubble::Stop;
+                    }
+                    k if keybindings.matches(Action::ToggleRefs, k) => {
+                        let index = state.active_index(init_ref, &current_list);
+                        if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
+                            && let Some(can_expand) =
+                                current_list.items.iter().find_map(|item| match item {
+                                    ListItem::Commit {
+                                        candidate_index,
+                                        can_expand,
+                                        ..
+                                    } if *candidate_index == index => Some(*can_expand),
+                                    _ => None,
+                                })
+                        {
+                            if state.expanded_refs.contains(hash) {
+                                state.expanded_refs.remove(hash);
+                            } else if can_expand {
+                                state.expanded_refs.insert(hash.clone());
+                            }
+                        }
+                        bubble = Bubble::Stop;
+                    }
+                    k if keybindings.matches(Action::JumpParent, k) => {
+                        if !search_open && state.query.trim().is_empty() {
+                            state.hovered_graph = None;
+                            let current = state.active_index(init_ref, &current_list);
+                            if let Some((target_candidate, target_rev)) = state.jump.jump_to_parent(
+                                current_list.candidates.get(current),
+                                &current_list,
+                                &graph_for_keys,
+                                can_load_more,
+                                last_scroll,
+                                scroll,
+                            ) {
+                                state.selected = target_candidate;
+                                state.browse_anchor = Some(target_rev);
+                            }
+                        }
+                        bubble = Bubble::Stop;
+                    }
+                    k if keybindings.matches(Action::JumpBack, k) => {
+                        if !search_open {
+                            state.hovered_graph = None;
+                            if let Some((candidate, rev)) =
+                                state.jump.jump_back(&current_list, scroll)
+                            {
+                                if let Some(candidate) = candidate {
+                                    state.selected = candidate;
+                                }
+                                state.browse_anchor = Some(rev);
+                            }
+                        }
+                        bubble = Bubble::Stop;
+                    }
+                    k if k == key!(esc) => {
+                        if state.jump.cancel_pending() {
+                            bubble = Bubble::Stop;
+                        } else if !state.expanded_refs.is_empty() {
+                            state.expanded_refs.clear();
+                            bubble = Bubble::Stop;
+                        } else if search_open {
+                            state.close_search(
+                                build_list(&pool_for_keys, "", &state.expanded_refs, pane_width),
+                                scroll,
+                            );
+                            bubble = Bubble::Stop;
+                        } else if state.pinned_spotlight.is_some() || state.hovered_graph.is_some()
+                        {
+                            state.pinned_spotlight = None;
+                            state.hovered_graph = None;
+                            bubble = Bubble::Stop;
+                        } else if can_close {
+                            should_close = true;
+                            bubble = Bubble::Stop;
+                        }
+                    }
+                    k if let Some(step) = keybindings.vertical_step(k, viewport_height) => {
+                        match step {
+                            VerticalStep::Lines(delta) => {
+                                state.move_by(delta as isize, init_ref, &current_list, scroll);
+                            }
+                            VerticalStep::Top => {
+                                state.jump_to(false, &current_list, scroll);
+                            }
+                            VerticalStep::Bottom => {
+                                state.jump_to(true, &current_list, scroll);
+                            }
+                        }
+                        bubble = Bubble::Stop;
+                    }
+                    k if keybindings.matches(Action::Open, k) => {
+                        let index = state.active_index(init_ref, &current_list);
+                        if let Some(rev) = current_list.candidates.get(index).cloned() {
+                            opened = Some((rev, Rc::clone(&current_list)));
+                        }
+                        bubble = Bubble::Stop;
+                    }
+                    _ => {}
+                }
+            });
+
+            if let Some((rev, open_list)) = opened {
+                confirm_revision(rev, &open_list.commits, &ui_for_keys);
+            }
+            if should_close && let Some(set_picking) = ui_for_keys.set_picking {
+                set_picking.set(None);
+            }
+            bubble
+        })
+        .on_paste(move |pasted| {
+            let mut bubble = Bubble::Continue;
+            set_picker.update(|state| {
+                if state.mode != SearchMode::Editing {
                     return;
                 }
-                if pressed == key!(up) {
-                    state.move_by(-1, init_ref, &current_list, scroll);
-                    bubble = Bubble::Stop;
-                    return;
-                }
-                match apply_text_input(&state.query, pressed) {
+                let current_list = if state.query == rendered_query_for_paste {
+                    Rc::clone(&list_for_paste)
+                } else {
+                    Rc::new(build_list(
+                        &pool_for_paste,
+                        &state.query,
+                        &state.expanded_refs,
+                        pane_width,
+                    ))
+                };
+                match apply_paste(&state.query, pasted) {
                     TextInput::Changed(next) => {
                         let next_list =
-                            build_list(&pool_for_keys, &next, &state.expanded_refs, pane_width);
+                            build_list(&pool_for_paste, &next, &state.expanded_refs, pane_width);
                         state.apply_query(
                             next,
-                            init_ref,
+                            initial_for_paste.as_ref(),
                             &current_list,
                             next_list,
                             top_line,
                             scroll,
                         );
                         bubble = Bubble::Stop;
-                        return;
                     }
-                    TextInput::Consumed => {
-                        bubble = Bubble::Stop;
-                        return;
-                    }
-                    TextInput::Ignored => {}
-                }
-                if (keybindings.matches(Action::HalfPageDown, pressed)
-                    || keybindings.matches(Action::HalfPageUp, pressed)
-                    || keybindings.matches(Action::PageDown, pressed)
-                    || keybindings.matches(Action::PageUp, pressed))
-                    && let Some(VerticalStep::Lines(delta)) =
-                        keybindings.vertical_step(pressed, viewport_height)
-                {
-                    state.move_by(delta as isize, init_ref, &current_list, scroll);
-                    bubble = Bubble::Stop;
-                }
-                return;
-            }
-
-            let search_open = state.mode != SearchMode::Closed;
-            match pressed {
-                k if keybindings.matches(Action::Search, k) => {
-                    state.open_search(init_ref, &current_list, top_line);
-                    bubble = Bubble::Stop;
-                }
-                k if keybindings.matches(Action::ToggleScope, k) => {
-                    if !search_open {
-                        state.toggle_scope(init_ref, &current_list);
-                    }
-                    bubble = Bubble::Stop;
-                }
-                k if keybindings.matches(Action::ToggleSpotlight, k) => {
-                    if !search_open {
-                        let index = state.active_index(init_ref, &current_list);
-                        if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
-                            && let Some(commit_index) =
-                                pool_for_keys.browse.iter().position(|c| &c.hash == hash)
-                        {
-                            state.toggle_pinned_spotlight(
-                                SpotlightTarget {
-                                    commit_index,
-                                    lane: None,
-                                },
-                                hash,
-                                &graph_for_keys,
-                                &pool_for_keys.browse,
-                            );
-                        }
-                    }
-                    bubble = Bubble::Stop;
-                }
-                k if keybindings.matches(Action::ToggleRefs, k) => {
-                    let index = state.active_index(init_ref, &current_list);
-                    if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
-                        && let Some(can_expand) =
-                            current_list.items.iter().find_map(|item| match item {
-                                ListItem::Commit {
-                                    candidate_index,
-                                    can_expand,
-                                    ..
-                                } if *candidate_index == index => Some(*can_expand),
-                                _ => None,
-                            })
-                    {
-                        if state.expanded_refs.contains(hash) {
-                            state.expanded_refs.remove(hash);
-                        } else if can_expand {
-                            state.expanded_refs.insert(hash.clone());
-                        }
-                    }
-                    bubble = Bubble::Stop;
-                }
-                k if keybindings.matches(Action::JumpParent, k) => {
-                    if !search_open && state.query.trim().is_empty() {
-                        state.hovered_graph = None;
-                        let current = state.active_index(init_ref, &current_list);
-                        if let Some((target_candidate, target_rev)) = state.jump.jump_to_parent(
-                            current_list.candidates.get(current),
-                            &current_list,
-                            &graph_for_keys,
-                            can_load_more,
-                            last_scroll,
-                            scroll,
-                        ) {
-                            state.selected = target_candidate;
-                            state.browse_anchor = Some(target_rev);
-                        }
-                    }
-                    bubble = Bubble::Stop;
-                }
-                k if keybindings.matches(Action::JumpBack, k) => {
-                    if !search_open {
-                        state.hovered_graph = None;
-                        if let Some((candidate, rev)) = state.jump.jump_back(&current_list, scroll)
-                        {
-                            if let Some(candidate) = candidate {
-                                state.selected = candidate;
-                            }
-                            state.browse_anchor = Some(rev);
-                        }
-                    }
-                    bubble = Bubble::Stop;
-                }
-                k if k == key!(esc) => {
-                    if state.jump.cancel_pending() {
-                        bubble = Bubble::Stop;
-                    } else if !state.expanded_refs.is_empty() {
-                        state.expanded_refs.clear();
-                        bubble = Bubble::Stop;
-                    } else if search_open {
-                        state.close_search(
-                            build_list(&pool_for_keys, "", &state.expanded_refs, pane_width),
-                            scroll,
-                        );
-                        bubble = Bubble::Stop;
-                    } else if state.pinned_spotlight.is_some() || state.hovered_graph.is_some() {
-                        state.pinned_spotlight = None;
-                        state.hovered_graph = None;
-                        bubble = Bubble::Stop;
-                    } else if can_close {
-                        should_close = true;
+                    TextInput::Consumed | TextInput::Ignored => {
                         bubble = Bubble::Stop;
                     }
                 }
-                k if let Some(step) = keybindings.vertical_step(k, viewport_height) => {
-                    match step {
-                        VerticalStep::Lines(delta) => {
-                            state.move_by(delta as isize, init_ref, &current_list, scroll);
-                        }
-                        VerticalStep::Top => {
-                            state.jump_to(false, &current_list, scroll);
-                        }
-                        VerticalStep::Bottom => {
-                            state.jump_to(true, &current_list, scroll);
-                        }
-                    }
-                    bubble = Bubble::Stop;
-                }
-                k if keybindings.matches(Action::Open, k) => {
-                    let index = state.active_index(init_ref, &current_list);
-                    if let Some(rev) = current_list.candidates.get(index).cloned() {
-                        opened = Some((rev, Rc::clone(&current_list)));
-                    }
-                    bubble = Bubble::Stop;
-                }
-                _ => {}
-            }
+            });
+            bubble
         });
-
-        if let Some((rev, open_list)) = opened {
-            confirm_revision(rev, &open_list.commits, &ui_for_keys);
-        }
-        if should_close && let Some(set_picking) = ui_for_keys.set_picking {
-            set_picking.set(None);
-        }
-        bubble
-    });
 
     let list_for_hover = Rc::clone(&list);
     let graph_for_hover = Rc::clone(&graph);

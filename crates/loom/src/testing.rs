@@ -124,6 +124,11 @@ impl Harness {
         self
     }
 
+    pub fn paste(&mut self, text: &str) -> &mut Self {
+        self.tree.paste(text);
+        self
+    }
+
     /// Whether a component has asked the loop to stop.
     pub fn exiting(&self) -> bool {
         self.tree.exiting()
