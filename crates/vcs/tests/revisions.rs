@@ -1,7 +1,7 @@
 //! Integration tests for commit history and commit walk orders.
 
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use file_types::CommitHash;
 use vcs::{CommitOrder, CommitScope, RangeBase, Repository, RevisionRange};
@@ -1207,4 +1207,445 @@ fn revision_range_transitions_cover_revs_swap_toggle_base_to_commit_and_expand_c
         RevisionRange::expand_commit("unknown", &commits),
         RevisionRange::Worktree
     );
+}
+
+#[test]
+fn cat_file_read_commit_parses_full_short_tag_relative_and_missing_revisions() {
+    let repo = Repo::new("cat-file-commit");
+    repo.git(&["config", "user.name", "Ada Lovelace"]);
+    repo.git(&["config", "user.email", "ada@example.com"]);
+
+    repo.write("one.txt", "1\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "root commit"],
+        "2026-03-01T00:30:00+0200",
+        "2026-03-01T00:30:00+0200",
+    );
+    let root_full = repo.git(&["rev-parse", "HEAD"]);
+    let root_short = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+    repo.git(&["tag", "-a", "v1.0.0", "-m", "annotated release"]);
+
+    repo.write("two.txt", "2\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "second commit\n\nDetailed body."],
+        "2026-03-01T23:30:00-0500",
+        "2026-03-01T23:30:00-0500",
+    );
+    let head_short = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+
+    let git = repo.open();
+    let listed = git
+        .list_commits(CommitOrder::Topological, CommitScope::All, 0, 10)
+        .expect("list_commits");
+
+    // Full 40-char SHA, 7-char short SHA, annotated tag peeling, and HEAD~1 all resolve via search_commits_stream.
+    for query in [root_full.as_str(), root_short.as_str(), "v1.0.0", "HEAD~1"] {
+        let mut batches = Vec::new();
+        git.search_commits_stream(query, 10, &vcs::SearchCancel::new(), |batch| {
+            batches.push(batch);
+        })
+        .expect("stream succeeds");
+        let first = batches
+            .first()
+            .and_then(|b| b.first())
+            .unwrap_or_else(|| panic!("expected instant lookup match for {query:?}"));
+        assert_eq!(first.hash, root_short);
+        assert_eq!(first.hash, listed[1].hash);
+        assert_eq!(first.parents, listed[1].parents);
+        assert_eq!(first.subject, "root commit");
+        assert_eq!(first.author, "Ada Lovelace");
+        assert_eq!(first.date, "2026-03-01");
+        assert_eq!(first.timestamp, listed[1].timestamp);
+    }
+
+    // Second commit parent matches abbreviated root_short and head_short matches list_commits.
+    let mut head_batches = Vec::new();
+    git.search_commits_stream("HEAD", 10, &vcs::SearchCancel::new(), |batch| {
+        head_batches.push(batch);
+    })
+    .expect("HEAD stream");
+    let head_hit = &head_batches[0][0];
+    assert_eq!(head_hit.hash, head_short);
+    assert_eq!(head_hit.parents, vec![root_short]);
+    assert_eq!(head_hit.subject, "second commit");
+    assert_eq!(head_hit.date, "2026-03-01");
+    assert_eq!(head_hit.timestamp, listed[0].timestamp);
+
+    // Invalid / whitespace / control-char / nonexistent revisions return empty cleanly without breaking batch framing.
+    for bad in ["missing-sha-9999", "bad ref", "bad\nref", "0"] {
+        let hits = git.search_commits(bad, 10).expect("bad query is safe");
+        assert!(hits.is_empty(), "expected no hits for {bad:?}: {hits:?}");
+    }
+    // Batch process remains healthy after invalid queries.
+    let after_bad = git
+        .search_commits(&root_full, 10)
+        .expect("batch still healthy");
+    assert_eq!(after_bad.len(), 1);
+    assert_eq!(after_bad[0].subject, "root commit");
+}
+
+#[test]
+fn search_commits_stream_handles_multi_token_and_tag_only_commits() {
+    let repo = Repo::new("search-multi-tag");
+    repo.write("base.txt", "base\n");
+    repo.git(&["add", "-A"]);
+    repo.git_dated(
+        &["commit", "-qm", "initial base commit"],
+        "2026-04-01T00:00:00Z",
+        "2026-04-01T00:00:00Z",
+    );
+
+    // Create an orphan-branch-like tag-only commit not reachable from any branch or remote.
+    repo.git(&["checkout", "-qb", "temp/tag-branch"]);
+    repo.write("release.txt", "tag-only\n");
+    repo.git(&["add", "-A"]);
+    let add = Command::new("git")
+        .args([
+            "commit",
+            "-qm",
+            "release: seal archive\n\nTicket REL-404 verified.",
+        ])
+        .current_dir(&repo.dir)
+        .env("GIT_AUTHOR_NAME", "Grace Hopper")
+        .env("GIT_AUTHOR_EMAIL", "grace@example.org")
+        .env("GIT_AUTHOR_DATE", "2026-04-02T00:00:00Z")
+        .env("GIT_COMMITTER_NAME", "Grace Hopper")
+        .env("GIT_COMMITTER_EMAIL", "grace@example.org")
+        .env("GIT_COMMITTER_DATE", "2026-04-02T00:00:00Z")
+        .status()
+        .unwrap();
+    assert!(add.success());
+    let tag_only_short = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+    repo.git(&["tag", "-a", "v9.0.0-tag-only", "-m", "tag only release"]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["branch", "-D", "temp/tag-branch"]);
+
+    // Main branch commits to test multi-token intersection across author/email + subject/body.
+    repo.write("work.txt", "1\n");
+    repo.git(&["add", "-A"]);
+    let c1 = Command::new("git")
+        .args([
+            "commit",
+            "-qm",
+            "fix: parser crash\n\nRef INC-7712 in decoder.",
+        ])
+        .current_dir(&repo.dir)
+        .env("GIT_AUTHOR_NAME", "Alice Builder")
+        .env("GIT_AUTHOR_EMAIL", "security-team@example.invalid")
+        .env("GIT_AUTHOR_DATE", "2026-04-03T00:00:00Z")
+        .env("GIT_COMMITTER_NAME", "Alice Builder")
+        .env("GIT_COMMITTER_EMAIL", "security-team@example.invalid")
+        .env("GIT_COMMITTER_DATE", "2026-04-03T00:00:00Z")
+        .status()
+        .unwrap();
+    assert!(c1.success());
+    let alice_short = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+
+    repo.write("work.txt", "2\n");
+    repo.git(&["add", "-A"]);
+    let c2 = Command::new("git")
+        .args(["commit", "-qm", "fix: parser warning"])
+        .current_dir(&repo.dir)
+        .env("GIT_AUTHOR_NAME", "Bob Maintainer")
+        .env("GIT_AUTHOR_EMAIL", "bob@example.invalid")
+        .env("GIT_AUTHOR_DATE", "2026-04-04T00:00:00Z")
+        .env("GIT_COMMITTER_NAME", "Bob Maintainer")
+        .env("GIT_COMMITTER_EMAIL", "bob@example.invalid")
+        .env("GIT_COMMITTER_DATE", "2026-04-04T00:00:00Z")
+        .status()
+        .unwrap();
+    assert!(c2.success());
+
+    let git = repo.open();
+
+    // Multi-token across author + subject (longest token is "builder" -> author pass, or "crash" -> grep pass).
+    let author_subject = git.search_commits("alice crash", 50).unwrap();
+    assert_eq!(author_subject.len(), 1);
+    assert_eq!(author_subject[0].hash, alice_short);
+
+    let builder_fix = git.search_commits("builder fix", 50).unwrap();
+    assert_eq!(builder_fix.len(), 1);
+    assert_eq!(builder_fix[0].hash, alice_short);
+
+    // Multi-token across author_email + body.
+    let email_body = git
+        .search_commits("security-team@example INC-7712", 50)
+        .unwrap();
+    assert_eq!(email_body.len(), 1);
+    assert_eq!(email_body[0].hash, alice_short);
+
+    // Tag-only commit found via Pass 3 (both single-token and multi-token).
+    let tag_single = git.search_commits("REL-404", 50).unwrap();
+    assert_eq!(tag_single.len(), 1);
+    assert_eq!(tag_single[0].hash, tag_only_short);
+
+    let tag_multi = git.search_commits("hopper seal", 50).unwrap();
+    assert_eq!(tag_multi.len(), 1);
+    assert_eq!(tag_multi[0].hash, tag_only_short);
+
+    // Packed refs + linked worktree still find tag-only commits via `packed-refs` and `commondir`.
+    repo.git(&["pack-refs", "--all"]);
+    let packed_tag = git.search_commits("REL-404", 50).unwrap();
+    assert_eq!(packed_tag.len(), 1);
+    assert_eq!(packed_tag[0].hash, tag_only_short);
+
+    let wt_dir =
+        std::env::temp_dir().join(format!("codediff-revs-search-wt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&wt_dir);
+    repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "feat/search-wt",
+        wt_dir.to_str().unwrap(),
+        "HEAD",
+    ]);
+    let wt_tag = Repository::open(&wt_dir)
+        .expect("open linked worktree")
+        .search_commits("REL-404", 50)
+        .expect("search in linked worktree");
+    let _ = std::fs::remove_dir_all(&wt_dir);
+    assert_eq!(wt_tag.len(), 1);
+    assert_eq!(wt_tag[0].hash, tag_only_short);
+}
+
+#[test]
+fn search_commits_stream_short_circuits_resolved_hex_sha_in_single_batch() {
+    let repo = Repo::new("search-sha-short-circuit");
+    repo.write("file.txt", "1\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "feat: original target commit"]);
+    let target_full = repo.git(&["rev-parse", "HEAD"]);
+    let target_short = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+    let target_7 = &target_full[..7];
+
+    // Second commit mentions the full 40-char SHA in its body (like `git revert`).
+    repo.write("file.txt", "2\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&[
+        "commit",
+        "-qm",
+        &format!("revert: undo target\n\nThis reverts commit {target_full}."),
+    ]);
+
+    let git = repo.open();
+
+    // Both 7-char short SHA and 40-char full SHA resolve via cat-file and finish in 1 batch
+    // without running trailing `git log --grep` passes.
+    for query in [target_7, target_full.as_str()] {
+        let mut batches = Vec::new();
+        git.search_commits_stream(query, 50, &vcs::SearchCancel::new(), |batch| {
+            batches.push(batch);
+        })
+        .expect("stream succeeds");
+        assert_eq!(batches.len(), 1, "expected single batch for {query:?}");
+        assert_eq!(batches[0].len(), 1, "expected single commit for {query:?}");
+        assert_eq!(batches[0][0].hash, target_short);
+        assert_eq!(batches[0][0].subject, "feat: original target commit");
+    }
+}
+
+#[test]
+fn search_cancel_stops_stream_cleanly_and_invalidate_refreshes_batch_lookup() {
+    let repo = Repo::new("search-cancel-invalidate");
+    for idx in 0..30 {
+        repo.write("log.txt", &format!("entry {idx}\n"));
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-qm", &format!("common-token commit {idx}")]);
+    }
+    let git = repo.open();
+
+    // 1. Pre-cancelled token emits nothing and returns Ok(()).
+    let pre_cancel = vcs::SearchCancel::new();
+    pre_cancel.cancel();
+    let mut pre_hits = Vec::new();
+    git.search_commits_stream("common-token", 50, &pre_cancel, |batch| {
+        pre_hits.extend(batch);
+    })
+    .expect("cancelled search returns Ok");
+    assert!(pre_hits.is_empty());
+
+    // 2. Cancelling mid-flight from inside the first batch callback stops further batches.
+    let mid_cancel = vcs::SearchCancel::new();
+    let mut mid_batches = 0usize;
+    let mut mid_hits = Vec::new();
+    git.search_commits_stream("common-token", 50, &mid_cancel, |batch| {
+        mid_batches += 1;
+        mid_hits.extend(batch);
+        // Cancel after the first 16-commit batch so pass 1 is aborted mid-stream.
+        mid_cancel.cancel();
+    })
+    .expect("mid-flight cancel returns Ok");
+    assert_eq!(mid_batches, 1);
+    assert_eq!(mid_hits.len(), 16);
+
+    // 3. Prime persistent cat-file batch, invalidate repo, create new packed/loose commit, and find it immediately.
+    let initial_head = repo.git(&["rev-parse", "HEAD"]);
+    assert_eq!(git.search_commits(&initial_head, 10).unwrap().len(), 1);
+
+    repo.write("fresh.txt", "new\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "freshly created commit"]);
+    let fresh_full = repo.git(&["rev-parse", "HEAD"]);
+    let fresh_short = CommitHash::new(repo.git(&["rev-parse", "--short", "HEAD"]));
+
+    git.invalidate();
+    let found = git
+        .search_commits(&fresh_full, 10)
+        .expect("lookup after invalidate");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].hash, fresh_short);
+    assert_eq!(found[0].subject, "freshly created commit");
+}
+
+#[test]
+fn search_commits_resolves_ambiguous_4_char_hex_prefix_commit_blob_collision_and_deep_author_history()
+ {
+    use std::collections::HashMap;
+    use std::io::Write;
+
+    let repo = Repo::new("fast-import-ambiguous");
+
+    // Import 900 commits in one `git fast-import` process (~15ms) to guarantee a 4-char
+    // SHA collision plus >500 commits by one author.
+    let mut fast_import = Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(&repo.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn git fast-import");
+
+    {
+        let stdin = fast_import.stdin.as_mut().expect("fast-import stdin");
+        for i in 0..900usize {
+            let ts = 1_700_000_000 + i as i64;
+            let (author, email) = if i == 100 {
+                ("Ada Lovelace", "ada@example.org")
+            } else {
+                ("Prolific Author", "prolific@example.org")
+            };
+            let msg = if i == 100 {
+                format!("commit {i} needle-alpha\n")
+            } else {
+                format!("commit {i}\n")
+            };
+            writeln!(
+                stdin,
+                "commit refs/heads/main\nmark :{}\nauthor {author} <{email}> {ts} +0000\ncommitter {author} <{email}> {ts} +0000\ndata {}\n{msg}",
+                i + 1,
+                msg.len()
+            )
+            .expect("write fast-import commit");
+        }
+    }
+    let fi_out = fast_import.wait_with_output().expect("wait fast-import");
+    assert!(
+        fi_out.status.success(),
+        "git fast-import failed: {}",
+        String::from_utf8_lossy(&fi_out.stderr)
+    );
+    repo.git(&["checkout", "-qf", "main"]);
+
+    let rev_list = repo.git(&["rev-list", "HEAD"]);
+    let full_hashes: Vec<&str> = rev_list.lines().collect();
+    assert_eq!(full_hashes.len(), 900);
+
+    let mut by_prefix4: HashMap<&str, Vec<&str>> = HashMap::new();
+    for sha in &full_hashes {
+        by_prefix4.entry(&sha[..4]).or_default().push(sha);
+    }
+    let (&ambig_prefix, colliding_fulls) = by_prefix4
+        .iter()
+        .find(|(_, list)| list.len() >= 2)
+        .expect("expected 4-char hex prefix collision among 900 commits");
+
+    // Hash 800 tiny blobs in one process so at least one shares a unique commit's 4-char prefix.
+    let mut commit_by_prefix4: HashMap<&str, &str> = HashMap::new();
+    for (&p, list) in &by_prefix4 {
+        if list.len() == 1 {
+            commit_by_prefix4.insert(p, list[0]);
+        }
+    }
+    let blob_dir = repo.dir.join("blob-seeds");
+    std::fs::create_dir_all(&blob_dir).unwrap();
+    let mut paths_input = String::new();
+    for j in 0..800usize {
+        let p = blob_dir.join(format!("b{j}"));
+        std::fs::write(&p, format!("blob seed {j}\n")).unwrap();
+        paths_input.push_str(&format!("blob-seeds/b{j}\n"));
+    }
+    let mut ho = Command::new("git")
+        .args(["hash-object", "-w", "--stdin-paths"])
+        .current_dir(&repo.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn git hash-object");
+    ho.stdin
+        .as_mut()
+        .unwrap()
+        .write_all(paths_input.as_bytes())
+        .unwrap();
+    let ho_out = ho.wait_with_output().unwrap();
+    assert!(ho_out.status.success());
+    let _ = std::fs::remove_dir_all(&blob_dir);
+    let blob_shas = String::from_utf8_lossy(&ho_out.stdout);
+    let (unique_prefix, unique_commit_full) = blob_shas
+        .lines()
+        .find_map(|sha| {
+            let p4 = sha.get(..4)?;
+            commit_by_prefix4
+                .get(p4)
+                .map(|&full| (p4.to_owned(), full.to_owned()))
+        })
+        .expect("expected blob collision on a unique 4-char commit prefix among 800 blobs");
+
+    let git = repo.open();
+
+    // 1. Ambiguous 4-char hex prefix across >=2 commits emits all colliding commits newest-first.
+    let ambig_hits = git.search_commits(ambig_prefix, 50).unwrap();
+    assert_eq!(
+        ambig_hits.len(),
+        colliding_fulls.len(),
+        "expected all colliding commits for {ambig_prefix:?}, got {ambig_hits:?}"
+    );
+    for (hit, full) in ambig_hits.iter().zip(colliding_fulls.iter()) {
+        assert!(full.starts_with(hit.hash.as_str()));
+    }
+    assert!(
+        ambig_hits
+            .windows(2)
+            .all(|w| w[0].timestamp >= w[1].timestamp),
+        "ambiguous hits must be sorted newest-first"
+    );
+
+    // 2. Multi-token query combining an ambiguous 4-char prefix + subject token narrows to the matching commit.
+    let target_full = colliding_fulls[0];
+    let target_subject_word = ambig_hits[0]
+        .subject
+        .split_whitespace()
+        .last()
+        .unwrap()
+        .to_owned();
+    let multi_query = format!("{ambig_prefix} {target_subject_word}");
+    let multi_hits = git.search_commits(&multi_query, 50).unwrap();
+    assert_eq!(multi_hits.len(), 1);
+    assert!(target_full.starts_with(multi_hits[0].hash.as_str()));
+
+    // 3. Commit + blob 4-char prefix collision resolves cleanly to the single commit.
+    let disambiguated = git.search_commits(&unique_prefix, 50).unwrap();
+    assert_eq!(disambiguated.len(), 1);
+    assert!(unique_commit_full.starts_with(disambiguated[0].hash.as_str()));
+
+    // 4. Author search beyond 200 commits (using >500-commit limit) still reaches commit #100 (depth ~800).
+    let deep_author_hits = git.search_commits("Prolific Author", 1000).unwrap();
+    assert_eq!(deep_author_hits.len(), 899);
+    let deep_multi = git.search_commits("ada needle-alpha", 1000).unwrap();
+    assert_eq!(deep_multi.len(), 1);
+    assert_eq!(deep_multi[0].subject, "commit 100 needle-alpha");
 }

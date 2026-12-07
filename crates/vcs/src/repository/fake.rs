@@ -9,7 +9,8 @@ use crate::error::Error;
 use crate::repo::Repo;
 
 use super::{
-    Commit, CommitDetail, CommitScope, RangeBase, Repository, RevisionRange, Source, find_commit,
+    Commit, CommitDetail, CommitScope, RangeBase, Repository, RevisionRange, SearchCancel, Source,
+    find_commit,
 };
 
 type FilesCallback =
@@ -77,10 +78,26 @@ impl Fake {
             .collect())
     }
 
-    pub(super) fn search_commits(&self, query: &str, limit: usize) -> crate::Result<Vec<Commit>> {
+    pub(super) fn search_commits_stream(
+        &self,
+        query: &str,
+        limit: usize,
+        cancel: &SearchCancel,
+        mut on_batch: impl FnMut(Vec<Commit>),
+    ) -> crate::Result<()> {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
         let all =
             (self.commits.lock().unwrap())(CommitScope::All, usize::MAX).map_err(Error::Fake)?;
-        Ok(search_slice(&all, query, limit))
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        let hits = search_slice(&all, query, limit);
+        if !hits.is_empty() && !cancel.is_cancelled() {
+            on_batch(hits);
+        }
+        Ok(())
     }
 
     pub(super) fn resolve_commits(&self, revs: &[String]) -> crate::Result<Vec<Commit>> {
@@ -125,32 +142,45 @@ impl Fake {
 }
 
 fn search_slice(commits: &[Commit], query: &str, limit: usize) -> Vec<Commit> {
-    let needle = query.trim().to_lowercase();
-    if limit == 0 || needle.is_empty() {
+    let tokens: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if limit == 0 || tokens.is_empty() {
         return Vec::new();
     }
     let mut out = Vec::new();
-    if (4..=40).contains(&needle.len())
-        && needle.bytes().all(|b| b.is_ascii_hexdigit())
-        && let Some(exact) = commits.iter().find(|c| {
-            let h = c.hash.as_str().to_lowercase();
-            h.starts_with(&needle) || needle.starts_with(&h)
-        })
-    {
-        out.push(exact.clone());
+    if tokens.len() == 1 {
+        let needle = &tokens[0];
+        if (4..=40).contains(&needle.len())
+            && needle.bytes().all(|b| b.is_ascii_hexdigit())
+            && let Some(exact) = commits.iter().find(|c| {
+                let h = c.hash.as_str().to_lowercase();
+                h.starts_with(needle) || needle.starts_with(&h)
+            })
+        {
+            out.push(exact.clone());
+        }
     }
     for c in commits {
         if out.len() >= limit {
             break;
         }
-        let hit = c.subject.to_lowercase().contains(&needle)
-            || c.author.to_lowercase().contains(&needle)
-            || c.hash.as_str().to_lowercase().contains(&needle);
-        if hit && !out.iter().any(|seen| seen.hash == c.hash) {
+        if commit_matches_tokens(c, &tokens) && !out.iter().any(|seen| seen.hash == c.hash) {
             out.push(c.clone());
         }
     }
     out
+}
+
+fn commit_matches_tokens(commit: &Commit, tokens: &[String]) -> bool {
+    tokens.iter().all(|token| {
+        let t = token.as_str();
+        commit.subject.to_lowercase().contains(t)
+            || commit.author.to_lowercase().contains(t)
+            || commit.date.to_lowercase().contains(t)
+            || commit.hash.as_str().to_lowercase().contains(t)
+            || commit.branches.iter().any(|b| b.to_lowercase().contains(t))
+            || commit.remotes.iter().any(|r| r.to_lowercase().contains(t))
+            || commit.tags.iter().any(|tag| tag.to_lowercase().contains(t))
+    })
 }
 
 #[cfg(test)]

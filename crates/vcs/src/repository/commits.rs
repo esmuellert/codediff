@@ -6,7 +6,9 @@ use file_types::{CommitHash, File, Rev, Revs};
 
 use crate::git::diff::{name_status, numstat};
 use crate::git::log::{self, Entry, Order, Scope};
-use crate::git::{refs, rev_parse};
+use crate::git::{refs, rev_parse, search};
+
+pub use crate::git::search::SearchCancel;
 
 use super::Repository;
 use super::list::{GitLineStats, apply_stats_to_file, diff_entry_to_file};
@@ -158,15 +160,64 @@ impl Repository {
         Ok(entries_to_ref_commits(refs::list(&self.repo)?))
     }
 
-    /// Searches the entire repository (`--all`) by commit message, author, or commit hash prefix.
+    /// Streams commit search matches in batches for `query` up to `limit`, stopping early if `cancel` is triggered.
+    pub fn search_commits_stream(
+        &self,
+        query: &str,
+        limit: usize,
+        cancel: &SearchCancel,
+        mut on_batch: impl FnMut(Vec<Commit>),
+    ) -> crate::Result<()> {
+        match &self.source {
+            super::Source::Fake(fake) => fake.search_commits_stream(query, limit, cancel, on_batch),
+            super::Source::Git {
+                commits_batch,
+                abbrev_len,
+                ..
+            } => search::stream(
+                &self.repo,
+                commits_batch,
+                *abbrev_len,
+                query,
+                limit,
+                cancel,
+                &mut |entries| {
+                    on_batch(entries.into_iter().map(entry_to_commit).collect());
+                },
+            ),
+        }
+    }
+
+    /// Searches the entire repository by commit message, author, or revision/hash prefix.
     pub fn search_commits(&self, query: &str, limit: usize) -> crate::Result<Vec<Commit>> {
         if let super::Source::Fake(fake) = &self.source {
-            return fake.search_commits(query, limit);
+            let mut results = Vec::new();
+            fake.search_commits_stream(query, limit, &SearchCancel::new(), |batch| {
+                results.extend(batch);
+            })?;
+            return Ok(results);
         }
-        Ok(log::search(&self.repo, query, limit)?
-            .into_iter()
-            .map(entry_to_commit)
-            .collect())
+        let mut results = Vec::new();
+        self.search_commits_stream(query, limit, &SearchCancel::new(), |batch| {
+            results.extend(batch);
+        })?;
+        // Keep `search_commits` returning full ref badges for legacy callers until Commit 3.
+        if let Ok(refs) = self.list_refs() {
+            let mut by_hash: HashMap<&CommitHash, &Commit> = HashMap::with_capacity(refs.len());
+            for r in &refs {
+                by_hash.insert(&r.hash, r);
+            }
+            for commit in &mut results {
+                if let Some(tip) = by_hash.get(&commit.hash) {
+                    commit.current = tip.current;
+                    commit.origin_head = tip.origin_head;
+                    commit.branches = tip.branches.clone();
+                    commit.remotes = tip.remotes.clone();
+                    commit.tags = tip.tags.clone();
+                }
+            }
+        }
+        Ok(results)
     }
 
     /// Loads full metadata, message body, and first-parent changed files for `hash`.

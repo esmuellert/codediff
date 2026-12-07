@@ -188,64 +188,6 @@ pub fn list(
     parse(&run::run(&repo.root, &args)?)
 }
 
-fn is_hex_prefix(query: &str) -> bool {
-    (4..=40).contains(&query.len()) && query.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// Searches the entire repository across commit messages, authors, and commit hash prefixes.
-pub fn search(repo: &Repo, query: &str, limit: usize) -> Result<Vec<Entry>> {
-    let needle = query.trim();
-    if limit == 0 || needle.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let count = format!("-n{limit}");
-    let grep_arg = format!("--grep={needle}");
-    let author_arg = format!("--author={needle}");
-    let run_query = |filter: &str| {
-        parse(&run::run(
-            &repo.root,
-            &[
-                "log",
-                "--all",
-                "--decorate=full",
-                "--date-order",
-                "-i",
-                "-F",
-                filter,
-                &count,
-                FORMAT,
-            ],
-        )?)
-    };
-
-    let mut combined = run_query(&grep_arg)?;
-    for entry in run_query(&author_arg)? {
-        if !combined.iter().any(|seen| seen.hash == entry.hash) {
-            combined.push(entry);
-        }
-    }
-    combined.sort_by_key(|entry| std::cmp::Reverse(entry.timestamp));
-
-    let mut entries = Vec::with_capacity(combined.len().min(limit));
-    if is_hex_prefix(needle)
-        && let Ok(mut resolved) = resolve(repo, &[needle.to_owned()])
-        && let Some(exact) = resolved.pop()
-    {
-        entries.push(exact);
-    }
-    for entry in combined {
-        if entries.len() >= limit {
-            break;
-        }
-        if !entries.iter().any(|seen| seen.hash == entry.hash) {
-            entries.push(entry);
-        }
-    }
-    entries.truncate(limit);
-    Ok(entries)
-}
-
 fn checked_out_branch(repo: &Repo) -> Option<String> {
     let head = std::fs::read_to_string(repo.control_dir.join("HEAD")).ok()?;
     let target = head.trim().strip_prefix("ref: ")?;

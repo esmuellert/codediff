@@ -8,7 +8,8 @@ mod read;
 mod revision_range;
 
 pub use commits::{
-    Commit, CommitDetail, CommitOrder, CommitScope, find_commit, head_commit, is_head_rev,
+    Commit, CommitDetail, CommitOrder, CommitScope, SearchCancel, find_commit, head_commit,
+    is_head_rev,
 };
 pub use revision_range::{RangeBase, RevisionRange};
 
@@ -17,7 +18,7 @@ use std::sync::Mutex;
 
 use file_types::Revs;
 
-use crate::git::{self, cat_file, rev_parse, stage};
+use crate::git::{self, cat_file, rev_parse, search, stage};
 use crate::repo::Repo;
 
 #[derive(Debug)]
@@ -25,8 +26,12 @@ enum Source {
     Git {
         /// Resolved lazily and cleared by [`Repository::invalidate`] when `HEAD` changes.
         revs: Mutex<Option<Revs>>,
-        /// The `cat-file --batch` child, opened on first use.
+        /// The `cat-file --batch` child for blob reads, opened on first use.
         blobs: Option<cat_file::Batch>,
+        /// Persistent `cat-file --batch` child for instant commit-SHA lookups.
+        commits_batch: Box<Mutex<Option<cat_file::Batch>>>,
+        /// Repository short-hash length matching `git log %h` / `for-each-ref`.
+        abbrev_len: usize,
     },
     Fake(fake::Fake),
 }
@@ -44,11 +49,15 @@ impl Repository {
     /// `path` is a place to start looking, not the root: the backend discovers
     /// that, and every path built afterwards is relative to what it found.
     pub fn open(path: &Path) -> crate::Result<Self> {
+        let repo = rev_parse::find_repo(path)?;
+        let abbrev_len = search::abbrev_length(&repo);
         Ok(Self {
-            repo: rev_parse::find_repo(path)?,
+            repo,
             source: Source::Git {
                 revs: Mutex::new(None),
                 blobs: None,
+                commits_batch: Box::new(Mutex::new(None)),
+                abbrev_len,
             },
         })
     }
@@ -63,8 +72,14 @@ impl Repository {
 
     /// Clears cached working-tree `HEAD` revisions after a commit or branch switch.
     pub fn invalidate(&self) {
-        if let Source::Git { revs, .. } = &self.source {
+        if let Source::Git {
+            revs,
+            commits_batch,
+            ..
+        } = &self.source
+        {
             *revs.lock().unwrap() = None;
+            *commits_batch.lock().unwrap() = None;
         }
     }
 
