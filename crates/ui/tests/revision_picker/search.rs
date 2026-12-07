@@ -11,7 +11,7 @@ use ui::{RangeBase, RevisionRange};
 
 use crate::common::{
     PickerFixture, PickerHost, PickerHostProps, commit, decorated_commits, fake_worktree_files,
-    harness, mount_picker, press_text, selected_row_containing, wait_pool,
+    harness, mount_picker, mount_picker_with_pool, press_text, selected_row_containing, wait_pool,
 };
 
 #[test]
@@ -151,7 +151,7 @@ fn cjk_query_backspace_enter_on_open_and_empty_no_matches_state() {
     commits.push(cjk);
 
     let range_log = Rc::new(RefCell::new(RevisionRange::Worktree));
-    let mut h = mount_picker(
+    let (mut h, pool) = mount_picker_with_pool(
         PickerFixture {
             commits: Rc::new(commits),
             worktree_files: Some(6),
@@ -178,6 +178,8 @@ fn cjk_query_backspace_enter_on_open_and_empty_no_matches_state() {
             .starts_with(" \u{e0b6} \u{f422} 搜索过滤🦀▏")
     );
     assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
+    // While background search may still be in flight or just settled, wait for pool before asserting final empty state.
+    wait_pool(&pool, &mut h);
     assert_eq!(h.screen_line(2), " No revisions match.");
 
     // Backspace deletes '🦀' (4-byte UTF-8), then '滤' (3-byte UTF-8) -> "搜索过" matches!
@@ -202,9 +204,10 @@ fn cjk_query_backspace_enter_on_open_and_empty_no_matches_state() {
         }
     );
 
-    // Re-enter editing, append non-matching suffix -> " No revisions match.", Enter locks cleanly.
+    // Re-enter editing, append non-matching suffix -> wait for search to settle -> " No revisions match.", Enter locks cleanly.
     h.press(key!('/')).force_draw();
     press_text(&mut h, "zzzz");
+    wait_pool(&pool, &mut h);
     assert_eq!(h.screen_line(2), " No revisions match.");
     h.press(key!(enter)).force_draw();
     assert!(
@@ -937,4 +940,461 @@ fn bracketed_paste_updates_search_atomically_in_editing_and_ignores_closed_and_l
         h.screen_line(1)
     );
     assert!(!h.screen_line(1).contains("extra-ignored"));
+}
+
+#[test]
+fn honest_searching_state_transitions_to_no_matches_after_gated_search_finishes() {
+    use std::sync::mpsc;
+
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let started_tx = std::sync::Mutex::new(Some(started_tx));
+    let release_rx = std::sync::Mutex::new(Some(release_rx));
+
+    let pool = WorkPool::new();
+    let vcs = Rc::new(VcsService::fake(
+        pool.clone(),
+        |_| Ok(Vec::new()),
+        |_, _| Ok(decorated_commits()),
+    ));
+    let search = Rc::new(ui::services::CommitSearchService::fake_stream(
+        pool.clone(),
+        move |_query, _limit, _cancel, _on_batch| {
+            if let Some(tx) = started_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = release_rx.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+            Ok(())
+        },
+    ));
+    let watcher = Rc::new(ui::services::WatcherService::fake());
+
+    #[component]
+    fn GatedSearchHost(
+        scope: &mut Scope,
+        vcs: Rc<VcsService>,
+        search: Rc<ui::services::CommitSearchService>,
+        watcher: Rc<ui::services::WatcherService>,
+    ) -> Node {
+        let _ = scope;
+        rsx! {
+            Ui {
+                value: Context {
+                    theme: Rc::new(Theme::DARK),
+                    picking: Some(PickerTarget::From),
+                    vcs: Some(Rc::clone(vcs)),
+                    commit_search: Some(Rc::clone(search)),
+                    watcher: Some(Rc::clone(watcher)),
+                    ..Context::default()
+                },
+                RevisionPicker { on_highlight: None }
+            }
+        }
+    }
+
+    let mut h = Harness::new::<GatedSearchHost>(
+        GatedSearchHostProps {
+            vcs,
+            search,
+            watcher,
+        },
+        100,
+        10,
+    );
+    wait_pool(&pool, &mut h);
+
+    h.press(key!('/')).force_draw();
+    press_text(&mut h, "nonexistent");
+    started_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    h.force_draw();
+    assert_eq!(h.screen_line(2), " Searching revisions…");
+
+    // Locking while search is still in-flight surfaces Searching… in the SearchBar badge.
+    h.press(key!(enter)).force_draw();
+    assert!(
+        h.screen_line(1).ends_with("Searching… \u{e0b4}"),
+        "{:?}",
+        h.screen_line(1)
+    );
+    assert_eq!(h.screen_line(2), " Searching revisions…");
+
+    release_tx.send(()).unwrap();
+    wait_pool(&pool, &mut h);
+
+    assert!(
+        h.screen_line(1).ends_with("/ edit \u{e0b4}"),
+        "{:?}",
+        h.screen_line(1)
+    );
+    assert_eq!(h.screen_line(2), " No revisions match.");
+}
+
+#[test]
+fn streaming_batch_arrival_preserves_user_selection_anchor() {
+    use std::sync::mpsc;
+
+    let (batch1_tx, batch1_rx) = mpsc::channel::<()>();
+    let (allow_batch2_tx, allow_batch2_rx) = mpsc::channel::<()>();
+    let batch1_tx = std::sync::Mutex::new(Some(batch1_tx));
+    let allow_batch2_rx = std::sync::Mutex::new(Some(allow_batch2_rx));
+
+    let pool = WorkPool::new();
+    let vcs = Rc::new(VcsService::fake(
+        pool.clone(),
+        |_| Ok(Vec::new()),
+        |_, _| Ok(Vec::new()),
+    ));
+
+    // Commit A (older timestamp, matched in batch 1) and Commit B (newer timestamp, streamed in batch 2
+    // so ranking places B above A). Commit C is also in batch 1 so user can select A with Down.
+    let mut commit_c = commit("c000001", &[], "streamed alpha first");
+    commit_c.timestamp = 300;
+    let mut commit_a = commit("a000002", &[], "streamed beta target");
+    commit_a.timestamp = 100;
+    let mut commit_b = commit("b000003", &[], "streamed top newer");
+    commit_b.timestamp = 500;
+
+    let search = Rc::new(ui::services::CommitSearchService::fake_stream(
+        pool.clone(),
+        move |_query, _limit, _cancel, on_batch| {
+            on_batch(vec![commit_c.clone(), commit_a.clone()]);
+            if let Some(tx) = batch1_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = allow_batch2_rx.lock().unwrap().take() {
+                let _ = rx.recv();
+            }
+            on_batch(vec![commit_b.clone()]);
+            Ok(())
+        },
+    ));
+    let watcher = Rc::new(ui::services::WatcherService::fake());
+
+    #[component]
+    fn StreamAnchorHost(
+        scope: &mut Scope,
+        vcs: Rc<VcsService>,
+        search: Rc<ui::services::CommitSearchService>,
+        watcher: Rc<ui::services::WatcherService>,
+    ) -> Node {
+        let _ = scope;
+        rsx! {
+            Ui {
+                value: Context {
+                    theme: Rc::new(Theme::DARK),
+                    picking: Some(PickerTarget::From),
+                    vcs: Some(Rc::clone(vcs)),
+                    commit_search: Some(Rc::clone(search)),
+                    watcher: Some(Rc::clone(watcher)),
+                    ..Context::default()
+                },
+                RevisionPicker { on_highlight: None }
+            }
+        }
+    }
+
+    let mut h = Harness::new::<StreamAnchorHost>(
+        StreamAnchorHostProps {
+            vcs,
+            search,
+            watcher,
+        },
+        100,
+        10,
+    );
+    wait_pool(&pool, &mut h);
+
+    h.press(key!('/')).force_draw();
+    press_text(&mut h, "streamed");
+    batch1_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    for _ in 0..4 {
+        h.force_draw();
+    }
+    assert!(h.screen_line(2).contains("streamed alpha first"));
+    assert!(h.screen_line(3).contains("streamed beta target"));
+
+    // User explicitly navigates Down to `streamed beta target` while batch 2 is still pending.
+    h.press(key!(down)).force_draw();
+    assert_eq!(
+        selected_row_containing(&mut h, "streamed beta target"),
+        Some(3)
+    );
+
+    // Batch 2 arrives and inserts `streamed top newer` at row 2 (above `streamed beta target`),
+    // shifting `streamed beta target` down to row 4 — selection MUST remain anchored on `streamed beta target`!
+    allow_batch2_tx.send(()).unwrap();
+    wait_pool(&pool, &mut h);
+
+    assert!(h.screen_line(2).contains("streamed top newer"));
+    assert!(h.screen_line(3).contains("streamed alpha first"));
+    assert!(h.screen_line(4).contains("streamed beta target"));
+    assert_eq!(
+        selected_row_containing(&mut h, "streamed beta target"),
+        Some(4)
+    );
+}
+
+#[test]
+fn tiered_ranking_multi_token_and_ref_hydration_render_exact_hits_first_with_capsules() {
+    use std::process::Command;
+
+    let repo_dir = tempfile::tempdir().expect("temp git repo");
+    let git = |args: &[&str], date: &str| -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(repo_dir.path())
+            .env("GIT_AUTHOR_NAME", "Ada Lovelace")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_NAME", "Ada Lovelace")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .env("GIT_COMMITTER_DATE", date)
+            .output()
+            .expect("running git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+
+    git(&["init", "-q", "-b", "main"], "2026-06-01T00:00:00Z");
+    git(
+        &["config", "core.autocrlf", "false"],
+        "2026-06-01T00:00:00Z",
+    );
+
+    std::fs::write(repo_dir.path().join("a.txt"), "1\n").unwrap();
+    git(&["add", "-A"], "2026-06-01T00:00:00Z");
+    git(
+        &[
+            "commit",
+            "-qm",
+            "chore: mention engine in body\n\nMentions v2.0-beta and engine keyword.",
+        ],
+        "2026-06-01T00:00:00Z",
+    );
+    let body_sha = git(&["rev-parse", "HEAD"], "2026-06-01T00:00:00Z");
+
+    std::fs::write(repo_dir.path().join("a.txt"), "2\n").unwrap();
+    git(&["add", "-A"], "2026-06-02T00:00:00Z");
+    git(
+        &["commit", "-qm", "feat: build analytical engine"],
+        "2026-06-02T00:00:00Z",
+    );
+    git(&["tag", "v2.0-beta"], "2026-06-02T00:00:00Z");
+    let tagged_sha = git(&["rev-parse", "--short", "HEAD"], "2026-06-02T00:00:00Z");
+
+    std::fs::write(repo_dir.path().join("a.txt"), "3\n").unwrap();
+    git(&["add", "-A"], "2026-06-03T00:00:00Z");
+    git(
+        &["commit", "-qm", "docs: follow up after v2.0-beta"],
+        "2026-06-03T00:00:00Z",
+    );
+
+    let pool = WorkPool::new();
+    let opened = vcs::Repository::open(repo_dir.path()).unwrap();
+    let vcs = Rc::new(VcsService::new(pool.clone(), opened));
+    vcs.prefetch_commits();
+    let search = Rc::new(vcs.commit_search());
+
+    #[component]
+    fn TieredRepoHost(
+        scope: &mut Scope,
+        vcs: Rc<VcsService>,
+        search: Rc<ui::services::CommitSearchService>,
+    ) -> Node {
+        let _ = scope;
+        rsx! {
+            Ui {
+                value: Context {
+                    theme: Rc::new(Theme::DARK),
+                    picking: Some(PickerTarget::From),
+                    vcs: Some(Rc::clone(vcs)),
+                    commit_search: Some(Rc::clone(search)),
+                    ..Context::default()
+                },
+                RevisionPicker { on_highlight: None }
+            }
+        }
+    }
+
+    let mut h = Harness::new::<TieredRepoHost>(
+        TieredRepoHostProps {
+            vcs: Rc::clone(&vcs),
+            search: Rc::clone(&search),
+        },
+        110,
+        10,
+    );
+    wait_pool(&pool, &mut h);
+
+    // 1. Exact tag `v2.0-beta` ranks Tier 0 at row 2 ahead of newer `docs: follow up after v2.0-beta`,
+    //    AND renders its hydrated `v2.0-beta` tag capsule even when streamed via `--no-decorate`.
+    h.press(key!('/')).force_draw();
+    press_text(&mut h, "v2.0-beta");
+    wait_pool(&pool, &mut h);
+    assert!(
+        h.screen_line(2).contains("\u{e0b6}v2.0-beta\u{e0b4}"),
+        "exact tag match must rank #1 with hydrated tag capsule:\n{}",
+        h.screen().join("\n")
+    );
+    assert!(h.screen_line(2).contains(&tagged_sha));
+
+    // 2. Multi-token query `"ada engine"` matches subject+author and body+author across tokens.
+    h.press(key!(ctrl - u)).force_draw();
+    press_text(&mut h, "ada engine");
+    wait_pool(&pool, &mut h);
+    assert!(
+        h.screen_line(2).contains("feat: build analytical engine"),
+        "subject match must rank ahead of body-only match:\n{}",
+        h.screen().join("\n")
+    );
+    assert!(h.screen_line(3).contains("chore: mention engine in body"));
+
+    // 3. Pasting full 40-char SHA resolves Tier 0 directly via cat-file!
+    h.press(key!(ctrl - u)).force_draw();
+    h.paste(&body_sha).force_draw();
+    wait_pool(&pool, &mut h);
+    assert!(
+        h.screen_line(2).contains("chore: mention engine in body"),
+        "full 40-char SHA paste must resolve directly:\n{}",
+        h.screen().join("\n")
+    );
+    assert!(h.screen_line(3).is_empty());
+}
+
+#[test]
+fn slash_search_with_real_vcs_finds_prolific_author_commits_past_200_and_ambiguous_4_char_prefix() {
+    use std::collections::HashMap;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let repo_dir = tempfile::tempdir().expect("temp git repo");
+    let fast_import = Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(repo_dir.path())
+        .status()
+        .expect("git init");
+    assert!(fast_import.success());
+
+    let mut fi = Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(repo_dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn git fast-import");
+    {
+        let stdin = fi.stdin.as_mut().expect("stdin");
+        for i in 0..700usize {
+            let ts = 1_700_000_000 + i as i64;
+            let msg = if i == 50 {
+                "early milestone-needle\n".to_owned()
+            } else {
+                format!("work item {i}\n")
+            };
+            writeln!(
+                stdin,
+                "commit refs/heads/main\nmark :{}\nauthor Prolific Builder <prolific@example.org> {ts} +0000\ncommitter Prolific Builder <prolific@example.org> {ts} +0000\ndata {}\n{msg}",
+                i + 1,
+                msg.len()
+            )
+            .unwrap();
+        }
+    }
+    let out = fi.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let co = Command::new("git")
+        .args(["checkout", "-qf", "main"])
+        .current_dir(repo_dir.path())
+        .status()
+        .unwrap();
+    assert!(co.success());
+
+    let rev_out = Command::new("git")
+        .args(["rev-list", "HEAD"])
+        .current_dir(repo_dir.path())
+        .output()
+        .unwrap();
+    let rev_text = String::from_utf8(rev_out.stdout).unwrap();
+    let mut by_prefix4: HashMap<&str, Vec<&str>> = HashMap::new();
+    for sha in rev_text.lines() {
+        by_prefix4.entry(&sha[..4]).or_default().push(sha);
+    }
+    let (&ambig_prefix, colliding) = by_prefix4
+        .iter()
+        .find(|(_, list)| list.len() >= 2)
+        .expect("expected 4-char collision in 700 commits");
+
+    let pool = WorkPool::new();
+    let opened = vcs::Repository::open(repo_dir.path()).unwrap();
+    let vcs = Rc::new(VcsService::new(pool.clone(), opened));
+    let search = Rc::new(vcs.commit_search());
+
+    #[component]
+    fn LargeRepoHost(
+        scope: &mut Scope,
+        vcs: Rc<VcsService>,
+        search: Rc<ui::services::CommitSearchService>,
+    ) -> Node {
+        let _ = scope;
+        rsx! {
+            Ui {
+                value: Context {
+                    theme: Rc::new(Theme::DARK),
+                    picking: Some(PickerTarget::From),
+                    vcs: Some(Rc::clone(vcs)),
+                    commit_search: Some(Rc::clone(search)),
+                    ..Context::default()
+                },
+                RevisionPicker { on_highlight: None }
+            }
+        }
+    }
+
+    let mut h = Harness::new::<LargeRepoHost>(
+        LargeRepoHostProps {
+            vcs: Rc::clone(&vcs),
+            search: Rc::clone(&search),
+        },
+        110,
+        10,
+    );
+    wait_pool(&pool, &mut h);
+
+    // 1. Searching `"prolific builder"` returns all 700 commits (past old 200 cap) including #0!
+    const { assert!(ui::services::SEARCH_COMMIT_LIMIT >= 700) };
+    h.press(key!('/')).force_draw();
+    press_text(&mut h, "prolific builder");
+    wait_pool(&pool, &mut h);
+    h.press(key!(enter)).force_draw();
+    h.press(key!(shift - g)).force_draw();
+    assert!(
+        h.screen().join("\n").contains("work item 0"),
+        "expected deepest Prolific Builder commit past 200:\n{}",
+        h.screen().join("\n")
+    );
+
+    // 2. Searching ambiguous 4-char hex prefix lists all colliding commits (not 0 hits).
+    h.press(key!('/')).force_draw();
+    h.press(key!(ctrl - u)).force_draw();
+    press_text(&mut h, ambig_prefix);
+    wait_pool(&pool, &mut h);
+    let screen_text = h.screen().join("\n");
+    for full in colliding {
+        assert!(
+            screen_text.contains(&full[..7]),
+            "expected colliding commit {} for prefix {ambig_prefix:?}:\n{screen_text}",
+            &full[..7]
+        );
+    }
 }

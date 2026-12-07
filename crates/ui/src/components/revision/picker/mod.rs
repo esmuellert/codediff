@@ -6,6 +6,7 @@ mod commit_entry;
 pub mod commit_graph;
 mod header;
 mod navigation;
+mod rank;
 mod worktree;
 
 use std::collections::BTreeSet;
@@ -33,7 +34,7 @@ use self::navigation::{PickerViewport, use_picker_navigation};
 use self::worktree::{WorktreeEntry, WorktreeEntryProps, use_worktree_summary};
 use crate::components::context::Ui;
 use crate::components::revision::PickerTarget;
-use crate::services::VcsService;
+use crate::services::{CommitSearchService, VcsService};
 use crate::{Commit, CommitScope};
 
 const SCROLLOFF: u32 = 3;
@@ -79,6 +80,7 @@ struct PickerState {
     query: String,
     selected: usize,
     browse_anchor: Option<Rev>,
+    search_anchor: Option<Rev>,
     saved_browse: Option<SavedBrowse>,
     jump: JumpHistory,
     hovered_graph: Option<SpotlightTarget>,
@@ -89,8 +91,13 @@ struct PickerState {
 
 impl PickerState {
     fn active_index(&self, initial: Option<&Rev>, current_list: &RevisionList) -> usize {
-        if self.query.trim().is_empty()
-            && let Some(target) = self.browse_anchor.as_ref().or(initial)
+        if self.query.trim().is_empty() {
+            if let Some(target) = self.browse_anchor.as_ref().or(initial)
+                && let Some(index) = current_list.candidates.iter().position(|rev| rev == target)
+            {
+                return index;
+            }
+        } else if let Some(target) = self.search_anchor.as_ref()
             && let Some(index) = current_list.candidates.iter().position(|rev| rev == target)
         {
             return index;
@@ -143,6 +150,7 @@ impl PickerState {
         self.mode = SearchMode::Closed;
         self.query.clear();
         self.selected = restored;
+        self.search_anchor = None;
         self.browse_anchor = next_rev;
     }
 
@@ -181,6 +189,7 @@ impl PickerState {
         let next_rev = next_list.candidates.get(next_selected).cloned();
         self.query = next_query;
         self.selected = next_selected;
+        self.search_anchor = None;
         if !now_filtering {
             self.browse_anchor = next_rev;
         }
@@ -209,8 +218,11 @@ impl PickerState {
             scroll.keep_y_visible(item_y, SCROLLOFF);
         }
         self.selected = next;
+        let next_rev = current_list.candidates.get(next).cloned();
         if self.query.trim().is_empty() {
-            self.browse_anchor = current_list.candidates.get(next).cloned();
+            self.browse_anchor = next_rev;
+        } else {
+            self.search_anchor = next_rev;
         }
     }
 
@@ -226,8 +238,11 @@ impl PickerState {
             scroll.keep_y_visible(item_y, 0);
         }
         self.selected = next;
+        let next_rev = current_list.candidates.get(next).cloned();
         if self.query.trim().is_empty() {
-            self.browse_anchor = current_list.candidates.get(next).cloned();
+            self.browse_anchor = next_rev;
+        } else {
+            self.search_anchor = next_rev;
         }
     }
 
@@ -279,12 +294,23 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
         VcsService::use_commits(scope, ctx.vcs.as_ref(), ctx.watcher.as_ref(), picker.scope);
     let commits = &commits;
     let refs = VcsService::use_refs(scope, ctx.vcs.as_ref(), ctx.watcher.as_ref());
-    let (searched_commits, searched_exact) = VcsService::use_search_commits(
+    let fallback_search = use_memo(
         scope,
-        ctx.vcs.as_ref(),
-        ctx.watcher.as_ref(),
-        &picker.query,
+        (
+            ctx.commit_search.is_none(),
+            ctx.vcs.as_ref().map(|v| Rc::as_ptr(v) as usize),
+        ),
+        || {
+            if ctx.commit_search.is_none() {
+                ctx.vcs.as_ref().map(|v| Rc::new(v.commit_search()))
+            } else {
+                None
+            }
+        },
     );
+    let search_service = ctx.commit_search.as_ref().or((*fallback_search).as_ref());
+    let search =
+        CommitSearchService::use_search(scope, search_service, ctx.watcher.as_ref(), &picker.query);
     let show_worktree = matches!(ctx.picking, None | Some(PickerTarget::To));
     let loaded_summary =
         use_worktree_summary(scope, show_worktree, ctx.vcs.as_ref(), ctx.watcher.as_ref());
@@ -301,8 +327,8 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
     let pool = Rc::new(PickerPool {
         browse: Rc::clone(commits),
         refs,
-        searched: searched_commits,
-        searched_query: searched_exact.then(|| picker.query.trim().to_owned()),
+        searched: search.commits,
+        searched_query: search.matched_query,
         worktree_summary: worktree_summary.clone(),
         graph: Rc::clone(&graph),
         symbol_set,
@@ -334,12 +360,12 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
         .and_then(|side| side.initial(&ctx.revision_range, &list.commits));
 
     let filtering = !picker.query.trim().is_empty();
-    let target = picker.browse_anchor.as_ref().or(initial.as_ref());
-    let anchor_index = if !filtering {
-        target.and_then(|rev| list.candidates.iter().position(|c| c == rev))
+    let target = if filtering {
+        picker.search_anchor.as_ref()
     } else {
-        None
+        picker.browse_anchor.as_ref().or(initial.as_ref())
     };
+    let anchor_index = target.and_then(|rev| list.candidates.iter().position(|c| c == rev));
     let active_selected =
         anchor_index.unwrap_or_else(|| clamp_index(picker.selected, list.candidates.len()));
 
@@ -415,8 +441,11 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
     let last_scope_key = use_ref(scope, || (picker.scope, None::<file_types::CommitHash>));
     let scope_changed = last_scope_key.current().0 != picker.scope;
     let scope_list_settled = last_scope_key.current().1 != first_hash;
-    let anchor_shifted = picker.browse_anchor.is_some()
-        && anchor_index.is_some_and(|index| index != picker.selected);
+    let anchor_shifted = if filtering {
+        picker.search_anchor.is_some() && anchor_index.is_some_and(|index| index != picker.selected)
+    } else {
+        picker.browse_anchor.is_some() && anchor_index.is_some_and(|index| index != picker.selected)
+    };
     let current_scope = picker.scope;
     let list_for_initial = Rc::clone(&list);
     use_layout_effect(
@@ -439,9 +468,7 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
 
             if anchor_shifted {
                 set_picker.update(|state| {
-                    if state.query.trim().is_empty() {
-                        state.selected = active_selected;
-                    }
+                    state.selected = active_selected;
                 });
             }
             if has_commits && !initial_scrolled && size.height > 0 && item_count > 0 {
@@ -584,6 +611,7 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
     let header_node = header(
         picker.mode,
         &picker.query,
+        search.searching,
         (picker.scope, size.width),
         theme,
         move || {
@@ -616,7 +644,11 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
 
     let body = if list.candidates.is_empty() {
         let empty_text = if filtering {
-            " No revisions match."
+            if search.searching {
+                " Searching revisions…"
+            } else {
+                " No revisions match."
+            }
         } else if commits_loading {
             " Loading commits…"
         } else {

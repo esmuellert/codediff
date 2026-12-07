@@ -8,6 +8,7 @@ use loom::Resolver;
 use vcs::{Commit, CommitDetail, CommitOrder, CommitScope, Repository, RevisionRange, find_commit};
 
 use super::WorkPool;
+use super::commit_search::CommitSearchService;
 use super::lru::Lru;
 
 mod hooks;
@@ -97,24 +98,41 @@ struct StageQueue {
     running: bool,
 }
 
-/// Lists changed files, lists commits, searches history, and toggles staging on a [`WorkPool`].
+/// Lists changed files, lists commits, and toggles staging on a [`WorkPool`].
 #[derive(Clone)]
 pub struct VcsService {
     pool: WorkPool,
     repo: Arc<Repository>,
     cache: Arc<Mutex<CommitCache>>,
     stage_queue: Arc<Mutex<StageQueue>>,
+    search: CommitSearchService,
 }
 
 impl VcsService {
     /// Creates a [`VcsService`] sharing `pool` backed by `repo`.
     pub fn new(pool: WorkPool, repo: Repository) -> Self {
+        let repo = Arc::new(repo);
+        let cache = Arc::new(Mutex::new(CommitCache::default()));
+        let cache_for_refs = Arc::clone(&cache);
+        let search = CommitSearchService::with_repo(
+            pool.clone(),
+            Arc::clone(&repo),
+            Some(Arc::new(move || {
+                cache_for_refs.lock().unwrap().refs.clone()
+            })),
+        );
         Self {
             pool,
-            repo: Arc::new(repo),
-            cache: Arc::new(Mutex::new(CommitCache::default())),
+            repo,
+            cache,
             stage_queue: Arc::new(Mutex::new(StageQueue::default())),
+            search,
         }
+    }
+
+    /// Returns a [`CommitSearchService`] handle sharing this service's repository, pool, and cached refs.
+    pub fn commit_search(&self) -> CommitSearchService {
+        self.search.clone()
     }
 
     /// Creates a [`VcsService`] sharing `pool` with in-memory fake repository callbacks.
@@ -257,25 +275,6 @@ impl VcsService {
                 }
             }
             result
-        });
-    }
-
-    /// Searches commits on the normal queue and delivers into `resolver`.
-    pub fn search_commits(
-        &self,
-        query: String,
-        limit: usize,
-        resolver: Resolver<Result<Vec<Commit>, String>>,
-    ) {
-        let trimmed = query.trim();
-        if limit == 0 || trimmed.is_empty() {
-            let _ = resolver.resolve(Ok(Vec::new()));
-            return;
-        }
-        let query = trimmed.to_owned();
-        self.spawn_query(resolver, move |repo| {
-            repo.search_commits(&query, limit)
-                .map_err(|e| format!("{e:#}"))
         });
     }
 

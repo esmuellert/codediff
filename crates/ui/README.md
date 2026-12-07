@@ -26,10 +26,11 @@ App
 ## Services and background work
 
 - `WorkPool` runs normal interactive requests ahead of background prefetching across four worker threads, with zero UI callbacks.
-- `VcsService` lists changed files, lists commits, searches history, and stages or unstages paths on the shared `WorkPool`, preserving synchronous Frame-0 cache reads for prefetched commits and refs.
+- `VcsService` lists changed files, lists commits, and stages or unstages paths on the shared `WorkPool`, preserving synchronous Frame-0 cache reads for prefetched commits and refs.
+- `CommitSearchService` runs preemptive, cancellable, streaming repository-wide commit searches on a single [`WorkPool`] slot so rapid typing cancels superseded `git log` processes without starving other workers.
 - `DiffService` reads file contents and computes aligned diffs on the shared `WorkPool`, delivering into `loom::Resolver`.
 - `SyntaxService` highlights diffed files in chunks on the shared `WorkPool` into `loom::Observer<(DiffVersion, Vec<Vec<Span>>)>`.
-- Each service (`vcs`, `diff`, `syntax`, `watcher`) splits its `Send + Sync` worker-thread backend (`mod.rs`) from its single-threaded Loom UI hooks (`hooks.rs`), sharing a bounded `lru.rs` cache across services.
+- Each service (`vcs`, `commit_search`, `diff`, `syntax`, `watcher`) splits its `Send + Sync` worker-thread backend (`mod.rs`) from its single-threaded Loom UI hooks (`hooks.rs`), sharing a bounded `lru.rs` cache across services.
 - `WatcherService` multicasts `watcher::Refresh` values directly from the filesystem watcher thread into subscribed `loom::Observer<Refresh>` handles.
 
 The UI thread never runs Git or computes a diff while painting. Background threads deliver directly into `loom` promises and observables, waking `loom::run` natively and marking only the target component's scope dirty. Selecting another file or directory invalidates the previous effect's liveness flag so worker threads skip superseded work immediately.

@@ -9,6 +9,7 @@ use ratatui::layout::Rect;
 
 use super::commit_entry::{Capsule, ColumnWidths, EntryCapsules, EntryColumns};
 use super::commit_graph::{CommitGraph, Spotlight, SymbolSet, graph_end_x};
+use super::rank::{rank_commits, worktree_matches};
 use crate::Commit;
 
 /// One item in the scrollable revision list.
@@ -119,15 +120,15 @@ pub(super) fn build_list(
     pane_width: u16,
 ) -> RevisionList {
     let trimmed = query.trim();
-    let needle = trimmed.to_lowercase();
-    let filtering = !needle.is_empty();
+    let tokens: Vec<String> = trimmed.split_whitespace().map(str::to_lowercase).collect();
+    let filtering = !tokens.is_empty();
 
     let mut candidates = Vec::new();
     let mut items = Vec::new();
     let mut total_lines = 0u32;
 
     if let Some(summary) = pool.worktree_summary.as_deref()
-        && (!filtering || worktree_matches(summary, &needle))
+        && (!filtering || worktree_matches(summary, &tokens))
     {
         let candidate_index = candidates.len();
         candidates.push(Rev::Worktree);
@@ -189,36 +190,8 @@ pub(super) fn build_list(
         };
     }
 
-    fn push_unique(commits: &mut Vec<Commit>, commit: &Commit) {
-        if !commits.iter().any(|seen| seen.hash == commit.hash) {
-            commits.push(commit.clone());
-        }
-    }
-    let mut commits: Vec<Commit> = Vec::new();
-
-    for commit in pool.refs.iter() {
-        if ref_tip_matches(commit, &needle) {
-            push_unique(&mut commits, commit);
-        }
-    }
-
-    let exact_search = pool.searched_query.as_deref() == Some(trimmed);
-    for commit in pool.searched.iter() {
-        if exact_search || commit_matches(commit, &needle) {
-            push_unique(&mut commits, commit);
-        }
-    }
-
-    for commit in pool.browse.iter() {
-        if commit_matches(commit, &needle) {
-            push_unique(&mut commits, commit);
-        }
-    }
-
-    let matched_count = commits.len();
-    for commit in pool.browse.iter().chain(pool.refs.iter()) {
-        push_unique(&mut commits, commit);
-    }
+    let (matched_commits, commits) = rank_commits(pool, trimmed);
+    let matched_count = matched_commits.len();
     let column_widths = ColumnWidths::from_commits(&commits);
 
     if matched_count > 0 {
@@ -298,40 +271,4 @@ fn push_commit_item(
         expanded_rows,
     });
     *total_lines += u32::from(height);
-}
-
-fn worktree_matches(summary: &str, needle: &str) -> bool {
-    contains_lowercase("working tree worktree", needle) || contains_lowercase(summary, needle)
-}
-
-fn ref_tip_matches(commit: &Commit, needle: &str) -> bool {
-    if commit.current && "head".contains(needle) {
-        return true;
-    }
-    commit
-        .branches
-        .iter()
-        .any(|branch| contains_lowercase(branch, needle))
-        || commit
-            .remotes
-            .iter()
-            .any(|remote| contains_lowercase(remote, needle))
-        || commit.tags.iter().any(|tag| {
-            contains_lowercase(tag, needle) || contains_lowercase(&format!("tag: {tag}"), needle)
-        })
-}
-
-fn commit_matches(commit: &Commit, needle: &str) -> bool {
-    ref_tip_matches(commit, needle)
-        || contains_lowercase(commit.hash.as_str(), needle)
-        || (needle.len() >= 4
-            && needle.bytes().all(|b| b.is_ascii_hexdigit())
-            && needle.starts_with(&commit.hash.as_str().to_lowercase()))
-        || contains_lowercase(&commit.subject, needle)
-        || contains_lowercase(&commit.author, needle)
-        || contains_lowercase(&commit.date, needle)
-}
-
-fn contains_lowercase(haystack: &str, needle_lower: &str) -> bool {
-    haystack.to_lowercase().contains(needle_lower)
 }

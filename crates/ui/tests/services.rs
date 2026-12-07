@@ -19,7 +19,10 @@ use syntax::Span;
 use ui::Theme;
 use ui::components::diff_viewer::{DiffViewer, DiffViewerProps};
 use ui::components::{Context, Ui, UiProps};
-use ui::services::{DiffService, SyntaxService, VcsService, WatcherService, WorkPool};
+use ui::services::{
+    CommitSearchService, DiffService, SearchUpdate, SyntaxService, VcsService, WatcherService,
+    WorkPool,
+};
 use vcs::{Commit, RangeBase, RevisionRange};
 
 fn file(path: &str) -> File {
@@ -843,28 +846,23 @@ fn real_vcs_service_preloads_refs_and_coalesces_debounced_search_queries() {
     fn SearchHost(
         scope: &mut Scope,
         query: String,
-        vcs: Rc<VcsService>,
-        out: Rc<RefCell<Option<Result<Vec<vcs::Commit>, String>>>>,
+        search: Rc<CommitSearchService>,
+        out: Rc<RefCell<Vec<vcs::Commit>>>,
     ) -> Node {
-        let query = query.clone();
-        let vcs = Rc::clone(vcs);
-        let out = Rc::clone(out);
-        use_effect(scope, query.clone(), move || {
-            let (resolver, reply) = promise();
-            reply.then(move |res| {
-                *out.borrow_mut() = Some(res);
-            });
-            vcs.search_commits(query, 200, resolver);
-        });
+        let state = CommitSearchService::use_search(scope, Some(search), None, query);
+        if !state.searching {
+            *out.borrow_mut() = (*state.commits).clone();
+        }
         rsx! { Column {} }
     }
 
+    let search = Rc::new(vcs.commit_search());
     let t0 = Instant::now();
-    let out = Rc::new(RefCell::new(None));
+    let out = Rc::new(RefCell::new(Vec::new()));
     let mut search_h = Harness::new::<SearchHost>(
         SearchHostProps {
             query: "u".to_owned(),
-            vcs: Rc::clone(&vcs),
+            search: Rc::clone(&search),
             out: Rc::clone(&out),
         },
         1,
@@ -873,13 +871,13 @@ fn real_vcs_service_preloads_refs_and_coalesces_debounced_search_queries() {
     search_h.force_draw();
     search_h.set_props::<SearchHost>(SearchHostProps {
         query: "un".to_owned(),
-        vcs: Rc::clone(&vcs),
+        search: Rc::clone(&search),
         out: Rc::clone(&out),
     });
     search_h.force_draw();
     search_h.set_props::<SearchHost>(SearchHostProps {
         query: "unique-side".to_owned(),
-        vcs: Rc::clone(&vcs),
+        search: Rc::clone(&search),
         out: Rc::clone(&out),
     });
     wait_harness(&pool, &mut search_h);
@@ -888,14 +886,133 @@ fn real_vcs_service_preloads_refs_and_coalesces_debounced_search_queries() {
         "superseded search tasks skipped cleanly without leaking workers"
     );
 
-    let matched = out
-        .borrow_mut()
-        .take()
-        .expect("final query completed")
-        .unwrap();
+    let matched = out.borrow().clone();
     assert_eq!(matched.len(), 1);
     assert_eq!(matched[0].subject, "unique-side-needle");
     assert_eq!(matched[0].branches, vec!["side/branch"]);
+}
+
+#[test]
+fn commit_search_service_uses_a_single_preemptive_worker_slot_without_starving_work_pool() {
+    let pool = WorkPool::new();
+    let active_workers = Arc::new(AtomicUsize::new(0));
+    let max_active_workers = Arc::new(AtomicUsize::new(0));
+    let executed_queries = Arc::new(Mutex::new(Vec::<String>::new()));
+    let cancelled_queries = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (first_started_tx, first_started_rx) = mpsc::channel::<()>();
+    let (release_first_tx, release_first_rx) = mpsc::channel::<()>();
+    let first_started_tx = Mutex::new(Some(first_started_tx));
+    let release_first_rx = Mutex::new(Some(release_first_rx));
+
+    let active_for_run = Arc::clone(&active_workers);
+    let max_for_run = Arc::clone(&max_active_workers);
+    let executed_for_run = Arc::clone(&executed_queries);
+    let cancelled_for_run = Arc::clone(&cancelled_queries);
+
+    let search = Rc::new(CommitSearchService::fake_stream(
+        pool.clone(),
+        move |query, _limit, cancel, on_batch| {
+            let active = active_for_run.fetch_add(1, Ordering::SeqCst) + 1;
+            max_for_run.fetch_max(active, Ordering::SeqCst);
+            executed_for_run.lock().unwrap().push(query.to_owned());
+
+            if let Some(rx) = release_first_rx.lock().unwrap().take() {
+                if let Some(tx) = first_started_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = rx.recv();
+            }
+
+            if cancel.is_cancelled() {
+                cancelled_for_run.lock().unwrap().push(query.to_owned());
+            } else {
+                on_batch(vec![test_vcs_commit("feed123", None, query)]);
+            }
+
+            active_for_run.fetch_sub(1, Ordering::SeqCst);
+            Ok(())
+        },
+    ));
+
+    #[component]
+    fn PreemptHost(
+        scope: &mut Scope,
+        query: String,
+        search: Rc<CommitSearchService>,
+        seen: Rc<RefCell<(Vec<String>, bool)>>,
+    ) -> Node {
+        let state = CommitSearchService::use_search(scope, Some(search), None, query);
+        *seen.borrow_mut() = (
+            state.commits.iter().map(|c| c.subject.clone()).collect(),
+            state.searching,
+        );
+        rsx! { Column {} }
+    }
+
+    let seen = Rc::new(RefCell::new((Vec::new(), false)));
+    let mut h = Harness::new::<PreemptHost>(
+        PreemptHostProps {
+            query: "q01".to_owned(),
+            search: Rc::clone(&search),
+            seen: Rc::clone(&seen),
+        },
+        1,
+        1,
+    );
+    h.force_draw();
+    first_started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+
+    // Queue q02..q10 rapidly while q01 is still blocked inside the single search slot.
+    for idx in 2..=10 {
+        h.set_props::<PreemptHost>(PreemptHostProps {
+            query: format!("q{idx:02}"),
+            search: Rc::clone(&search),
+            seen: Rc::clone(&seen),
+        });
+        h.force_draw();
+    }
+
+    // While search slot is blocked on q01, the remaining 3 WorkPool threads must still run VcsService immediately!
+    let vcs = Rc::new(VcsService::fake(
+        pool.clone(),
+        |_| Ok(vec![file("src/unblocked.rs")]),
+        |_, _| Ok(Vec::new()),
+    ));
+    let (done_tx, done_rx) = mpsc::channel();
+    let vcs_for_effect = Rc::clone(&vcs);
+    let mut probe_h = mount_effect(move || {
+        let (resolver, reply) = promise();
+        reply.then(move |res: Result<Vec<File>, String>| {
+            let _ = done_tx.send(res);
+        });
+        vcs_for_effect.list_files(RevisionRange::Worktree, resolver);
+    });
+    // Wait on the pool delivery via normal harness pumping without releasing q01!
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let listed = loop {
+        probe_h.force_draw();
+        if let Ok(res) = done_rx.try_recv() {
+            break res;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "VcsService starved while CommitSearchService was blocked"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(listed, Ok(vec![file("src/unblocked.rs")]));
+
+    // Unblock q01 and wait for the single search slot to finish q10.
+    release_first_tx.send(()).unwrap();
+    wait_harness(&pool, &mut h);
+
+    assert_eq!(max_active_workers.load(Ordering::SeqCst), 1);
+    assert_eq!(*executed_queries.lock().unwrap(), vec!["q01", "q10"]);
+    assert_eq!(*cancelled_queries.lock().unwrap(), vec!["q01"]);
+    assert_eq!(*seen.borrow(), (vec!["q10".to_owned()], false));
+    let _ = SearchUpdate::Finished;
 }
 
 #[test]

@@ -16,9 +16,11 @@ fn cell_width(text: &str) -> u16 {
     line_index::LineIndex::new(text, 1).width().0 as u16
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn header(
     mode: SearchMode,
     query: &str,
+    searching: bool,
     scope: (CommitScope, u16),
     theme: &Theme,
     toggle_scope: impl Fn() + 'static,
@@ -30,6 +32,7 @@ pub(super) fn header(
     if !open {
         return top;
     }
+    let status = (mode == SearchMode::Locked && searching).then(|| Rc::from("Searching…"));
     rsx! {
         Column {
             key: 0u32,
@@ -46,7 +49,7 @@ pub(super) fn header(
                 text: Rc::from(query),
                 hint: "Search revisions…",
                 editing: mode == SearchMode::Editing,
-                status: None,
+                status,
                 on_click: Some(Rc::new(focus_search)),
             }
         }

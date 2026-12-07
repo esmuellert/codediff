@@ -657,8 +657,11 @@ pub(super) fn use_picker_navigation(
                     state.jump.cancel_pending();
                     state.last_mouse_cell = Some(cell);
                     state.selected = candidate;
+                    let next_rev = list.candidates.get(candidate).cloned();
                     if state.query.trim().is_empty() {
-                        state.browse_anchor = list.candidates.get(candidate).cloned();
+                        state.browse_anchor = next_rev;
+                    } else {
+                        state.search_anchor = next_rev;
                     }
                     state.toggle_pinned_spotlight(target, &commit_hash, &graph, &pool.browse);
                 });
@@ -728,8 +731,11 @@ pub(super) fn use_picker_navigation(
                     opened = list.candidates.get(candidate).cloned();
                 } else {
                     state.selected = candidate;
+                    let next_rev = list.candidates.get(candidate).cloned();
                     if state.query.trim().is_empty() {
-                        state.browse_anchor = list.candidates.get(candidate).cloned();
+                        state.browse_anchor = next_rev;
+                    } else {
+                        state.search_anchor = next_rev;
                     }
                 }
             });
