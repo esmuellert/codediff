@@ -1113,8 +1113,17 @@ fn streaming_batch_arrival_preserves_user_selection_anchor() {
     batch1_rx
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
-    for _ in 0..4 {
+    // Drain any delivered batch chunks before checking rendered rows (`batch1_rx` fires on the worker
+    // thread immediately after `on_batch` returns, before the Harness main thread pumps Loom wakeups).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !h.screen_line(2).contains("streamed alpha first") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for batch 1 render:\n{}",
+            h.screen().join("\n")
+        );
         h.force_draw();
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert!(h.screen_line(2).contains("streamed alpha first"));
     assert!(h.screen_line(3).contains("streamed beta target"));
@@ -1371,16 +1380,25 @@ fn slash_search_with_real_vcs_finds_prolific_author_commits_past_200_and_ambiguo
     );
     wait_pool(&pool, &mut h);
 
-    // 1. Searching `"prolific builder"` returns all 700 commits (past old 200 cap) including #0!
-    const { assert!(ui::services::SEARCH_COMMIT_LIMIT >= 700) };
+    // 1. Searching `"prolific builder"` loads Page 1 (`SEARCH_BATCH_SIZE = 200`), then scrolling down
+    //    past the waterline lazy-loads pages up to commit #0 (`work item 0`)!
     h.press(key!('/')).force_draw();
     press_text(&mut h, "prolific builder");
     wait_pool(&pool, &mut h);
     h.press(key!(enter)).force_draw();
-    h.press(key!(shift - g)).force_draw();
+    for _ in 0..4 {
+        for _ in 0..25 {
+            h.press(key!(pagedown)).force_draw();
+        }
+        h.force_draw();
+        wait_pool(&pool, &mut h);
+    }
+    h.press(key!(shift - g)).force_draw().force_draw();
+    wait_pool(&pool, &mut h);
+    h.press(key!(shift - g)).force_draw().force_draw();
     assert!(
         h.screen().join("\n").contains("work item 0"),
-        "expected deepest Prolific Builder commit past 200:\n{}",
+        "expected deepest Prolific Builder commit via lazy pagination:\n{}",
         h.screen().join("\n")
     );
 

@@ -1,12 +1,13 @@
 //! Multi-token matching, ref hydration, and 6-tier relevance ranking for search.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use file_types::CommitHash;
 
 use super::build::PickerPool;
 use crate::Commit;
+use crate::services::SEARCH_BATCH_SIZE;
 
 #[derive(Clone, Copy)]
 enum MatchOrigin {
@@ -75,13 +76,19 @@ pub(super) fn rank_commits(pool: &PickerPool, query: &str) -> (Vec<Commit>, Vec<
         });
     };
 
+    let first_page_end = if exact_search {
+        pool.searched.len().min(SEARCH_BATCH_SIZE)
+    } else {
+        pool.searched.len()
+    };
+
     for commit in pool.refs.iter() {
         if commit_matches_tokens(commit, &tokens) {
             record(commit, MatchOrigin::Local);
         }
     }
 
-    for commit in pool.searched.iter() {
+    for commit in pool.searched[..first_page_end].iter() {
         if exact_search || commit_matches_tokens(commit, &tokens) {
             record(
                 commit,
@@ -103,16 +110,27 @@ pub(super) fn rank_commits(pool: &PickerPool, query: &str) -> (Vec<Commit>, Vec<
     matched.sort_by_key(|entry| (entry.tier, Reverse(entry.commit.timestamp), entry.order));
 
     let mut commits: Vec<Commit> = matched.into_iter().map(|entry| entry.commit).collect();
+    let mut seen: HashSet<CommitHash> = HashSet::with_capacity(commits.len());
+    for commit in &commits {
+        seen.insert(commit.hash.clone());
+    }
+
+    // Append lazy-loaded search tail pages in stream order so scrolling down never shifts earlier rows.
+    for commit in pool.searched[first_page_end..].iter() {
+        if seen.insert(commit.hash.clone()) {
+            let mut hydrated = commit.clone();
+            if let Some(meta) = meta_by_hash.get(&commit.hash) {
+                merge_metadata(&mut hydrated, meta);
+            }
+            commits.push(hydrated);
+        }
+    }
+
     let matched_count = commits.len();
 
     // Keep full `browse` + `refs` tail in `commits` for metadata/resolution lookups, matching browse order.
-    let mut seen: HashMap<CommitHash, ()> = HashMap::with_capacity(commits.len());
-    for commit in &commits {
-        seen.insert(commit.hash.clone(), ());
-    }
     for commit in pool.browse.iter().chain(pool.refs.iter()) {
-        if !seen.contains_key(&commit.hash) {
-            seen.insert(commit.hash.clone(), ());
+        if seen.insert(commit.hash.clone()) {
             commits.push(commit.clone());
         }
     }

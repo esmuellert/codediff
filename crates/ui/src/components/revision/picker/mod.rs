@@ -34,7 +34,7 @@ use self::navigation::{PickerViewport, use_picker_navigation};
 use self::worktree::{WorktreeEntry, WorktreeEntryProps, use_worktree_summary};
 use crate::components::context::Ui;
 use crate::components::revision::PickerTarget;
-use crate::services::{CommitSearchService, VcsService};
+use crate::services::{CommitSearchService, SEARCH_BATCH_SIZE, VcsService};
 use crate::{Commit, CommitScope};
 
 const SCROLLOFF: u32 = 3;
@@ -324,6 +324,7 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
         CommitGraph::with_author_colors(&commits_for_graph, max_edge_span, author_graph_color)
     });
 
+    let search_commits = Rc::clone(&search.commits);
     let pool = Rc::new(PickerPool {
         browse: Rc::clone(commits),
         refs,
@@ -388,7 +389,8 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
     );
 
     let has_continuation = !filtering && graph.has_continuation();
-    let show_loading_entry = !filtering && commits_loading && !list.items.is_empty();
+    let show_loading_entry = !list.items.is_empty()
+        && ((!filtering && commits_loading) || (filtering && search.loading_more));
     let item_count = list.total_lines + u32::from(has_continuation) + u32::from(show_loading_entry);
     use_layout_effect(scope, (), move || {
         if let Some(handle) = *node_ref.current() {
@@ -425,16 +427,32 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
     let selected_item = list.item_for_candidate(active_selected).unwrap_or(0) as usize;
     let viewport_bottom = (top_line + u32::from(viewport_lines)) as usize;
     let reach = selected_item.max(viewport_bottom);
-    let load_more_for_prefetch = load_more.clone();
-    let should_prefetch = !filtering
-        && load_more.is_some()
-        && commits.len() >= VcsService::COMMIT_BATCH_SIZE
-        && reach >= commits.len().saturating_sub(PREFETCH_MARGIN);
-    use_effect(scope, (should_prefetch, commits.len()), move || {
-        if let (true, Some(load_more)) = (should_prefetch, load_more_for_prefetch) {
-            load_more();
-        }
-    });
+    let (active_load_more, loaded_count, min_batch) = if filtering {
+        (
+            search.load_more.clone(),
+            search_commits.len(),
+            SEARCH_BATCH_SIZE,
+        )
+    } else {
+        (
+            load_more.clone(),
+            commits.len(),
+            VcsService::COMMIT_BATCH_SIZE,
+        )
+    };
+    let should_prefetch = active_load_more.is_some()
+        && loaded_count >= min_batch
+        && reach >= loaded_count.saturating_sub(PREFETCH_MARGIN);
+    let load_more_for_prefetch = active_load_more;
+    use_effect(
+        scope,
+        (filtering, should_prefetch, loaded_count),
+        move || {
+            if let (true, Some(load_more)) = (should_prefetch, load_more_for_prefetch) {
+                load_more();
+            }
+        },
+    );
 
     let has_commits = !commits.is_empty();
     let first_hash = commits.first().map(|commit| commit.hash.clone());

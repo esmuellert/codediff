@@ -281,3 +281,144 @@ fn pagination_boundary_row_renders_trailing_fade_stub_without_becoming_selectabl
     h.click(2, 4).force_draw();
     assert_eq!(h.style_at(0, 3).bg, cursor_bg);
 }
+
+#[test]
+fn search_lazy_loads_pages_at_waterline_without_jumping_scroll_or_selection() {
+    let all_commits: Vec<Commit> = (0..550)
+        .map(|index| {
+            let mut c = commit(&format!("f{index:06x}"), &[], &format!("item-{index:04}"));
+            c.author = "Target Author".to_owned();
+            c.timestamp = 1_700_000_000 - index as i64;
+            c
+        })
+        .collect();
+
+    let requested_pages = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(bool, usize)>::new()));
+    let pages_for_search = std::sync::Arc::clone(&requested_pages);
+    let pool = WorkPool::new();
+    let vcs = Rc::new(VcsService::fake(
+        pool.clone(),
+        |_| Ok(Vec::new()),
+        |_, _| Ok(Vec::new()),
+    ));
+    let fake_repo = vcs::Repository::fake(
+        |_| Ok(Vec::new()),
+        move |_, limit| Ok(all_commits.iter().take(limit).cloned().collect()),
+    );
+    let search = Rc::new(ui::services::CommitSearchService::fake_pages(
+        pool.clone(),
+        move |query, cursor, limit, cancel, on_batch| {
+            let mut count = 0usize;
+            let next = fake_repo
+                .search_commits_page(query, cursor, limit, cancel, |batch| {
+                    count += batch.len();
+                    on_batch(batch);
+                })
+                .map_err(|e| format!("{e:#}"))?;
+            pages_for_search
+                .lock()
+                .unwrap()
+                .push((cursor.is_some(), count));
+            Ok(next)
+        },
+    ));
+
+    #[loom::component]
+    fn SearchPaginateHost(
+        scope: &mut loom::Scope,
+        vcs: Rc<VcsService>,
+        search: Rc<ui::services::CommitSearchService>,
+    ) -> loom::Node {
+        let _ = scope;
+        loom::rsx! {
+            ui::components::Ui {
+                value: ui::components::Context {
+                    theme: Rc::new(Theme::DARK),
+                    picking: Some(PickerTarget::From),
+                    vcs: Some(Rc::clone(vcs)),
+                    commit_search: Some(Rc::clone(search)),
+                    ..ui::components::Context::default()
+                },
+                ui::components::RevisionPicker { on_highlight: None }
+            }
+        }
+    }
+
+    // Height = 22 -> search header = 2 rows -> viewport_rows = 20 (PageDown steps by 20 rows).
+    let mut h = Harness::new::<SearchPaginateHost>(
+        SearchPaginateHostProps {
+            vcs: Rc::clone(&vcs),
+            search: Rc::clone(&search),
+        },
+        100,
+        22,
+    );
+    wait_pool(&pool, &mut h);
+
+    h.press(key!('/')).force_draw();
+    h.paste("Target Author").force_draw();
+    wait_pool(&pool, &mut h);
+    h.press(key!(enter)).force_draw();
+
+    // Page 1 fetched strictly 200 commits (`cursor = None`), NOT all 550!
+    assert_eq!(*requested_pages.lock().unwrap(), vec![(false, 200)]);
+    assert!(selected_row_containing(&mut h, "item-0000").is_some());
+
+    // 4 PageDowns -> selected = 80, viewport_bottom = 84 < 100 (`200 - 100` waterline): no Page 2 yet!
+    for _ in 0..4 {
+        h.press(key!(pagedown)).force_draw();
+    }
+    wait_pool(&pool, &mut h);
+    assert_eq!(
+        *requested_pages.lock().unwrap(),
+        vec![(false, 200)],
+        "must not prefetch Page 2 before reaching row 100"
+    );
+    assert!(selected_row_containing(&mut h, "item-0080").is_some());
+
+    // One more PageDown brings selected = 100 -> crosses waterline (`>= 100`)!
+    // Capture screen & selected row before Page 2 arrives to verify zero scroll/selection jump.
+    h.press(key!(pagedown)).force_draw().force_draw();
+    // 1. Page 2 checks:
+    let (screen_before_append, row_before_append) = (
+        h.screen()[2..].to_vec(),
+        selected_row_containing(&mut h, "item-0100")
+            .expect("item-0100 selected at search waterline"),
+    );
+
+    wait_pool(&pool, &mut h);
+    assert_eq!(
+        *requested_pages.lock().unwrap(),
+        vec![(false, 200), (true, 200)]
+    );
+    assert_eq!(
+        selected_row_containing(&mut h, "item-0100"),
+        Some(row_before_append),
+        "appending search Page 2 must keep selection on item-0100 at the exact same screen row"
+    );
+    assert_eq!(
+        h.screen()[2..],
+        screen_before_append,
+        "appending search Page 2 must not jump scroll offset"
+    );
+
+    // Continue paging down past row 300 (`400 - 100`) to trigger Page 3 (`150` remaining commits):
+    for _ in 0..10 {
+        h.press(key!(pagedown)).force_draw();
+    }
+    wait_pool(&pool, &mut h);
+    assert_eq!(
+        *requested_pages.lock().unwrap(),
+        vec![(false, 200), (true, 200), (true, 150)]
+    );
+    assert!(selected_row_containing(&mut h, "item-0300").is_some());
+
+    // Jump to bottom (`G`): reaches item-0549 and triggers NO further page requests!
+    h.press(key!(shift - g)).force_draw().force_draw();
+    wait_pool(&pool, &mut h);
+    assert_eq!(
+        *requested_pages.lock().unwrap(),
+        vec![(false, 200), (true, 200), (true, 150)]
+    );
+    assert!(selected_row_containing(&mut h, "item-0549").is_some());
+}

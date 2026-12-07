@@ -1240,13 +1240,15 @@ fn cat_file_read_commit_parses_full_short_tag_relative_and_missing_revisions() {
         .list_commits(CommitOrder::Topological, CommitScope::All, 0, 10)
         .expect("list_commits");
 
-    // Full 40-char SHA, 7-char short SHA, annotated tag peeling, and HEAD~1 all resolve via search_commits_stream.
+    // Full 40-char SHA, 7-char short SHA, annotated tag peeling, and HEAD~1 all resolve via search_commits_page.
     for query in [root_full.as_str(), root_short.as_str(), "v1.0.0", "HEAD~1"] {
         let mut batches = Vec::new();
-        git.search_commits_stream(query, 10, &vcs::SearchCancel::new(), |batch| {
-            batches.push(batch);
-        })
-        .expect("stream succeeds");
+        let next = git
+            .search_commits_page(query, None, 10, &vcs::SearchCancel::new(), |batch| {
+                batches.push(batch);
+            })
+            .expect("page succeeds");
+        assert!(next.is_none());
         let first = batches
             .first()
             .and_then(|b| b.first())
@@ -1262,10 +1264,10 @@ fn cat_file_read_commit_parses_full_short_tag_relative_and_missing_revisions() {
 
     // Second commit parent matches abbreviated root_short and head_short matches list_commits.
     let mut head_batches = Vec::new();
-    git.search_commits_stream("HEAD", 10, &vcs::SearchCancel::new(), |batch| {
+    git.search_commits_page("HEAD", None, 10, &vcs::SearchCancel::new(), |batch| {
         head_batches.push(batch);
     })
-    .expect("HEAD stream");
+    .expect("HEAD page");
     let head_hit = &head_batches[0][0];
     assert_eq!(head_hit.hash, head_short);
     assert_eq!(head_hit.parents, vec![root_short]);
@@ -1437,10 +1439,12 @@ fn search_commits_stream_short_circuits_resolved_hex_sha_in_single_batch() {
     // without running trailing `git log --grep` passes.
     for query in [target_7, target_full.as_str()] {
         let mut batches = Vec::new();
-        git.search_commits_stream(query, 50, &vcs::SearchCancel::new(), |batch| {
-            batches.push(batch);
-        })
-        .expect("stream succeeds");
+        let next = git
+            .search_commits_page(query, None, 50, &vcs::SearchCancel::new(), |batch| {
+                batches.push(batch);
+            })
+            .expect("page succeeds");
+        assert!(next.is_none());
         assert_eq!(batches.len(), 1, "expected single batch for {query:?}");
         assert_eq!(batches[0].len(), 1, "expected single commit for {query:?}");
         assert_eq!(batches[0][0].hash, target_short);
@@ -1458,27 +1462,31 @@ fn search_cancel_stops_stream_cleanly_and_invalidate_refreshes_batch_lookup() {
     }
     let git = repo.open();
 
-    // 1. Pre-cancelled token emits nothing and returns Ok(()).
+    // 1. Pre-cancelled token emits nothing and returns Ok(None).
     let pre_cancel = vcs::SearchCancel::new();
     pre_cancel.cancel();
     let mut pre_hits = Vec::new();
-    git.search_commits_stream("common-token", 50, &pre_cancel, |batch| {
-        pre_hits.extend(batch);
-    })
-    .expect("cancelled search returns Ok");
+    let pre_next = git
+        .search_commits_page("common-token", None, 50, &pre_cancel, |batch| {
+            pre_hits.extend(batch);
+        })
+        .expect("cancelled search returns Ok");
+    assert!(pre_next.is_none());
     assert!(pre_hits.is_empty());
 
     // 2. Cancelling mid-flight from inside the first batch callback stops further batches.
     let mid_cancel = vcs::SearchCancel::new();
     let mut mid_batches = 0usize;
     let mut mid_hits = Vec::new();
-    git.search_commits_stream("common-token", 50, &mid_cancel, |batch| {
-        mid_batches += 1;
-        mid_hits.extend(batch);
-        // Cancel after the first 16-commit batch so pass 1 is aborted mid-stream.
-        mid_cancel.cancel();
-    })
-    .expect("mid-flight cancel returns Ok");
+    let mid_next = git
+        .search_commits_page("common-token", None, 50, &mid_cancel, |batch| {
+            mid_batches += 1;
+            mid_hits.extend(batch);
+            // Cancel after the first 16-commit batch so pass 1 is aborted mid-stream.
+            mid_cancel.cancel();
+        })
+        .expect("mid-flight cancel returns Ok");
+    assert!(mid_next.is_none());
     assert_eq!(mid_batches, 1);
     assert_eq!(mid_hits.len(), 16);
 
@@ -1648,4 +1656,132 @@ fn search_commits_resolves_ambiguous_4_char_hex_prefix_commit_blob_collision_and
     let deep_multi = git.search_commits("ada needle-alpha", 1000).unwrap();
     assert_eq!(deep_multi.len(), 1);
     assert_eq!(deep_multi[0].subject, "commit 100 needle-alpha");
+}
+
+#[test]
+fn search_commits_page_paginates_across_grep_author_and_tags_without_duplicates_or_gaps() {
+    use std::collections::HashSet;
+    use std::io::Write;
+
+    let repo = Repo::new("search-page-cursor");
+
+    // Seed 65 grep-only commits on main, 60 author-only commits on main, and 10 tag-only commits
+    // reachable only via tags (5 grep + 5 author) = 135 unique commits matching "needle" or "Alice".
+    // Actually query a single shared keyword "cursor-target" where:
+    // - 55 commits on main match via subject/body (--grep)
+    // - 50 commits on main match via author name (--author)
+    // - 25 commits reachable only via tags match (--tags --grep + --tags --author)
+    // Plus 15 overlap commits matching BOTH subject and author (to test cross-stage `seen` dedup!).
+    // Total unique matches = 130.
+    let mut fi = Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(&repo.dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn git fast-import");
+
+    {
+        let stdin = fi.stdin.as_mut().expect("fast-import stdin");
+        let mut mark = 0usize;
+        let mut emit = |branch: &str, author: &str, subject: &str, ts: i64| {
+            mark += 1;
+            writeln!(
+                stdin,
+                "commit {branch}\nmark :{mark}\nauthor {author} <a@example.invalid> {ts} +0000\ncommitter {author} <a@example.invalid> {ts} +0000\ndata {}\n{subject}\n",
+                subject.len() + 1
+            )
+            .unwrap();
+        };
+
+        // 55 grep-only on main
+        for i in 0..55usize {
+            emit(
+                "refs/heads/main",
+                "Other Person",
+                &format!("subject cursor-target g-{i:03}"),
+                1_700_000_000 + i as i64,
+            );
+        }
+        // 15 overlap (both subject and author match cursor-target) on main
+        for i in 0..15usize {
+            emit(
+                "refs/heads/main",
+                "cursor-target Builder",
+                &format!("overlap cursor-target o-{i:03}"),
+                1_700_001_000 + i as i64,
+            );
+        }
+        // 35 author-only on main
+        for i in 0..35usize {
+            emit(
+                "refs/heads/main",
+                "cursor-target Author",
+                &format!("plain work a-{i:03}"),
+                1_700_002_000 + i as i64,
+            );
+        }
+        // 15 tag-only grep + 10 tag-only author on separate tag refs
+        for i in 0..15usize {
+            emit(
+                &format!("refs/tags/t-grep-{i:02}"),
+                "Other Person",
+                &format!("tagonly cursor-target tg-{i:03}"),
+                1_700_003_000 + i as i64,
+            );
+        }
+        for i in 0..10usize {
+            emit(
+                &format!("refs/tags/t-auth-{i:02}"),
+                "cursor-target TagAuthor",
+                &format!("tagonly plain ta-{i:03}"),
+                1_700_004_000 + i as i64,
+            );
+        }
+    }
+    let fi_out = fi.wait_with_output().unwrap();
+    assert!(fi_out.status.success());
+    repo.git(&["checkout", "-qf", "main"]);
+
+    let git = repo.open();
+    let mut collected = Vec::new();
+    let mut cursor: Option<vcs::SearchCursor> = None;
+    let mut page_sizes = Vec::new();
+    loop {
+        let mut page = Vec::new();
+        cursor = git
+            .search_commits_page(
+                "cursor-target",
+                cursor.as_ref(),
+                50,
+                &vcs::SearchCancel::new(),
+                |batch| page.extend(batch),
+            )
+            .expect("search page");
+        page_sizes.push(page.len());
+        collected.extend(page);
+        if cursor.is_none() {
+            break;
+        }
+        assert!(page_sizes.len() <= 5, "unexpected loop: {page_sizes:?}");
+    }
+
+    assert_eq!(page_sizes, vec![50, 50, 30]);
+    let unique: HashSet<CommitHash> = collected.iter().map(|c| c.hash.clone()).collect();
+    assert_eq!(unique.len(), 130);
+    assert_eq!(collected.len(), 130);
+
+    // Exact boundary test: limit == total matches (10 out of 10) returns next_cursor == None!
+    let mut exact_page = Vec::new();
+    let exact_next = git
+        .search_commits_page("g-04", None, 10, &vcs::SearchCancel::new(), |batch| {
+            exact_page.extend(batch)
+        })
+        .expect("exact boundary page");
+    assert_eq!(exact_page.len(), 10);
+    assert!(
+        exact_next.is_none(),
+        "exact boundary match count must return None cursor instead of empty trailing page"
+    );
 }

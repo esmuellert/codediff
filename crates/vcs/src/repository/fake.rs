@@ -9,8 +9,8 @@ use crate::error::Error;
 use crate::repo::Repo;
 
 use super::{
-    Commit, CommitDetail, CommitScope, RangeBase, Repository, RevisionRange, SearchCancel, Source,
-    find_commit,
+    Commit, CommitDetail, CommitScope, RangeBase, Repository, RevisionRange, SearchCancel,
+    SearchCursor, Source, find_commit,
 };
 
 type FilesCallback =
@@ -78,26 +78,41 @@ impl Fake {
             .collect())
     }
 
-    pub(super) fn search_commits_stream(
+    pub(super) fn search_commits_page(
         &self,
         query: &str,
+        cursor: Option<&SearchCursor>,
         limit: usize,
         cancel: &SearchCancel,
         mut on_batch: impl FnMut(Vec<Commit>),
-    ) -> crate::Result<()> {
+    ) -> crate::Result<Option<SearchCursor>> {
         if cancel.is_cancelled() {
-            return Ok(());
+            return Ok(None);
         }
         let all =
             (self.commits.lock().unwrap())(CommitScope::All, usize::MAX).map_err(Error::Fake)?;
         if cancel.is_cancelled() {
-            return Ok(());
+            return Ok(None);
         }
-        let hits = search_slice(&all, query, limit);
-        if !hits.is_empty() && !cancel.is_cancelled() {
-            on_batch(hits);
+        let skip = cursor.map_or(0, |c| c.stage_skip);
+        let all_hits = search_slice(&all, query, usize::MAX);
+        if limit == 0 || skip >= all_hits.len() {
+            return Ok(None);
         }
-        Ok(())
+        let end = skip.saturating_add(limit).min(all_hits.len());
+        let page = all_hits[skip..end].to_vec();
+        if !page.is_empty() && !cancel.is_cancelled() {
+            on_batch(page);
+        }
+        if end < all_hits.len() && !cancel.is_cancelled() {
+            Ok(Some(SearchCursor {
+                stage: 1,
+                stage_skip: end,
+                seen: Default::default(),
+            }))
+        } else {
+            Ok(None)
+        }
     }
 
     pub(super) fn resolve_commits(&self, revs: &[String]) -> crate::Result<Vec<Commit>> {

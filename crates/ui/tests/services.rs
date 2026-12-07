@@ -1012,7 +1012,7 @@ fn commit_search_service_uses_a_single_preemptive_worker_slot_without_starving_w
     assert_eq!(*executed_queries.lock().unwrap(), vec!["q01", "q10"]);
     assert_eq!(*cancelled_queries.lock().unwrap(), vec!["q01"]);
     assert_eq!(*seen.borrow(), (vec!["q10".to_owned()], false));
-    let _ = SearchUpdate::Finished;
+    let _ = SearchUpdate::Finished { next_cursor: None };
 }
 
 #[test]

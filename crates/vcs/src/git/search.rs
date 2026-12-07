@@ -72,105 +72,132 @@ impl Drop for SearchCancel {
     }
 }
 
-/// Streams matching commit entries for `query` up to `limit`, supporting multi-token queries
-/// and immediate [`SearchCancel`] interruption.
-pub fn stream(
+/// Continuation cursor for resuming a paginated commit search.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchCursor {
+    pub(crate) stage: u8,
+    pub(crate) stage_skip: usize,
+    pub(crate) seen: HashSet<String>,
+}
+
+/// Streams up to `limit` matching commit entries for `query` starting from `cursor`,
+/// returning `Some(next_cursor)` when additional matches remain.
+#[allow(clippy::too_many_arguments)]
+pub fn stream_page(
     repo: &Repo,
     commits_batch: &Mutex<Option<cat_file::Batch>>,
     abbrev_len: usize,
     query: &str,
+    cursor: Option<&SearchCursor>,
     limit: usize,
     cancel: &SearchCancel,
     on_batch: &mut dyn FnMut(Vec<log::Entry>),
-) -> Result<()> {
+) -> Result<Option<SearchCursor>> {
     let tokens: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if limit == 0 || tokens.is_empty() || cancel.is_cancelled() {
-        return Ok(());
+        return Ok(None);
     }
 
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut stage = cursor.map_or(0, |c| c.stage);
+    let mut stage_skip = cursor.map_or(0, |c| c.stage_skip);
+    let mut seen: HashSet<String> = cursor.map_or_else(HashSet::new, |c| c.seen.clone());
     let mut emitted_count = 0usize;
+    let mut next_cursor: Option<SearchCursor> = None;
 
-    // Instant direct revision or 4..=40 hex-prefix lookup via `cat-file --batch`
+    // Stage 0: instant direct revision or 4..=40 hex-prefix lookup via `cat-file --batch`
     // and `rev-parse` disambiguation (for ambiguous prefixes like `"c949"`).
-    if tokens.len() == 1
-        && let Some(raw_token) = query.split_whitespace().next()
-    {
-        match lookup_commit_via_batch(repo, commits_batch, abbrev_len, raw_token)? {
-            CommitLookup::Found(detail) => {
-                seen.insert(detail.entry.hash.clone());
-                emitted_count += 1;
-                on_batch(vec![detail.entry]);
-                if is_hex_prefix(raw_token) {
-                    return Ok(());
+    if stage == 0 {
+        let mut stage0_hits: Vec<log::Entry> = Vec::new();
+        let mut short_circuit = false;
+
+        if tokens.len() == 1
+            && let Some(raw_token) = query.split_whitespace().next()
+        {
+            match lookup_commit_via_batch(repo, commits_batch, abbrev_len, raw_token)? {
+                CommitLookup::Found(detail) => {
+                    stage0_hits.push(detail.entry);
+                    short_circuit = is_hex_prefix(raw_token);
                 }
+                CommitLookup::Ambiguous if is_hex_prefix(raw_token) => {
+                    let mut resolved =
+                        lookup_ambiguous_hex_commits(repo, commits_batch, abbrev_len, raw_token)?;
+                    resolved.sort_by_key(|d| Reverse(d.entry.timestamp));
+                    stage0_hits = resolved.into_iter().map(|d| d.entry).collect();
+                    short_circuit = is_short_circuit_hex(raw_token);
+                }
+                CommitLookup::Ambiguous | CommitLookup::Missing => {}
             }
-            CommitLookup::Ambiguous if is_hex_prefix(raw_token) => {
-                let mut resolved =
-                    lookup_ambiguous_hex_commits(repo, commits_batch, abbrev_len, raw_token)?;
-                resolved.sort_by_key(|d| Reverse(d.entry.timestamp));
-                let mut batch = Vec::new();
-                for detail in resolved {
-                    if seen.insert(detail.entry.hash.clone()) {
-                        emitted_count += 1;
-                        batch.push(detail.entry);
-                        if emitted_count >= limit {
-                            break;
-                        }
+        } else if tokens.len() > 1 {
+            let mut hex_hits = Vec::new();
+            let mut hex_seen = HashSet::new();
+            for raw_token in query.split_whitespace() {
+                if !is_hex_prefix(raw_token) || cancel.is_cancelled() {
+                    continue;
+                }
+                let candidates =
+                    match lookup_commit_via_batch(repo, commits_batch, abbrev_len, raw_token)? {
+                        CommitLookup::Found(detail) => vec![*detail],
+                        CommitLookup::Ambiguous => lookup_ambiguous_hex_commits(
+                            repo,
+                            commits_batch,
+                            abbrev_len,
+                            raw_token,
+                        )?,
+                        CommitLookup::Missing => Vec::new(),
+                    };
+                for detail in candidates {
+                    if matches_all_tokens(
+                        &tokens,
+                        &[
+                            &detail.full_hash,
+                            &detail.entry.hash,
+                            &detail.entry.subject,
+                            &detail.body,
+                            &detail.entry.author,
+                            &detail.author_email,
+                            &detail.entry.date,
+                        ],
+                    ) && hex_seen.insert(detail.entry.hash.clone())
+                    {
+                        hex_hits.push(detail.entry);
                     }
                 }
+            }
+            hex_hits.sort_by_key(|entry| Reverse(entry.timestamp));
+            stage0_hits = hex_hits;
+        }
+
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+
+        let mut batch = Vec::new();
+        for entry in stage0_hits {
+            if seen.contains(&entry.hash) {
+                continue;
+            }
+            if emitted_count >= limit {
                 if !batch.is_empty() && !cancel.is_cancelled() {
                     on_batch(batch);
                 }
-                if is_short_circuit_hex(raw_token) || emitted_count >= limit {
-                    return Ok(());
-                }
+                return Ok(Some(SearchCursor {
+                    stage: 0,
+                    stage_skip: 0,
+                    seen,
+                }));
             }
-            CommitLookup::Ambiguous | CommitLookup::Missing => {}
+            seen.insert(entry.hash.clone());
+            emitted_count += 1;
+            batch.push(entry);
         }
-    } else if tokens.len() > 1 {
-        let mut hex_hits = Vec::new();
-        for raw_token in query.split_whitespace() {
-            if !is_hex_prefix(raw_token) || cancel.is_cancelled() {
-                continue;
-            }
-            let candidates =
-                match lookup_commit_via_batch(repo, commits_batch, abbrev_len, raw_token)? {
-                    CommitLookup::Found(detail) => vec![*detail],
-                    CommitLookup::Ambiguous => {
-                        lookup_ambiguous_hex_commits(repo, commits_batch, abbrev_len, raw_token)?
-                    }
-                    CommitLookup::Missing => Vec::new(),
-                };
-            for detail in candidates {
-                if matches_all_tokens(
-                    &tokens,
-                    &[
-                        &detail.full_hash,
-                        &detail.entry.hash,
-                        &detail.entry.subject,
-                        &detail.body,
-                        &detail.entry.author,
-                        &detail.author_email,
-                        &detail.entry.date,
-                    ],
-                ) && seen.insert(detail.entry.hash.clone())
-                {
-                    hex_hits.push(detail.entry);
-                }
-            }
+        if !batch.is_empty() && !cancel.is_cancelled() {
+            on_batch(batch);
         }
-        if !hex_hits.is_empty() && !cancel.is_cancelled() {
-            hex_hits.sort_by_key(|entry| Reverse(entry.timestamp));
-            if hex_hits.len() > limit {
-                hex_hits.truncate(limit);
-            }
-            emitted_count += hex_hits.len();
-            on_batch(hex_hits);
+        if short_circuit || cancel.is_cancelled() {
+            return Ok(None);
         }
-    }
-    if emitted_count >= limit || cancel.is_cancelled() {
-        return Ok(());
+        stage = 1;
+        stage_skip = 0;
     }
 
     let primary = tokens
@@ -184,7 +211,11 @@ pub fn stream(
         lookup_commit_via_batch(repo, commits_batch, abbrev_len, "HEAD")?,
         CommitLookup::Found(_)
     );
-    let max_count = (tokens.len() == 1).then(|| format!("-n{limit}"));
+    let has_tags = if stage <= 4 {
+        has_any_tags(repo)
+    } else {
+        false
+    };
 
     let mut state = StreamState {
         tokens: &tokens,
@@ -195,65 +226,69 @@ pub fn stream(
         on_batch,
     };
 
-    // Pass 1: branch and remote messages (fast path without decorations).
-    let mut pass1 = vec!["log", "--branches", "--remotes"];
-    if has_head {
-        pass1.push("HEAD");
-    }
-    pass1.extend_from_slice(&["--ignore-missing", "--no-decorate", "-i", "-F", &grep_arg]);
-    if let Some(count) = max_count.as_deref() {
-        pass1.push(count);
-    }
-    pass1.extend_from_slice(&[STREAM_FORMAT, "--"]);
-    run_stream_pass(repo, &pass1, cancel, &mut state)?;
-    if *state.emitted_count >= limit || cancel.is_cancelled() {
-        return Ok(());
+    for pass_stage in stage..=4 {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        if pass_stage >= 3 && !has_tags {
+            break;
+        }
+        let pass_skip = if pass_stage == stage { stage_skip } else { 0 };
+        let skip_arg = (pass_skip > 0).then(|| format!("--skip={pass_skip}"));
+        let remaining_probe = (limit - *state.emitted_count) + 1;
+        let max_count = (tokens.len() == 1)
+            .then(|| format!("-n{}", remaining_probe.saturating_add(state.seen.len())));
+
+        let mut args: Vec<&str> = Vec::with_capacity(14);
+        args.push("log");
+        match pass_stage {
+            1 | 2 => {
+                args.push("--branches");
+                args.push("--remotes");
+            }
+            3 | 4 => {
+                args.push("--tags");
+                args.push("--not");
+                args.push("--branches");
+                args.push("--remotes");
+            }
+            _ => unreachable!(),
+        }
+        if has_head {
+            args.push("HEAD");
+        }
+        args.push("--ignore-missing");
+        args.push("--no-decorate");
+        args.push("-i");
+        args.push("-F");
+        match pass_stage {
+            1 | 3 => args.push(&grep_arg),
+            2 | 4 => args.push(&author_arg),
+            _ => unreachable!(),
+        }
+        if let Some(skip) = skip_arg.as_deref() {
+            args.push(skip);
+        }
+        if let Some(count) = max_count.as_deref() {
+            args.push(count);
+        }
+        args.extend_from_slice(&[STREAM_FORMAT, "--"]);
+
+        let (consumed, has_more_in_pass) = run_stream_pass(repo, &args, cancel, &mut state)?;
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        if has_more_in_pass {
+            next_cursor = Some(SearchCursor {
+                stage: pass_stage,
+                stage_skip: pass_skip + consumed,
+                seen,
+            });
+            break;
+        }
     }
 
-    // Pass 2: branch and remote authors/emails.
-    let mut pass2 = vec!["log", "--branches", "--remotes"];
-    if has_head {
-        pass2.push("HEAD");
-    }
-    pass2.extend_from_slice(&["--ignore-missing", "--no-decorate", "-i", "-F", &author_arg]);
-    if let Some(count) = max_count.as_deref() {
-        pass2.push(count);
-    }
-    pass2.extend_from_slice(&[STREAM_FORMAT, "--"]);
-    run_stream_pass(repo, &pass2, cancel, &mut state)?;
-    if *state.emitted_count >= limit || cancel.is_cancelled() {
-        return Ok(());
-    }
-
-    // Pass 3: commits reachable only from tags.
-    let has_tags = has_any_tags(repo);
-    if !has_tags {
-        return Ok(());
-    }
-    let mut pass3_grep = vec!["log", "--tags", "--not", "--branches", "--remotes"];
-    if has_head {
-        pass3_grep.push("HEAD");
-    }
-    pass3_grep.extend_from_slice(&["--ignore-missing", "--no-decorate", "-i", "-F", &grep_arg]);
-    if let Some(count) = max_count.as_deref() {
-        pass3_grep.push(count);
-    }
-    pass3_grep.extend_from_slice(&[STREAM_FORMAT, "--"]);
-    run_stream_pass(repo, &pass3_grep, cancel, &mut state)?;
-    if *state.emitted_count >= limit || cancel.is_cancelled() {
-        return Ok(());
-    }
-
-    let mut pass3_author = vec!["log", "--tags", "--not", "--branches", "--remotes"];
-    if has_head {
-        pass3_author.push("HEAD");
-    }
-    pass3_author.extend_from_slice(&["--ignore-missing", "--no-decorate", "-i", "-F", &author_arg]);
-    if let Some(count) = max_count.as_deref() {
-        pass3_author.push(count);
-    }
-    pass3_author.extend_from_slice(&[STREAM_FORMAT, "--"]);
-    run_stream_pass(repo, &pass3_author, cancel, &mut state)
+    Ok(next_cursor)
 }
 
 fn is_hex_prefix(token: &str) -> bool {
@@ -424,9 +459,9 @@ fn run_stream_pass(
     args: &[&str],
     cancel: &SearchCancel,
     state: &mut StreamState<'_>,
-) -> Result<()> {
-    if cancel.is_cancelled() || *state.emitted_count >= state.limit {
-        return Ok(());
+) -> Result<(usize, bool)> {
+    if cancel.is_cancelled() {
+        return Ok((0, false));
     }
 
     let mut child = Command::new("git")
@@ -449,13 +484,14 @@ fn run_stream_pass(
     let stdout = child.stdout.take().expect("stdout was piped");
     let stderr = child.stderr.take();
     if !cancel.register_child(child) {
-        return Ok(());
+        return Ok((0, false));
     }
 
     let mut reader = BufReader::new(stdout);
     let mut record = Vec::new();
     let mut pending: Vec<log::Entry> = Vec::with_capacity(state.batch_size);
-    let mut hit_limit = false;
+    let mut consumed = 0usize;
+    let mut has_more = false;
 
     loop {
         if cancel.is_cancelled() {
@@ -475,19 +511,27 @@ fn run_stream_pass(
             break;
         }
 
-        if let Some(entry) = parse_stream_record(&record, state.tokens)?
-            && state.seen.insert(entry.hash.clone())
-        {
+        if let Some(entry) = parse_stream_record(&record, state.tokens)? {
+            if state.seen.contains(&entry.hash) {
+                consumed += 1;
+                continue;
+            }
+            if *state.emitted_count >= state.limit {
+                // Probe hit the (limit + 1)-th match: stop before consuming it so the next
+                // page starts right at this record.
+                has_more = true;
+                break;
+            }
+            state.seen.insert(entry.hash.clone());
+            consumed += 1;
             *state.emitted_count += 1;
             pending.push(entry);
             if pending.len() >= state.batch_size {
                 (state.on_batch)(std::mem::take(&mut pending));
                 state.batch_size = STREAM_BATCH_SIZE;
             }
-            if *state.emitted_count >= state.limit {
-                hit_limit = true;
-                break;
-            }
+        } else {
+            consumed += 1;
         }
     }
 
@@ -495,12 +539,12 @@ fn run_stream_pass(
         (state.on_batch)(pending);
     }
 
-    if hit_limit || cancel.is_cancelled() {
+    if has_more || cancel.is_cancelled() {
         if let Some(mut child) = cancel.child.lock().unwrap().take() {
             let _ = child.kill();
             let _ = child.wait();
         }
-        return Ok(());
+        return Ok((consumed, has_more && !cancel.is_cancelled()));
     }
 
     // Read child exit status after EOF to propagate unexpected git errors.
@@ -525,7 +569,7 @@ fn run_stream_pass(
         cancel.reap_child();
     }
 
-    Ok(())
+    Ok((consumed, false))
 }
 
 fn parse_stream_record(record: &[u8], tokens: &[String]) -> Result<Option<log::Entry>> {

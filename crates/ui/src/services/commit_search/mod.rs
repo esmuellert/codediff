@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use file_types::CommitHash;
 use loom::Observer;
-use vcs::{Commit, CommitScope, Repository, SearchCancel};
+use vcs::{Commit, CommitScope, Repository, SearchCancel, SearchCursor};
 
 use super::WorkPool;
 
@@ -13,19 +13,25 @@ mod hooks;
 
 pub use self::hooks::CommitSearch;
 
-/// Maximum commits returned per search query.
-pub const SEARCH_COMMIT_LIMIT: usize = 2000;
+/// Number of matches fetched per search page.
+pub const SEARCH_BATCH_SIZE: usize = 200;
 
 /// Incremental delivery from [`CommitSearchService::search`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchUpdate {
     Batch(Vec<Commit>),
-    Finished,
+    Finished { next_cursor: Option<SearchCursor> },
     Failed(String),
 }
 
 type SearchFn = Arc<
-    dyn Fn(&str, usize, &SearchCancel, &mut dyn FnMut(Vec<Commit>)) -> Result<(), String>
+    dyn Fn(
+            &str,
+            Option<&SearchCursor>,
+            usize,
+            &SearchCancel,
+            &mut dyn FnMut(Vec<Commit>),
+        ) -> Result<Option<SearchCursor>, String>
         + Send
         + Sync,
 >;
@@ -34,6 +40,7 @@ type RefsFn = Arc<dyn Fn() -> Option<Vec<Commit>> + Send + Sync>;
 struct PendingSearch {
     id: u64,
     query: String,
+    cursor: Option<SearchCursor>,
     limit: usize,
     observer: Observer<SearchUpdate>,
     cancel: Arc<SearchCancel>,
@@ -68,8 +75,8 @@ impl CommitSearchService {
     }
 
     pub(crate) fn with_repo(pool: WorkPool, repo: Arc<Repository>, refs: Option<RefsFn>) -> Self {
-        let run: SearchFn = Arc::new(move |query, limit, cancel, on_batch| {
-            repo.search_commits_stream(query, limit, cancel, on_batch)
+        let run: SearchFn = Arc::new(move |query, cursor, limit, cancel, on_batch| {
+            repo.search_commits_page(query, cursor, limit, cancel, on_batch)
                 .map_err(|e| match e {
                     vcs::Error::Fake(msg) => msg,
                     other => format!("{other:#}"),
@@ -99,6 +106,26 @@ impl CommitSearchService {
         + Sync
         + 'static,
     ) -> Self {
+        Self::fake_pages(pool, move |query, _cursor, limit, cancel, on_batch| {
+            run(query, limit, cancel, on_batch)?;
+            Ok(None)
+        })
+    }
+
+    /// Creates a [`CommitSearchService`] with a custom paginated callback for tests.
+    pub fn fake_pages(
+        pool: WorkPool,
+        run: impl Fn(
+            &str,
+            Option<&SearchCursor>,
+            usize,
+            &SearchCancel,
+            &mut dyn FnMut(Vec<Commit>),
+        ) -> Result<Option<SearchCursor>, String>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
         Self {
             pool,
             run: Arc::new(run),
@@ -123,17 +150,18 @@ impl CommitSearchService {
         }
     }
 
-    /// Starts a preemptive streaming search for `query` into `observer`.
+    /// Starts a preemptive streaming search page for `query` from `cursor` into `observer`.
     pub fn search(
         &self,
         query: String,
+        cursor: Option<SearchCursor>,
         limit: usize,
         observer: Observer<SearchUpdate>,
     ) -> Arc<SearchCancel> {
         let trimmed = query.trim();
         if limit == 0 || trimmed.is_empty() {
             self.cancel_active();
-            let _ = observer.next(SearchUpdate::Finished);
+            let _ = observer.next(SearchUpdate::Finished { next_cursor: None });
             observer.complete();
             return Arc::new(SearchCancel::new());
         }
@@ -149,6 +177,7 @@ impl CommitSearchService {
             slot.pending = Some(PendingSearch {
                 id,
                 query: trimmed.to_owned(),
+                cursor,
                 limit,
                 observer,
                 cancel: Arc::clone(&cancel),
@@ -200,23 +229,29 @@ fn worker_loop(run: &SearchFn, refs: Option<&RefsFn>, slot: &Mutex<SearchSlot>) 
         };
 
         let mut aborted = false;
-        let result = run(&job.query, job.limit, &job.cancel, &mut |mut batch| {
-            if !job.observer.is_wanted() || job.cancel.is_cancelled() {
-                job.cancel.cancel();
-                aborted = true;
-                return;
-            }
-            if batch.is_empty() {
-                return;
-            }
-            if let Some(cached_refs) = refs.and_then(|read| read()) {
-                hydrate_refs(&mut batch, &cached_refs);
-            }
-            if !job.observer.next(SearchUpdate::Batch(batch)) {
-                job.cancel.cancel();
-                aborted = true;
-            }
-        });
+        let result = run(
+            &job.query,
+            job.cursor.as_ref(),
+            job.limit,
+            &job.cancel,
+            &mut |mut batch| {
+                if !job.observer.is_wanted() || job.cancel.is_cancelled() {
+                    job.cancel.cancel();
+                    aborted = true;
+                    return;
+                }
+                if batch.is_empty() {
+                    return;
+                }
+                if let Some(cached_refs) = refs.and_then(|read| read()) {
+                    hydrate_refs(&mut batch, &cached_refs);
+                }
+                if !job.observer.next(SearchUpdate::Batch(batch)) {
+                    job.cancel.cancel();
+                    aborted = true;
+                }
+            },
+        );
 
         {
             let mut guard = slot.lock().unwrap();
@@ -231,8 +266,8 @@ fn worker_loop(run: &SearchFn, refs: Option<&RefsFn>, slot: &Mutex<SearchSlot>) 
 
         if !aborted && !job.cancel.is_cancelled() && job.observer.is_wanted() {
             match result {
-                Ok(()) => {
-                    let _ = job.observer.next(SearchUpdate::Finished);
+                Ok(next_cursor) => {
+                    let _ = job.observer.next(SearchUpdate::Finished { next_cursor });
                     job.observer.complete();
                 }
                 Err(err) => {

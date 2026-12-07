@@ -8,7 +8,7 @@ use crate::git::diff::{name_status, numstat};
 use crate::git::log::{self, Entry, Order, Scope};
 use crate::git::{refs, rev_parse, search};
 
-pub use crate::git::search::SearchCancel;
+pub use crate::git::search::{SearchCancel, SearchCursor};
 
 use super::Repository;
 use super::list::{GitLineStats, apply_stats_to_file, diff_entry_to_file};
@@ -160,25 +160,30 @@ impl Repository {
         Ok(entries_to_ref_commits(refs::list(&self.repo)?))
     }
 
-    /// Streams commit search matches in batches for `query` up to `limit`, stopping early if `cancel` is triggered.
-    pub fn search_commits_stream(
+    /// Streams up to `limit` commit search matches for `query` starting from `cursor`,
+    /// returning `Some(next_cursor)` when additional matches remain.
+    pub fn search_commits_page(
         &self,
         query: &str,
+        cursor: Option<&SearchCursor>,
         limit: usize,
         cancel: &SearchCancel,
         mut on_batch: impl FnMut(Vec<Commit>),
-    ) -> crate::Result<()> {
+    ) -> crate::Result<Option<SearchCursor>> {
         match &self.source {
-            super::Source::Fake(fake) => fake.search_commits_stream(query, limit, cancel, on_batch),
+            super::Source::Fake(fake) => {
+                fake.search_commits_page(query, cursor, limit, cancel, on_batch)
+            }
             super::Source::Git {
                 commits_batch,
                 abbrev_len,
                 ..
-            } => search::stream(
+            } => search::stream_page(
                 &self.repo,
                 commits_batch,
                 *abbrev_len,
                 query,
+                cursor,
                 limit,
                 cancel,
                 &mut |entries| {
@@ -192,16 +197,16 @@ impl Repository {
     pub fn search_commits(&self, query: &str, limit: usize) -> crate::Result<Vec<Commit>> {
         if let super::Source::Fake(fake) = &self.source {
             let mut results = Vec::new();
-            fake.search_commits_stream(query, limit, &SearchCancel::new(), |batch| {
+            fake.search_commits_page(query, None, limit, &SearchCancel::new(), |batch| {
                 results.extend(batch);
             })?;
             return Ok(results);
         }
         let mut results = Vec::new();
-        self.search_commits_stream(query, limit, &SearchCancel::new(), |batch| {
+        self.search_commits_page(query, None, limit, &SearchCancel::new(), |batch| {
             results.extend(batch);
         })?;
-        // Keep `search_commits` returning full ref badges for legacy callers until Commit 3.
+        // Keep `search_commits` returning full ref badges for standalone callers.
         if let Ok(refs) = self.list_refs() {
             let mut by_hash: HashMap<&CommitHash, &Commit> = HashMap::with_capacity(refs.len());
             for r in &refs {
