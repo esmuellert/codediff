@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "align"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "diff-types",
  "file-types",
@@ -358,7 +358,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "codediff"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "align",
  "anyhow",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -629,7 +629,7 @@ dependencies = [
 
 [[package]]
 name = "diff"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "align",
  "anyhow",
@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "diff-types"
-version = "0.50.1"
+version = "0.51.0"
 
 [[package]]
 name = "digest"
@@ -717,7 +717,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "file-types"
-version = "0.50.1"
+version = "0.51.0"
 
 [[package]]
 name = "filedescriptor"
@@ -750,7 +750,7 @@ checksum = "0ce7134b9999ecaf8bcd65542e436736ef32ddca1b3e06094cb6ec5755203b80"
 
 [[package]]
 name = "fixtures"
-version = "0.50.1"
+version = "0.51.0"
 
 [[package]]
 name = "flate2"
@@ -1065,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "line-index"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "proptest",
  "unicode-segmentation",
@@ -1107,7 +1107,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loom"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "crokey",
  "crossterm",
@@ -1118,7 +1118,7 @@ dependencies = [
 
 [[package]]
 name = "loom-macros"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2207,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "syntax"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "syntect",
  "tree-sitter",
@@ -2847,7 +2847,7 @@ checksum = "8f20bdbfc9915686faa18fb5bbe8b4552778505defbf9f12289beefbc44092a6"
 
 [[package]]
 name = "ui"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "align",
  "anyhow",
@@ -2932,7 +2932,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vcs"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "file-types",
  "fixtures",
@@ -2947,7 +2947,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vscode-diff"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "diff-types",
  "file-types",
@@ -2956,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "vscode-diff-sys"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "cc",
 ]
@@ -3071,7 +3071,7 @@ dependencies = [
 
 [[package]]
 name = "watcher"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "anyhow",
  "ignore",
@@ -3294,7 +3294,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xtask"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
  "anyhow",
  "fixtures",
