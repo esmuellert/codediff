@@ -14,7 +14,7 @@ use loom::{
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
-pub(super) use jump::{JumpHistory, PendingJumpEvent, use_pending_jump};
+pub(super) use jump::{JumpFetchAction, JumpHistory};
 pub use lanes::{CommitGraph, DEFAULT_MAX_EDGE_SPAN};
 pub use spotlight::{Spotlight, SpotlightSelection, SpotlightTarget};
 pub use symbols::{

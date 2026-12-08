@@ -25,11 +25,11 @@ use self::commit_entry::{
     CommitEntry, CommitEntryProps, author_graph_color, graph_color_to_ratatui,
 };
 use self::commit_graph::{
-    CommitGraph, DEFAULT_MAX_EDGE_SPAN, GraphTail, GraphTailProps, JumpHistory, Spotlight,
-    SpotlightSelection, SymbolSet,
+    CommitGraph, DEFAULT_MAX_EDGE_SPAN, GraphTail, GraphTailProps, JumpFetchAction, JumpHistory,
+    Spotlight, SpotlightSelection, SymbolSet,
 };
 use self::header::{PickerHeader, PickerHeaderProps};
-use self::navigation::{PickerViewport, use_picker_navigation};
+use self::navigation::{PickerViewport, picker_listeners};
 use self::worktree::{WorktreeEntry, WorktreeEntryProps, use_worktree_summary};
 use crate::CommitScope;
 use crate::components::context::Ui;
@@ -547,8 +547,80 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
         });
     }
 
-    let (key_listeners, list_mouse_listeners) = use_picker_navigation(
+    let pending_jump = picker.jump.pending.clone();
+    let commits_len = list.commits.len();
+    let list_for_pending = Rc::clone(&list);
+    use_layout_effect(
         scope,
+        (pending_jump.clone(), commits_len, filtering),
+        move || {
+            if pending_jump.is_none() {
+                return;
+            }
+            if filtering {
+                set_picker.update(|state| {
+                    state.jump.cancel_pending();
+                });
+                return;
+            }
+            set_picker.update(|state| {
+                if let Some((candidate, target_rev)) =
+                    state.jump.resolve_pending(&list_for_pending.candidates)
+                {
+                    if let Some(item_y) = list_for_pending.item_for_candidate(candidate) {
+                        scroll.keep_y_visible(item_y, SCROLLOFF);
+                    }
+                    state.set_selected(candidate, Some(target_rev));
+                }
+            });
+        },
+    );
+
+    let jump_for_fetch = picker.jump.clone();
+    let list_for_fetch = Rc::clone(&list);
+    let can_load_more = load_more.is_some();
+    let load_more_for_fetch = load_more;
+    use_effect(
+        scope,
+        (
+            jump_for_fetch.pending.clone(),
+            commits_len,
+            can_load_more,
+            filtering,
+        ),
+        move || {
+            if filtering {
+                return;
+            }
+            let Some(pending) = jump_for_fetch.pending.as_ref() else {
+                return;
+            };
+            match jump_for_fetch.plan_pending_fetch(
+                &list_for_fetch.candidates,
+                commits_len,
+                can_load_more,
+            ) {
+                JumpFetchAction::None => {}
+                JumpFetchAction::Cancel => {
+                    set_picker.update(|state| {
+                        state.jump.cancel_pending();
+                    });
+                }
+                JumpFetchAction::LoadMore => {
+                    if let Some(load_more) = load_more_for_fetch {
+                        let target = pending.target.clone();
+                        set_picker.update(|state| {
+                            state.jump.mark_batch_requested(&target, commits_len);
+                        });
+                        load_more();
+                    }
+                }
+            }
+        },
+    );
+
+    let (key_listeners, list_mouse_listeners) = picker_listeners(
+        &ctx,
         &picker,
         set_picker,
         Rc::clone(&pool),
@@ -558,7 +630,7 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
             width: size.width,
             height: viewport_lines,
             top_line,
-            load_more,
+            can_load_more,
             scroll,
         },
     );

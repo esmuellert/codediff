@@ -5,18 +5,15 @@ use std::rc::Rc;
 use crokey::crossterm::event::MouseButton;
 use crokey::key;
 use file_types::Rev;
-use loom::{Bubble, Listeners, Scope, ScrollHandle, ScrollOffset, SetState, use_context};
+use loom::{Bubble, Listeners, ScrollHandle, ScrollOffset, SetState};
 use ratatui::layout::Rect;
 
 use super::build::{ListItem, PickerPool, RevisionList, build_list};
 use super::commit_entry::{EntryCapsules, EntryColumns};
-use super::commit_graph::{
-    CommitGraph, PendingJumpEvent, Spotlight, SpotlightTarget, SymbolSet, graph_end_x,
-    use_pending_jump,
-};
+use super::commit_graph::{CommitGraph, Spotlight, SpotlightTarget, SymbolSet, graph_end_x};
 use super::{PickerState, SCROLLOFF, SearchMode};
 use crate::Commit;
-use crate::components::context::{Context, Ui};
+use crate::components::context::Context;
 use crate::components::search_bar::{TextInput, apply_paste, apply_text_input};
 use crate::keybindings::{Action, VerticalStep};
 
@@ -50,7 +47,7 @@ pub(super) struct PickerViewport {
     pub(super) width: u16,
     pub(super) height: u16,
     pub(super) top_line: u32,
-    pub(super) load_more: Option<Rc<dyn Fn()>>,
+    pub(super) can_load_more: bool,
     pub(super) scroll: ScrollHandle,
 }
 
@@ -65,8 +62,8 @@ fn confirm_revision(rev: Rev, commits: &[Commit], ctx: &Context) {
     }
 }
 
-pub(super) fn use_picker_navigation(
-    scope: &mut Scope,
+pub(super) fn picker_listeners(
+    ui: &Context,
     picker: &PickerState,
     set_picker: SetState<PickerState>,
     pool: Rc<PickerPool>,
@@ -75,38 +72,7 @@ pub(super) fn use_picker_navigation(
     viewport: PickerViewport,
 ) -> (Listeners, Listeners) {
     let scroll = viewport.scroll;
-    let load_more = viewport.load_more;
-    let filtering = picker.is_filtering();
-    let list_for_pending = Rc::clone(&list);
-    use_pending_jump(
-        scope,
-        &picker.jump,
-        &list.candidates,
-        list.commits.len(),
-        !filtering,
-        load_more.clone(),
-        move |event| match event {
-            PendingJumpEvent::Cancel => set_picker.update(|state| {
-                state.jump.cancel_pending();
-            }),
-            PendingJumpEvent::Resolved(candidate, target_rev) => {
-                if let Some(item_y) = list_for_pending.item_for_candidate(candidate) {
-                    scroll.keep_y_visible(item_y, SCROLLOFF);
-                }
-                set_picker.update(|state| {
-                    state.jump.cancel_pending();
-                    state.set_selected(candidate, Some(target_rev));
-                });
-            }
-            PendingJumpEvent::BatchRequested(target, loaded_len) => {
-                set_picker.update(|state| {
-                    state.jump.mark_batch_requested(&target, loaded_len);
-                });
-            }
-        },
-    );
-
-    let ui = use_context::<Ui>(scope).clone();
+    let can_load_more = viewport.can_load_more;
     let keybindings = Rc::clone(&ui.keybindings);
     let symbol_set = if ui.branch_drawing {
         SymbolSet::BranchDrawing
@@ -117,7 +83,6 @@ pub(super) fn use_picker_navigation(
         .picking
         .and_then(|side| side.initial(&ui.revision_range, &list.commits));
     let can_close = ui.picking.is_some() && ui.set_picking.is_some();
-    let can_load_more = load_more.is_some();
 
     let rendered_query = picker.query.clone();
     let rendered_query_for_paste = picker.query.clone();
@@ -129,6 +94,7 @@ pub(super) fn use_picker_navigation(
     let initial_for_keys = initial.clone();
     let initial_for_paste = initial.clone();
     let ui_for_keys = ui.clone();
+    let ui_for_mouse = ui.clone();
     let pane_width = viewport.width;
     let viewport_height = viewport.height;
     let top_line = viewport.top_line;
@@ -518,7 +484,7 @@ pub(super) fn use_picker_navigation(
                 }
             });
             if let Some(rev) = opened {
-                confirm_revision(rev, &list.commits, &ui);
+                confirm_revision(rev, &list.commits, &ui_for_mouse);
             }
             Bubble::Stop
         });
