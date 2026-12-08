@@ -6,7 +6,9 @@ use file_types::{CommitHash, File, Rev, Revs};
 
 use crate::git::diff::{name_status, numstat};
 use crate::git::log::{self, Entry, Order, Scope};
-use crate::git::{refs, rev_parse};
+use crate::git::{refs, rev_parse, search};
+
+pub use crate::git::search::{SearchCancel, SearchCursor};
 
 use super::Repository;
 use super::list::{GitLineStats, apply_stats_to_file, diff_entry_to_file};
@@ -64,6 +66,90 @@ impl Commit {
             || self.branches.iter().any(|branch| branch == rev)
             || self.remotes.iter().any(|remote| remote == rev)
             || self.tags.iter().any(|tag| tag == rev)
+    }
+
+    /// Merges non-empty metadata fields from `source` into `self`.
+    pub fn merge_metadata(&mut self, source: &Self) {
+        if !self.current && source.current {
+            self.current = true;
+        }
+        if !self.origin_head && source.origin_head {
+            self.origin_head = true;
+        }
+        if self.parents.is_empty() && !source.parents.is_empty() {
+            self.parents = source.parents.clone();
+        }
+        if self.branches.is_empty() && !source.branches.is_empty() {
+            self.branches = source.branches.clone();
+        }
+        if self.remotes.is_empty() && !source.remotes.is_empty() {
+            self.remotes = source.remotes.clone();
+        }
+        if self.tags.is_empty() && !source.tags.is_empty() {
+            self.tags = source.tags.clone();
+        }
+    }
+
+    /// Whether `token` (lowercase) matches `HEAD`, a branch, a remote, or a tag on this commit.
+    pub fn matches_ref_token(&self, token: &str) -> bool {
+        (self.current && "head".contains(token))
+            || self
+                .branches
+                .iter()
+                .any(|b| b.to_lowercase().contains(token))
+            || self
+                .remotes
+                .iter()
+                .any(|r| r.to_lowercase().contains(token))
+            || self.tags.iter().any(|tag| {
+                let tl = tag.to_lowercase();
+                tl.contains(token) || format!("tag: {tl}").contains(token)
+            })
+    }
+
+    /// Whether all lowercase `tokens` match this commit's locally stored fields.
+    pub fn matches_tokens(&self, tokens: &[String]) -> bool {
+        if tokens.is_empty() {
+            return true;
+        }
+        let hash_lower = self.hash.as_str().to_lowercase();
+        let subject_lower = self.subject.to_lowercase();
+        let author_lower = self.author.to_lowercase();
+        let date_lower = self.date.to_lowercase();
+
+        tokens.iter().all(|token| {
+            let t = token.as_str();
+            self.matches_ref_token(t)
+                || hash_matches_token(&hash_lower, t)
+                || subject_lower.contains(t)
+                || author_lower.contains(t)
+                || date_lower.contains(t)
+        })
+    }
+}
+
+fn is_hex_sha(token: &str) -> bool {
+    (4..=40).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn hash_matches_token(hash_lower: &str, token: &str) -> bool {
+    hash_lower.contains(token)
+        || (is_hex_sha(token) && (hash_lower.starts_with(token) || token.starts_with(hash_lower)))
+}
+
+/// Merges ref and parent metadata from `sources` into `commits` by hash.
+pub fn hydrate_commits(commits: &mut [Commit], sources: &[Commit]) {
+    if commits.is_empty() || sources.is_empty() {
+        return;
+    }
+    let mut by_hash: HashMap<&CommitHash, &Commit> = HashMap::with_capacity(sources.len());
+    for source in sources {
+        by_hash.entry(&source.hash).or_insert(source);
+    }
+    for commit in commits {
+        if let Some(tip) = by_hash.get(&commit.hash) {
+            commit.merge_metadata(tip);
+        }
     }
 }
 
@@ -158,15 +244,59 @@ impl Repository {
         Ok(entries_to_ref_commits(refs::list(&self.repo)?))
     }
 
-    /// Searches the entire repository (`--all`) by commit message, author, or commit hash prefix.
+    /// Streams up to `limit` commit search matches for `query` starting from `cursor`,
+    /// returning `Some(next_cursor)` when additional matches remain.
+    pub fn search_commits_page(
+        &self,
+        query: &str,
+        cursor: Option<&SearchCursor>,
+        limit: usize,
+        cancel: &SearchCancel,
+        mut on_batch: impl FnMut(Vec<Commit>),
+    ) -> crate::Result<Option<SearchCursor>> {
+        match &self.source {
+            super::Source::Fake(fake) => {
+                fake.search_commits_page(query, cursor, limit, cancel, on_batch)
+            }
+            super::Source::Git {
+                commits_batch,
+                abbrev_len,
+                ..
+            } => search::stream_page(
+                &self.repo,
+                commits_batch,
+                *abbrev_len,
+                search::PageQuery {
+                    query,
+                    cursor,
+                    limit,
+                    cancel,
+                },
+                &mut |entries| {
+                    on_batch(entries.into_iter().map(entry_to_commit).collect());
+                },
+            ),
+        }
+    }
+
+    /// Searches the entire repository by commit message, author, or revision/hash prefix.
     pub fn search_commits(&self, query: &str, limit: usize) -> crate::Result<Vec<Commit>> {
         if let super::Source::Fake(fake) = &self.source {
-            return fake.search_commits(query, limit);
+            let mut results = Vec::new();
+            fake.search_commits_page(query, None, limit, &SearchCancel::new(), |batch| {
+                results.extend(batch);
+            })?;
+            return Ok(results);
         }
-        Ok(log::search(&self.repo, query, limit)?
-            .into_iter()
-            .map(entry_to_commit)
-            .collect())
+        let mut results = Vec::new();
+        self.search_commits_page(query, None, limit, &SearchCancel::new(), |batch| {
+            results.extend(batch);
+        })?;
+        // Keep `search_commits` returning full ref badges for standalone callers.
+        if let Ok(refs) = self.list_refs() {
+            hydrate_commits(&mut results, &refs);
+        }
+        Ok(results)
     }
 
     /// Loads full metadata, message body, and first-parent changed files for `hash`.

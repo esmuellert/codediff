@@ -9,7 +9,8 @@ use crate::error::Error;
 use crate::repo::Repo;
 
 use super::{
-    Commit, CommitDetail, CommitScope, RangeBase, Repository, RevisionRange, Source, find_commit,
+    Commit, CommitDetail, CommitScope, RangeBase, Repository, RevisionRange, SearchCancel,
+    SearchCursor, Source, find_commit,
 };
 
 type FilesCallback =
@@ -77,10 +78,41 @@ impl Fake {
             .collect())
     }
 
-    pub(super) fn search_commits(&self, query: &str, limit: usize) -> crate::Result<Vec<Commit>> {
+    pub(super) fn search_commits_page(
+        &self,
+        query: &str,
+        cursor: Option<&SearchCursor>,
+        limit: usize,
+        cancel: &SearchCancel,
+        mut on_batch: impl FnMut(Vec<Commit>),
+    ) -> crate::Result<Option<SearchCursor>> {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         let all =
             (self.commits.lock().unwrap())(CommitScope::All, usize::MAX).map_err(Error::Fake)?;
-        Ok(search_slice(&all, query, limit))
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        let skip = cursor.map_or(0, |c| c.stage_skip);
+        let all_hits = search_slice(&all, query, usize::MAX);
+        if limit == 0 || skip >= all_hits.len() {
+            return Ok(None);
+        }
+        let end = skip.saturating_add(limit).min(all_hits.len());
+        let page = all_hits[skip..end].to_vec();
+        if !page.is_empty() && !cancel.is_cancelled() {
+            on_batch(page);
+        }
+        if end < all_hits.len() && !cancel.is_cancelled() {
+            Ok(Some(SearchCursor {
+                stage: 1,
+                stage_skip: end,
+                seen: Default::default(),
+            }))
+        } else {
+            Ok(None)
+        }
     }
 
     pub(super) fn resolve_commits(&self, revs: &[String]) -> crate::Result<Vec<Commit>> {
@@ -125,28 +157,28 @@ impl Fake {
 }
 
 fn search_slice(commits: &[Commit], query: &str, limit: usize) -> Vec<Commit> {
-    let needle = query.trim().to_lowercase();
-    if limit == 0 || needle.is_empty() {
+    let tokens: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if limit == 0 || tokens.is_empty() {
         return Vec::new();
     }
     let mut out = Vec::new();
-    if (4..=40).contains(&needle.len())
-        && needle.bytes().all(|b| b.is_ascii_hexdigit())
-        && let Some(exact) = commits.iter().find(|c| {
-            let h = c.hash.as_str().to_lowercase();
-            h.starts_with(&needle) || needle.starts_with(&h)
-        })
-    {
-        out.push(exact.clone());
+    if tokens.len() == 1 {
+        let needle = &tokens[0];
+        if (4..=40).contains(&needle.len())
+            && needle.bytes().all(|b| b.is_ascii_hexdigit())
+            && let Some(exact) = commits.iter().find(|c| {
+                let h = c.hash.as_str().to_lowercase();
+                h.starts_with(needle) || needle.starts_with(&h)
+            })
+        {
+            out.push(exact.clone());
+        }
     }
     for c in commits {
         if out.len() >= limit {
             break;
         }
-        let hit = c.subject.to_lowercase().contains(&needle)
-            || c.author.to_lowercase().contains(&needle)
-            || c.hash.as_str().to_lowercase().contains(&needle);
-        if hit && !out.iter().any(|seen| seen.hash == c.hash) {
+        if c.matches_tokens(&tokens) && !out.iter().any(|seen| seen.hash == c.hash) {
             out.push(c.clone());
         }
     }

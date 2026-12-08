@@ -11,7 +11,7 @@ use ratatui::style::Color;
 use ui::Theme;
 use ui::components::{
     Context, SearchBar, SearchBarProps, SearchPill, SearchPillProps, TextInput, Ui, UiProps,
-    apply_text_input,
+    apply_paste, apply_text_input,
 };
 use ui::theme::{Rgb, blend};
 
@@ -413,4 +413,35 @@ fn apply_text_input_handles_insertion_backspace_ctrl_u_ctrl_w_and_ignored_keys()
             "expected {ignored:?} to be Ignored"
         );
     }
+}
+
+#[test]
+fn apply_paste_sanitizes_newlines_tabs_control_chars_and_preserves_unicode() {
+    // Copied 40-char commit SHA with trailing newline trims cleanly.
+    assert_eq!(
+        apply_paste("", "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678\n"),
+        TextInput::Changed("a1b2c3d4e5f60718293a4b5c6d7e8f9012345678".to_owned())
+    );
+    assert_eq!(
+        apply_paste("prefix ", "\r\na1b2c3d4e5f\r\n"),
+        TextInput::Changed("prefix a1b2c3d4e5f".to_owned())
+    );
+
+    // Internal newlines, carriage returns, and tabs collapse into single spaces.
+    assert_eq!(
+        apply_paste("", "feat:\t\tfix\r\n\nsearch"),
+        TextInput::Changed("feat: fix search".to_owned())
+    );
+
+    // Non-whitespace control characters are stripped while Unicode/CJK/emoji remain intact.
+    assert_eq!(
+        apply_paste("hi ", "\x1b[200~搜索\x07 🦀\x00"),
+        TextInput::Changed("hi [200~搜索 🦀".to_owned())
+    );
+
+    // Empty or control-only paste returns Consumed without changing text.
+    for empty in ["", "\n", "\r\n", "\x00\x07\x1b"] {
+        assert_eq!(apply_paste("existing", empty), TextInput::Consumed);
+    }
+    assert_eq!(apply_paste("", "\t\t"), TextInput::Changed(" ".to_owned()));
 }

@@ -64,6 +64,9 @@ pub fn App(
     use_effect(scope, (), move || {
         vcs_for_prefetch.prefetch_commits();
     });
+    let vcs_key = Rc::as_ptr(vcs) as usize;
+    let vcs_for_search = Rc::clone(vcs);
+    let commit_search = use_memo(scope, vcs_key, move || vcs_for_search.commit_search());
 
     let exit = use_exit(scope);
     let (explorer_width, set_explorer_width) = use_state(scope, || config.ui.explorer_width);
@@ -171,6 +174,7 @@ pub fn App(
                 directory: directory.as_ref().map(Rc::clone),
                 set_directory: Some(set_directory),
                 vcs: Some(Rc::clone(vcs)),
+                commit_search: Some(commit_search),
                 diff: Some(Rc::clone(diff)),
                 syntax: Some(Rc::clone(syntax)),
                 watcher: Some(Rc::clone(watcher)),

@@ -5,7 +5,7 @@ mod route;
 
 pub(crate) use route::{
     find_tab_stop, focusable, key as route_key, mouse as route_mouse, move_focus,
-    surviving_focus_ancestor,
+    paste as route_paste, surviving_focus_ancestor,
 };
 
 use std::rc::Rc;
@@ -49,10 +49,13 @@ pub struct Wheel {
     pub vertical: i32,
 }
 
+type PasteListener = Rc<dyn Fn(&str) -> Bubble>;
+
 /// Every listener one host can carry.
 #[derive(Clone, Default)]
 pub struct Listeners {
     pub(crate) key: Option<Rc<dyn Fn(KeyCombination) -> Bubble>>,
+    pub(crate) paste: Option<PasteListener>,
     pub(crate) mouse_down: Option<Rc<dyn Fn(Mouse) -> Bubble>>,
     pub(crate) mouse_move: Option<Rc<dyn Fn(Mouse) -> Bubble>>,
     pub(crate) mouse_up: Option<Rc<dyn Fn(Mouse) -> Bubble>>,
@@ -67,6 +70,10 @@ impl Listeners {
     }
     pub fn on_key(mut self, listen: impl Fn(KeyCombination) -> Bubble + 'static) -> Self {
         self.key = Some(Rc::new(listen));
+        self
+    }
+    pub fn on_paste(mut self, listen: impl Fn(&str) -> Bubble + 'static) -> Self {
+        self.paste = Some(Rc::new(listen));
         self
     }
     pub fn on_mouse_down(mut self, listen: impl Fn(Mouse) -> Bubble + 'static) -> Self {

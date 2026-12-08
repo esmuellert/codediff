@@ -8,7 +8,9 @@ use loom::{SetState, context};
 use super::revision::PickerTarget;
 use crate::RevisionRange;
 use crate::keybindings::KeyMap;
-use crate::services::{DiffService, SyntaxService, VcsService, WatcherService};
+use crate::services::{
+    CommitSearchService, DiffService, SyntaxService, VcsService, WatcherService,
+};
 use crate::theme::Theme;
 
 /// A selected directory and the changed files beneath it.
@@ -48,6 +50,7 @@ pub struct Context {
     pub directory: Option<Rc<DirectorySelection>>,
     pub set_directory: Option<SetState<Option<Rc<DirectorySelection>>>>,
     pub vcs: Option<Rc<VcsService>>,
+    pub commit_search: Option<Rc<CommitSearchService>>,
     pub diff: Option<Rc<DiffService>>,
     pub syntax: Option<Rc<SyntaxService>>,
     pub watcher: Option<Rc<WatcherService>>,
@@ -70,6 +73,7 @@ impl Default for Context {
             directory: None,
             set_directory: None,
             vcs: None,
+            commit_search: None,
             diff: None,
             syntax: None,
             watcher: None,
@@ -93,6 +97,7 @@ impl Context {
             && same_rc(&self.directory, &other.directory)
             && self.set_directory == other.set_directory
             && same_rc(&self.vcs, &other.vcs)
+            && same_rc(&self.commit_search, &other.commit_search)
             && same_rc(&self.diff, &other.diff)
             && same_rc(&self.syntax, &other.syntax)
             && same_rc(&self.watcher, &other.watcher)

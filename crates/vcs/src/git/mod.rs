@@ -10,6 +10,7 @@ pub mod merge_base;
 pub mod refs;
 pub mod rev_parse;
 pub mod run;
+pub mod search;
 pub mod stage;
 pub mod status;
 pub mod worktree;

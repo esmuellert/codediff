@@ -75,6 +75,25 @@ fn the_cursor_is_hidden_while_reviewing_and_shown_afterwards() {
 }
 
 #[test]
+fn bracketed_paste_is_enabled_on_open_and_disabled_on_restore() {
+    let fixture = Fixture::new("paste");
+    let (output, ok) = on_a_terminal(&[], Some(&fixture.dir), b"q");
+    assert!(ok, "codediff exited unsuccessfully:\n{output}");
+    assert!(
+        output.contains("\u{1b}[?2004h"),
+        "bracketed paste never enabled"
+    );
+    assert!(
+        output.contains("\u{1b}[?2004l"),
+        "bracketed paste never disabled"
+    );
+    assert!(
+        output.rfind("\u{1b}[?2004l") > output.find("\u{1b}[?2004h"),
+        "bracketed paste disabled before enabled"
+    );
+}
+
+#[test]
 fn a_command_that_prints_text_never_touches_the_alternate_screen() {
     // `debug` and `doctor` are pipeable. Taking the terminal for them would
     // make `codediff doctor | less` produce nothing.

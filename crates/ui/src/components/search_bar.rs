@@ -69,6 +69,33 @@ pub fn apply_text_input(text: &str, pressed: KeyCombination) -> TextInput {
     }
 }
 
+/// Sanitizes `pasted` for a single-line search bar and appends it to `text`.
+pub fn apply_paste(text: &str, pasted: &str) -> TextInput {
+    let trimmed = pasted
+        .trim_matches(|ch: char| matches!(ch, '\r' | '\n') || (ch.is_control() && ch != '\t'));
+    let mut sanitized = String::with_capacity(trimmed.len());
+    let mut pending_space = false;
+    for ch in trimmed.chars() {
+        if matches!(ch, '\r' | '\n' | '\t') {
+            pending_space = true;
+        } else if !ch.is_control() {
+            if pending_space {
+                sanitized.push(' ');
+                pending_space = false;
+            }
+            sanitized.push(ch);
+        }
+    }
+    if pending_space {
+        sanitized.push(' ');
+    }
+    if sanitized.is_empty() {
+        TextInput::Consumed
+    } else {
+        TextInput::Changed(format!("{text}{sanitized}"))
+    }
+}
+
 /// One-line search input pill with active editing cursor and locked navigation states.
 #[component]
 pub fn SearchBar(

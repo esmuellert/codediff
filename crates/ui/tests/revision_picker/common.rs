@@ -145,7 +145,11 @@ pub struct PickerFixture {
     pub picking_log: Option<Rc<RefCell<Option<PickerTarget>>>>,
 }
 
-pub fn mount_picker(props: PickerFixture, width: u16, height: u16) -> Harness {
+pub fn mount_picker_with_pool(
+    props: PickerFixture,
+    width: u16,
+    height: u16,
+) -> (Harness, WorkPool) {
     let commits_vec = (*props.commits).clone();
     let files = props
         .worktree_files
@@ -173,7 +177,11 @@ pub fn mount_picker(props: PickerFixture, width: u16, height: u16) -> Harness {
         height,
     );
     wait_pool(&pool, &mut h);
-    h
+    (h, pool)
+}
+
+pub fn mount_picker(props: PickerFixture, width: u16, height: u16) -> Harness {
+    mount_picker_with_pool(props, width, height).0
 }
 
 pub fn harness(
