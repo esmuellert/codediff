@@ -9,8 +9,8 @@ use ui::services::{VcsService, WorkPool};
 use ui::{Commit, Theme};
 
 use crate::common::{
-    PickerFixture, PickerHost, PickerHostProps, commit, harness, mount_picker, press_text,
-    selected_row_containing, wait_pool,
+    PickerFixture, PickerHost, PickerHostProps, commit, harness, mount_picker,
+    mount_picker_with_pool, press_text, selected_row_containing, wait_pool,
 };
 
 #[test]
@@ -164,7 +164,7 @@ fn page_and_half_page_keys_step_by_viewport_height_in_browse_and_search_modes() 
         .collect();
 
     // Height = 11 -> Browse header = 1 row -> viewport_rows = 10 -> full page = 9, half page = 5.
-    let mut h = mount_picker(
+    let (mut h, pool) = mount_picker_with_pool(
         PickerFixture {
             commits: Rc::new(commits),
             worktree_files: None,
@@ -224,6 +224,7 @@ fn page_and_half_page_keys_step_by_viewport_height_in_browse_and_search_modes() 
     assert!(selected_row_containing(&mut h, "entry-13").is_some());
 
     h.press(key!(enter)).force_draw();
+    wait_pool(&pool, &mut h);
     assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} entry- "));
     assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
 

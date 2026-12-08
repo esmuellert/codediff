@@ -191,6 +191,7 @@ fn cjk_query_backspace_enter_on_open_and_empty_no_matches_state() {
     assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} 搜索过▏"));
     // First Enter locks the query, second Enter confirms the selected revision.
     h.press(key!(enter)).force_draw();
+    wait_pool(&pool, &mut h);
     assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} 搜索过 "));
     assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
     assert_eq!(*range_log.borrow(), RevisionRange::Worktree);
@@ -210,6 +211,7 @@ fn cjk_query_backspace_enter_on_open_and_empty_no_matches_state() {
     wait_pool(&pool, &mut h);
     assert_eq!(h.screen_line(2), " No revisions match.");
     h.press(key!(enter)).force_draw();
+    wait_pool(&pool, &mut h);
     assert!(
         h.screen_line(1)
             .starts_with(" \u{e0b6} \u{f422} 搜索过zzzz ")
@@ -255,7 +257,7 @@ fn matching_working_tree_and_commits_together_keeps_separator_between_them() {
 #[test]
 fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() {
     let range_log = Rc::new(RefCell::new(RevisionRange::Worktree));
-    let mut h = mount_picker(
+    let (mut h, pool) = mount_picker_with_pool(
         PickerFixture {
             commits: Rc::new(decorated_commits()),
             worktree_files: Some(6),
@@ -288,7 +290,7 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
             loom::crokey::KeyCombination::from(loom::crokey::crossterm::event::KeyCode::Char(ch));
         h.press(combo);
     }
-    h.force_draw().force_draw();
+    wait_pool(&pool, &mut h);
     assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28▏"));
     assert!(h.screen_line(1).ends_with("↵ lock \u{e0b4}"));
     assert!(h.screen_line(2).starts_with(" \u{e0b6}v0.28.4\u{e0b4}"));
@@ -302,7 +304,7 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
         h.press(combo);
     }
     h.press(key!(enter));
-    h.force_draw().force_draw();
+    wait_pool(&pool, &mut h);
     assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28.3 "));
     assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
     assert_eq!(*range_log.borrow(), RevisionRange::Worktree);
@@ -324,7 +326,7 @@ fn multi_key_bursts_in_a_single_frame_preserve_every_keystroke_and_navigation() 
         .press(key!(down))
         .press(key!(enter))
         .press(key!(enter));
-    h.force_draw().force_draw();
+    wait_pool(&pool, &mut h);
     assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28 "));
     assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
     assert_eq!(h.style_at(0, 3).bg, cursor_bg);
@@ -778,7 +780,7 @@ fn slash_search_with_real_vcs_preserves_commit_body_and_author_email_hits_withou
 #[test]
 fn two_step_search_locks_on_enter_navigates_with_j_k_re_edits_and_restores_on_esc() {
     let range_log = Rc::new(RefCell::new(RevisionRange::Worktree));
-    let mut h = mount_picker(
+    let (mut h, pool) = mount_picker_with_pool(
         PickerFixture {
             commits: Rc::new(decorated_commits()),
             worktree_files: Some(6),
@@ -820,6 +822,7 @@ fn two_step_search_locks_on_enter_navigates_with_j_k_re_edits_and_restores_on_es
 
     // Pressing Enter on non-empty query locks it without confirming: range_log stays unchanged!
     h.press(key!(enter)).force_draw();
+    wait_pool(&pool, &mut h);
     assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28 "));
     assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
     assert_eq!(h.style_at(3, 1).fg, Some(Theme::DARK.tree.count));
@@ -852,6 +855,7 @@ fn two_step_search_locks_on_enter_navigates_with_j_k_re_edits_and_restores_on_es
             .starts_with(" \u{e0b6} \u{f422} quick jump▏")
     );
     h.press(key!(enter)).force_draw();
+    wait_pool(&pool, &mut h);
     assert!(
         h.screen_line(1)
             .starts_with(" \u{e0b6} \u{f422} quick jump ")
@@ -870,6 +874,7 @@ fn two_step_search_locks_on_enter_navigates_with_j_k_re_edits_and_restores_on_es
     h.press(key!(ctrl - u)).force_draw();
     press_text(&mut h, "v0.28.3");
     h.press(key!(enter)).force_draw();
+    wait_pool(&pool, &mut h);
     assert!(h.screen_line(1).starts_with(" \u{e0b6} \u{f422} v0.28.3 "));
     assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
     assert_eq!(*range_log.borrow(), RevisionRange::Worktree);
@@ -906,7 +911,20 @@ fn bracketed_paste_updates_search_atomically_in_editing_and_ignores_closed_and_l
     let mut commits = decorated_commits();
     commits.insert(0, target);
 
-    let mut h = harness(commits, Some("changed · 6 files"), false, 110, 10);
+    let (mut h, pool) = mount_picker_with_pool(
+        PickerFixture {
+            commits: Rc::new(commits),
+            worktree_files: Some(6),
+            initial_range: RevisionRange::Worktree,
+            initial_picking: Some(PickerTarget::From),
+            theme: Theme::DARK,
+            branch_drawing: false,
+            range_log: None,
+            picking_log: None,
+        },
+        110,
+        10,
+    );
     let initial_screen = h.screen();
 
     // In SearchMode::Closed, pasting does not open search or alter selection.
@@ -931,6 +949,7 @@ fn bracketed_paste_updates_search_atomically_in_editing_and_ignores_closed_and_l
 
     // Lock search with Enter: subsequent paste in Locked mode must NOT mutate query.
     h.press(key!(enter)).force_draw();
+    wait_pool(&pool, &mut h);
     assert!(h.screen_line(1).ends_with("/ edit \u{e0b4}"));
     h.paste("extra-ignored").force_draw();
     assert!(
