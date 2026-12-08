@@ -1,5 +1,6 @@
 //! Topological commit graph lane layout and glyph cell routing.
 
+mod jump;
 mod lanes;
 mod spotlight;
 mod symbols;
@@ -13,6 +14,7 @@ use loom::{
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
+pub(super) use jump::{JumpFetchAction, JumpHistory};
 pub use lanes::{CommitGraph, DEFAULT_MAX_EDGE_SPAN};
 pub use spotlight::{Spotlight, SpotlightTarget};
 pub use symbols::{

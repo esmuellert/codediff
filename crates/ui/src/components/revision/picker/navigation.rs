@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use crokey::crossterm::event::MouseButton;
 use crokey::key;
-use file_types::{CommitHash, Rev};
+use file_types::Rev;
 use loom::{
     Bubble, Listeners, Scope, ScrollHandle, ScrollOffset, SetState, use_context, use_effect,
     use_layout_effect,
@@ -16,170 +16,12 @@ use crate::components::search_bar::{TextInput, apply_paste, apply_text_input};
 use ratatui::layout::Rect;
 
 use super::commit_entry::{EntryCapsules, EntryColumns};
-use super::commit_graph::{CommitGraph, Spotlight, SpotlightTarget, SymbolSet, graph_end_x};
-use super::{PickerState, SCROLLOFF, SearchMode};
+use super::commit_graph::{
+    CommitGraph, JumpFetchAction, Spotlight, SpotlightTarget, SymbolSet, graph_end_x,
+};
+use super::{PickerState, SearchMode};
 use crate::Commit;
 use crate::keybindings::{Action, VerticalStep};
-
-const MAX_PENDING_JUMP_BATCHES: usize = 10;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct JumpEntry {
-    rev: Rev,
-    scroll_offset: ScrollOffset,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PendingJump {
-    target: CommitHash,
-    loaded_len: usize,
-    batches_used: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JumpFetchAction {
-    None,
-    LoadMore,
-    Cancel,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct JumpHistory {
-    stack: Vec<JumpEntry>,
-    pending: Option<PendingJump>,
-}
-
-impl JumpHistory {
-    pub(super) fn clear(&mut self) {
-        self.stack.clear();
-        self.pending = None;
-    }
-
-    pub(super) fn cancel_pending(&mut self) -> bool {
-        self.pending.take().is_some()
-    }
-
-    fn jump_to_parent(
-        &mut self,
-        current_rev: Option<&Rev>,
-        current_list: &RevisionList,
-        graph: &CommitGraph,
-        can_load_more: bool,
-        current_scroll: ScrollOffset,
-        scroll: ScrollHandle,
-    ) -> Option<(usize, Rev)> {
-        self.pending = None;
-        let current_rev = current_rev?.clone();
-        let Rev::Commit(ref current_hash) = current_rev else {
-            return None;
-        };
-        let commits = &current_list.commits;
-        let commit_index = commits
-            .iter()
-            .position(|entry| entry.hash == *current_hash)?;
-        let target_hash = graph.jump_target(commit_index, commits)?;
-        if target_hash == *current_hash {
-            return None;
-        }
-
-        let target_rev = Rev::Commit(target_hash.clone());
-        if let Some(target_candidate) = current_list
-            .candidates
-            .iter()
-            .position(|candidate| *candidate == target_rev)
-        {
-            self.stack.push(JumpEntry {
-                rev: current_rev,
-                scroll_offset: current_scroll,
-            });
-            if let Some(item_y) = current_list.item_for_candidate(target_candidate) {
-                scroll.keep_y_visible(item_y, SCROLLOFF);
-            }
-            return Some((target_candidate, target_rev));
-        }
-
-        if can_load_more {
-            self.stack.push(JumpEntry {
-                rev: current_rev,
-                scroll_offset: current_scroll,
-            });
-            self.pending = Some(PendingJump {
-                target: target_hash,
-                loaded_len: 0,
-                batches_used: 0,
-            });
-        }
-        None
-    }
-
-    fn jump_back(
-        &mut self,
-        current_list: &RevisionList,
-        scroll: ScrollHandle,
-    ) -> Option<(Option<usize>, Rev)> {
-        self.pending = None;
-        let entry = self.stack.pop()?;
-        let candidate = current_list
-            .candidates
-            .iter()
-            .position(|rev| *rev == entry.rev);
-        scroll.scroll_to(entry.scroll_offset);
-        Some((candidate, entry.rev))
-    }
-
-    fn resolve_pending(
-        &mut self,
-        list: &RevisionList,
-        scroll: ScrollHandle,
-    ) -> Option<(usize, Rev)> {
-        let pending = self.pending.as_ref()?;
-        let target_rev = Rev::Commit(pending.target.clone());
-        let candidate = list.candidates.iter().position(|rev| *rev == target_rev)?;
-        if let Some(item_y) = list.item_for_candidate(candidate) {
-            scroll.keep_y_visible(item_y, SCROLLOFF);
-        }
-        self.pending = None;
-        Some((candidate, target_rev))
-    }
-
-    fn plan_pending_fetch(
-        &self,
-        list: &RevisionList,
-        commits_len: usize,
-        can_load_more: bool,
-    ) -> JumpFetchAction {
-        let Some(pending) = self.pending.as_ref() else {
-            return JumpFetchAction::None;
-        };
-        if list
-            .candidates
-            .contains(&Rev::Commit(pending.target.clone()))
-        {
-            return JumpFetchAction::None;
-        }
-        if pending.batches_used >= MAX_PENDING_JUMP_BATCHES {
-            JumpFetchAction::Cancel
-        } else if pending.loaded_len != commits_len {
-            if can_load_more {
-                JumpFetchAction::LoadMore
-            } else {
-                JumpFetchAction::Cancel
-            }
-        } else {
-            JumpFetchAction::None
-        }
-    }
-
-    fn mark_batch_requested(&mut self, target: &CommitHash, commits_len: usize) {
-        if let Some(active) = self.pending.as_mut()
-            && active.target == *target
-            && active.loaded_len != commits_len
-        {
-            active.loaded_len = commits_len;
-            active.batches_used += 1;
-        }
-    }
-}
 
 fn hovered_graph_target(
     local_x: u16,

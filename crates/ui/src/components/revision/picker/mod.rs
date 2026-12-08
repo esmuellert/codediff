@@ -25,11 +25,10 @@ use self::commit_entry::{
     CommitEntry, CommitEntryProps, author_graph_color, graph_color_to_ratatui,
 };
 use self::commit_graph::{
-    CommitGraph, DEFAULT_MAX_EDGE_SPAN, GraphTail, GraphTailProps, Spotlight, SpotlightTarget,
-    SymbolSet,
+    CommitGraph, DEFAULT_MAX_EDGE_SPAN, GraphTail, GraphTailProps, JumpHistory, Spotlight,
+    SpotlightTarget, SymbolSet,
 };
 use self::header::header;
-use self::navigation::JumpHistory;
 use self::navigation::{PickerViewport, use_picker_navigation};
 use self::worktree::{WorktreeEntry, WorktreeEntryProps, use_worktree_summary};
 use crate::components::context::Ui;
