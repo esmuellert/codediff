@@ -44,6 +44,15 @@ impl Screen {
         result.map(|_| ())
     }
 
+    /// Writes `text` to the terminal clipboard via OSC 52 outside synchronized updates.
+    pub fn write_clipboard(&mut self, text: &str) -> io::Result<()> {
+        let in_tmux = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty());
+        let bytes = encode_osc52(text, in_tmux);
+        let mut stdout = io::stdout();
+        stdout.write_all(&bytes)?;
+        stdout.flush()
+    }
+
     /// Gives the terminal back, stops this process, and takes it again when
     /// the shell resumes us.
     #[cfg(unix)]
@@ -97,4 +106,69 @@ fn install_panic_hook() {
             previous(info);
         }));
     });
+}
+
+pub(crate) fn encode_osc52(text: &str, in_tmux: bool) -> Vec<u8> {
+    let encoded = encode_base64(text.as_bytes());
+    let mut out = Vec::with_capacity(encoded.len() + 24);
+    if in_tmux {
+        out.extend_from_slice(b"\x1bPtmux;\x1b\x1b]52;c;");
+        out.extend_from_slice(&encoded);
+        out.extend_from_slice(b"\x07\x1b\\");
+    } else {
+        out.extend_from_slice(b"\x1b]52;c;");
+        out.extend_from_slice(&encoded);
+        out.push(b'\x07');
+    }
+    out
+}
+
+fn encode_base64(bytes: &[u8]) -> Vec<u8> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        let triple = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize]);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize]);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize]
+        } else {
+            b'='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize]
+        } else {
+            b'='
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_osc52;
+
+    #[test]
+    fn osc52_encodes_padding_cases_multiline_unicode_and_tmux() {
+        assert_eq!(encode_osc52("", false), b"\x1b]52;c;\x07");
+        assert_eq!(encode_osc52("f", false), b"\x1b]52;c;Zg==\x07");
+        assert_eq!(encode_osc52("fo", false), b"\x1b]52;c;Zm8=\x07");
+        assert_eq!(encode_osc52("foo", false), b"\x1b]52;c;Zm9v\x07");
+        assert_eq!(encode_osc52("a\nb\tc", false), b"\x1b]52;c;YQpiCWM=\x07");
+        assert_eq!(
+            encode_osc52("你好 🦀", false),
+            b"\x1b]52;c;5L2g5aW9IPCfpoA=\x07"
+        );
+        assert_eq!(
+            encode_osc52("2fa7871", false),
+            b"\x1b]52;c;MmZhNzg3MQ==\x07"
+        );
+        assert_eq!(
+            encode_osc52("2fa7871", true),
+            b"\x1bPtmux;\x1b\x1b]52;c;MmZhNzg3MQ==\x07\x1b\\"
+        );
+    }
 }

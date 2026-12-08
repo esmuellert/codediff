@@ -28,9 +28,10 @@ pub use event::{
 pub use hook::offer;
 pub use hook::use_exit;
 pub use hook::{
-    Always, Cleanup, Context, ExternalStore, Notify, Observable, Observer, Promise, Ref, Resolver,
-    SetState, Size, Snapshot, Subscription, observable, promise, use_context, use_effect,
-    use_layout_effect, use_measure, use_memo, use_ref, use_state, use_sync_external_store,
+    Always, Cleanup, Clipboard, Context, ExternalStore, Notify, Observable, Observer, Promise, Ref,
+    Resolver, SetState, Size, Snapshot, Subscription, observable, promise, use_clipboard,
+    use_context, use_effect, use_layout_effect, use_measure, use_memo, use_ref, use_state,
+    use_sync_external_store,
 };
 pub use layout::{Basis, Edges, Layout};
 pub use node::{Children, Element, Key, Node, NodeHandle};

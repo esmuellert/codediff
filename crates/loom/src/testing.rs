@@ -129,6 +129,16 @@ impl Harness {
         self.tree.exiting()
     }
 
+    /// Pending text queued for the terminal clipboard, if any.
+    pub fn clipboard(&self) -> Option<String> {
+        self.tree.clipboard()
+    }
+
+    /// Takes pending text queued for the terminal clipboard, leaving `None`.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.tree.take_clipboard()
+    }
+
     pub fn click(&mut self, x: u16, y: u16) -> &mut Self {
         self.mouse(
             x,

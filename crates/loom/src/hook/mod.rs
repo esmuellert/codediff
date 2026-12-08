@@ -1,5 +1,6 @@
 //! Hook slots, and the one primitive every hook is built on.
 
+mod clipboard;
 mod context;
 mod effect;
 mod exit;
@@ -13,6 +14,7 @@ mod worker;
 use std::any::Any;
 use std::sync::atomic::Ordering;
 
+pub use clipboard::{Clipboard, use_clipboard};
 pub use context::{Context, offer, use_context};
 pub use effect::{Always, Cleanup, use_effect, use_layout_effect};
 pub use exit::use_exit;
