@@ -1,6 +1,9 @@
 //! Connected-branch spotlight topology across trunk, side branches, and elided edges.
 
+use file_types::CommitHash;
+
 use super::lanes::{CommitGraph, ContinuationPipe, GraphPipe, PipeStep};
+use super::symbols::SymbolSet;
 use crate::Commit;
 
 /// Target commit and optional hovered lane driving active branch spotlighting.
@@ -8,6 +11,90 @@ use crate::Commit;
 pub struct SpotlightTarget {
     pub commit_index: usize,
     pub lane: Option<usize>,
+}
+
+/// Interactive hover and pinned spotlight selection state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpotlightSelection {
+    hovered: Option<SpotlightTarget>,
+    pinned: Option<(CommitHash, Option<usize>)>,
+    last_mouse_cell: Option<(u16, u16)>,
+}
+
+impl SpotlightSelection {
+    pub fn is_active(&self) -> bool {
+        self.pinned.is_some() || self.hovered.is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.pinned = None;
+        self.hovered = None;
+    }
+
+    pub fn clear_hover(&mut self) {
+        self.hovered = None;
+    }
+
+    pub fn record_mouse_cell(&mut self, cell: (u16, u16)) -> bool {
+        let changed = self.last_mouse_cell != Some(cell);
+        self.last_mouse_cell = Some(cell);
+        changed
+    }
+
+    pub fn update_hover(&mut self, cell: (u16, u16), next_hovered: Option<SpotlightTarget>) {
+        if !self.record_mouse_cell(cell) || (self.hovered.is_none() && next_hovered.is_none()) {
+            return;
+        }
+        self.hovered = next_hovered;
+    }
+
+    pub fn active_target(&self, commits: &[Commit]) -> Option<SpotlightTarget> {
+        self.hovered
+            .or_else(|| resolve_pinned(self.pinned.as_ref(), commits))
+    }
+
+    pub fn toggle_pinned(
+        &mut self,
+        target: SpotlightTarget,
+        commit_hash: &CommitHash,
+        graph: &CommitGraph,
+        commits: &[Commit],
+    ) {
+        let same = resolve_pinned(self.pinned.as_ref(), commits)
+            .is_some_and(|prev| graph.spotlight(commits, prev) == graph.spotlight(commits, target));
+        if same {
+            self.pinned = None;
+        } else {
+            self.pinned = Some((commit_hash.clone(), target.lane));
+        }
+        self.hovered = None;
+    }
+
+    pub fn toggle_commit(&mut self, hash: &CommitHash, graph: &CommitGraph, commits: &[Commit]) {
+        if let Some(commit_index) = commits.iter().position(|c| &c.hash == hash) {
+            self.toggle_pinned(
+                SpotlightTarget {
+                    commit_index,
+                    lane: None,
+                },
+                hash,
+                graph,
+                commits,
+            );
+        }
+    }
+}
+
+fn resolve_pinned(
+    pinned: Option<&(CommitHash, Option<usize>)>,
+    commits: &[Commit],
+) -> Option<SpotlightTarget> {
+    let (hash, lane) = pinned?;
+    let commit_index = commits.iter().position(|c| &c.hash == hash)?;
+    Some(SpotlightTarget {
+        commit_index,
+        lane: *lane,
+    })
 }
 
 /// Precomputed set of spotlighted commits and pipe predicates for one [`SpotlightTarget`].
@@ -99,6 +186,29 @@ impl Spotlight {
 }
 
 impl CommitGraph {
+    pub fn target_at(
+        &self,
+        commit_index: usize,
+        commits: &[Commit],
+        pane_width: u16,
+        symbol_set: SymbolSet,
+        is_overflow_row: bool,
+        local_x: u16,
+    ) -> Option<SpotlightTarget> {
+        let lane = self.lane_at_x(
+            commit_index,
+            commits,
+            pane_width,
+            symbol_set,
+            is_overflow_row,
+            local_x,
+        )?;
+        Some(SpotlightTarget {
+            commit_index,
+            lane: Some(lane),
+        })
+    }
+
     pub fn spotlight(&self, commits: &[Commit], target: SpotlightTarget) -> Spotlight {
         let count = commits.len();
         if target.commit_index >= count || self.pipe_sets.len() != count {

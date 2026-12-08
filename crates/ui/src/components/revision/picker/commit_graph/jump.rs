@@ -1,11 +1,10 @@
 //! Parent-fork jump target calculation and jump history for [`super::CommitGraph`].
 
-use file_types::{CommitHash, Rev};
-use loom::ScrollHandle;
-use loom::ScrollOffset;
+use std::rc::Rc;
 
-use super::super::SCROLLOFF;
-use super::super::build::RevisionList;
+use file_types::{CommitHash, Rev};
+use loom::{Scope, ScrollOffset, use_effect, use_layout_effect};
+
 use super::CommitGraph;
 use crate::Commit;
 
@@ -25,7 +24,7 @@ pub(in crate::components::revision::picker) struct PendingJump {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::components::revision::picker) enum JumpFetchAction {
+enum JumpFetchAction {
     None,
     LoadMore,
     Cancel,
@@ -50,18 +49,17 @@ impl JumpHistory {
     pub(in crate::components::revision::picker) fn jump_to_parent(
         &mut self,
         current_rev: Option<&Rev>,
-        current_list: &RevisionList,
+        candidates: &[Rev],
+        commits: &[Commit],
         graph: &CommitGraph,
         can_load_more: bool,
         current_scroll: ScrollOffset,
-        scroll: ScrollHandle,
     ) -> Option<(usize, Rev)> {
         self.pending = None;
         let current_rev = current_rev?.clone();
         let Rev::Commit(ref current_hash) = current_rev else {
             return None;
         };
-        let commits = &current_list.commits;
         let commit_index = commits
             .iter()
             .position(|entry| entry.hash == *current_hash)?;
@@ -71,8 +69,7 @@ impl JumpHistory {
         }
 
         let target_rev = Rev::Commit(target_hash.clone());
-        if let Some(target_candidate) = current_list
-            .candidates
+        if let Some(target_candidate) = candidates
             .iter()
             .position(|candidate| *candidate == target_rev)
         {
@@ -80,9 +77,6 @@ impl JumpHistory {
                 rev: current_rev,
                 scroll_offset: current_scroll,
             });
-            if let Some(item_y) = current_list.item_for_candidate(target_candidate) {
-                scroll.keep_y_visible(item_y, SCROLLOFF);
-            }
             return Some((target_candidate, target_rev));
         }
 
@@ -102,47 +96,32 @@ impl JumpHistory {
 
     pub(in crate::components::revision::picker) fn jump_back(
         &mut self,
-        current_list: &RevisionList,
-        scroll: ScrollHandle,
-    ) -> Option<(Option<usize>, Rev)> {
+        candidates: &[Rev],
+    ) -> Option<(Option<usize>, Rev, ScrollOffset)> {
         self.pending = None;
         let entry = self.stack.pop()?;
-        let candidate = current_list
-            .candidates
-            .iter()
-            .position(|rev| *rev == entry.rev);
-        scroll.scroll_to(entry.scroll_offset);
-        Some((candidate, entry.rev))
+        let candidate = candidates.iter().position(|rev| *rev == entry.rev);
+        Some((candidate, entry.rev, entry.scroll_offset))
     }
 
-    pub(in crate::components::revision::picker) fn resolve_pending(
-        &mut self,
-        list: &RevisionList,
-        scroll: ScrollHandle,
-    ) -> Option<(usize, Rev)> {
+    fn resolve_pending(&mut self, candidates: &[Rev]) -> Option<(usize, Rev)> {
         let pending = self.pending.as_ref()?;
         let target_rev = Rev::Commit(pending.target.clone());
-        let candidate = list.candidates.iter().position(|rev| *rev == target_rev)?;
-        if let Some(item_y) = list.item_for_candidate(candidate) {
-            scroll.keep_y_visible(item_y, SCROLLOFF);
-        }
+        let candidate = candidates.iter().position(|rev| *rev == target_rev)?;
         self.pending = None;
         Some((candidate, target_rev))
     }
 
-    pub(in crate::components::revision::picker) fn plan_pending_fetch(
+    fn plan_pending_fetch(
         &self,
-        list: &RevisionList,
+        candidates: &[Rev],
         commits_len: usize,
         can_load_more: bool,
     ) -> JumpFetchAction {
         let Some(pending) = self.pending.as_ref() else {
             return JumpFetchAction::None;
         };
-        if list
-            .candidates
-            .contains(&Rev::Commit(pending.target.clone()))
-        {
+        if candidates.contains(&Rev::Commit(pending.target.clone())) {
             return JumpFetchAction::None;
         }
         if pending.batches_used >= MAX_PENDING_JUMP_BATCHES {
@@ -171,6 +150,77 @@ impl JumpHistory {
             active.batches_used += 1;
         }
     }
+}
+
+/// Event emitted by [`use_pending_jump`] for host state and scroll updates.
+pub(in crate::components::revision::picker) enum PendingJumpEvent {
+    Cancel,
+    Resolved(usize, Rev),
+    BatchRequested(CommitHash, usize),
+}
+
+/// Resolves or paginates an active [`PendingJump`] against the current candidate slice.
+pub(in crate::components::revision::picker) fn use_pending_jump(
+    scope: &mut Scope,
+    jump: &JumpHistory,
+    candidates: &[Rev],
+    commits_len: usize,
+    active: bool,
+    load_more: Option<Rc<dyn Fn()>>,
+    on_event: impl Fn(PendingJumpEvent) + 'static,
+) {
+    let on_event = Rc::new(on_event);
+    let pending = jump.pending.clone();
+    let has_pending = pending.is_some();
+    let mut jump_resolve = jump.clone();
+    let candidates_resolve: Rc<[Rev]> = Rc::from(candidates);
+    let on_resolve_event = Rc::clone(&on_event);
+    use_layout_effect(scope, (pending, commits_len, active), move || {
+        if !has_pending {
+            return;
+        }
+        if !active {
+            on_resolve_event(PendingJumpEvent::Cancel);
+            return;
+        }
+        if let Some((candidate, target_rev)) = jump_resolve.resolve_pending(&candidates_resolve) {
+            on_resolve_event(PendingJumpEvent::Resolved(candidate, target_rev));
+        }
+    });
+
+    let jump_fetch = jump.clone();
+    let candidates_fetch: Rc<[Rev]> = Rc::from(candidates);
+    let can_load_more = load_more.is_some();
+    use_effect(
+        scope,
+        (
+            jump_fetch.pending.clone(),
+            commits_len,
+            can_load_more,
+            active,
+        ),
+        move || {
+            if !active {
+                return;
+            }
+            let Some(pending) = jump_fetch.pending.as_ref() else {
+                return;
+            };
+            match jump_fetch.plan_pending_fetch(&candidates_fetch, commits_len, can_load_more) {
+                JumpFetchAction::None => {}
+                JumpFetchAction::Cancel => on_event(PendingJumpEvent::Cancel),
+                JumpFetchAction::LoadMore => {
+                    if let Some(load_more) = load_more {
+                        on_event(PendingJumpEvent::BatchRequested(
+                            pending.target.clone(),
+                            commits_len,
+                        ));
+                        load_more();
+                    }
+                }
+            }
+        },
+    );
 }
 
 impl CommitGraph {

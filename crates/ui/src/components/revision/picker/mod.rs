@@ -26,15 +26,15 @@ use self::commit_entry::{
 };
 use self::commit_graph::{
     CommitGraph, DEFAULT_MAX_EDGE_SPAN, GraphTail, GraphTailProps, JumpHistory, Spotlight,
-    SpotlightTarget, SymbolSet,
+    SpotlightSelection, SymbolSet,
 };
-use self::header::header;
+use self::header::{PickerHeader, PickerHeaderProps};
 use self::navigation::{PickerViewport, use_picker_navigation};
 use self::worktree::{WorktreeEntry, WorktreeEntryProps, use_worktree_summary};
+use crate::CommitScope;
 use crate::components::context::Ui;
 use crate::components::revision::PickerTarget;
 use crate::services::{CommitSearchService, SEARCH_BATCH_SIZE, VcsService};
-use crate::{Commit, CommitScope};
 
 const SCROLLOFF: u32 = 3;
 const PREFETCH_MARGIN: usize = 100;
@@ -47,29 +47,10 @@ pub(super) enum SearchMode {
     Locked,
 }
 
-fn toggle_commit_scope(scope: CommitScope) -> CommitScope {
-    match scope {
-        CommitScope::Smart => CommitScope::All,
-        CommitScope::All => CommitScope::Smart,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SavedBrowse {
     selected: usize,
     scroll_offset: ScrollOffset,
-}
-
-fn resolve_pinned_spotlight(
-    pinned: Option<&(CommitHash, Option<usize>)>,
-    commits: &[Commit],
-) -> Option<SpotlightTarget> {
-    let (hash, lane) = pinned?;
-    let commit_index = commits.iter().position(|c| &c.hash == hash)?;
-    Some(SpotlightTarget {
-        commit_index,
-        lane: *lane,
-    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -82,21 +63,31 @@ struct PickerState {
     search_anchor: Option<Rev>,
     saved_browse: Option<SavedBrowse>,
     jump: JumpHistory,
-    hovered_graph: Option<SpotlightTarget>,
-    pinned_spotlight: Option<(CommitHash, Option<usize>)>,
-    last_mouse_cell: Option<(u16, u16)>,
+    spotlight: SpotlightSelection,
     expanded_refs: BTreeSet<CommitHash>,
 }
 
 impl PickerState {
+    fn is_filtering(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    fn set_selected(&mut self, candidate: usize, rev: Option<Rev>) {
+        self.selected = candidate;
+        if self.is_filtering() {
+            self.search_anchor = rev;
+        } else {
+            self.browse_anchor = rev;
+        }
+    }
+
     fn active_index(&self, initial: Option<&Rev>, current_list: &RevisionList) -> usize {
-        if self.query.trim().is_empty() {
-            if let Some(target) = self.browse_anchor.as_ref().or(initial)
-                && let Some(index) = current_list.candidates.iter().position(|rev| rev == target)
-            {
-                return index;
-            }
-        } else if let Some(target) = self.search_anchor.as_ref()
+        let target = if self.is_filtering() {
+            self.search_anchor.as_ref()
+        } else {
+            self.browse_anchor.as_ref().or(initial)
+        };
+        if let Some(target) = target
             && let Some(index) = current_list.candidates.iter().position(|rev| rev == target)
         {
             return index;
@@ -110,16 +101,18 @@ impl PickerState {
             self.browse_anchor = current_list.candidates.get(current).cloned();
         }
         self.jump.clear();
-        self.hovered_graph = None;
-        self.pinned_spotlight = None;
+        self.spotlight.clear();
         self.expanded_refs.clear();
         self.selected = 0;
-        self.scope = toggle_commit_scope(self.scope);
+        self.scope = match self.scope {
+            CommitScope::Smart => CommitScope::All,
+            CommitScope::All => CommitScope::Smart,
+        };
     }
 
     fn open_search(&mut self, initial: Option<&Rev>, current_list: &RevisionList, top_line: u32) {
         self.jump.cancel_pending();
-        self.hovered_graph = None;
+        self.spotlight.clear_hover();
         if self.mode == SearchMode::Closed {
             let current = self.active_index(initial, current_list);
             self.selected = current;
@@ -138,19 +131,17 @@ impl PickerState {
 
     fn close_search(&mut self, browse_list: RevisionList, scroll: ScrollHandle) {
         self.jump.cancel_pending();
-        self.hovered_graph = None;
+        self.spotlight.clear_hover();
         let restored = if let Some(saved) = self.saved_browse.take() {
             scroll.scroll_to(saved.scroll_offset);
             clamp_index(saved.selected, browse_list.candidates.len())
         } else {
             clamp_index(self.selected, browse_list.candidates.len())
         };
-        let next_rev = browse_list.candidates.get(restored).cloned();
         self.mode = SearchMode::Closed;
         self.query.clear();
-        self.selected = restored;
         self.search_anchor = None;
-        self.browse_anchor = next_rev;
+        self.set_selected(restored, browse_list.candidates.get(restored).cloned());
     }
 
     fn apply_query(
@@ -162,7 +153,7 @@ impl PickerState {
         top_line: u32,
         scroll: ScrollHandle,
     ) {
-        let was_filtering = !self.query.trim().is_empty();
+        let was_filtering = self.is_filtering();
         let now_filtering = !next_query.trim().is_empty();
 
         if !was_filtering && now_filtering && self.saved_browse.is_none() {
@@ -185,13 +176,30 @@ impl PickerState {
             0
         };
 
-        let next_rev = next_list.candidates.get(next_selected).cloned();
         self.query = next_query;
-        self.selected = next_selected;
         self.search_anchor = None;
-        if !now_filtering {
-            self.browse_anchor = next_rev;
+        self.set_selected(
+            next_selected,
+            next_list.candidates.get(next_selected).cloned(),
+        );
+    }
+
+    fn move_to(
+        &mut self,
+        next: usize,
+        current_list: &RevisionList,
+        scroll: ScrollHandle,
+        scrolloff: u32,
+    ) {
+        self.jump.cancel_pending();
+        self.spotlight.clear_hover();
+        if current_list.candidates.is_empty() {
+            return;
         }
+        if let Some(item_y) = current_list.item_for_candidate(next) {
+            scroll.keep_y_visible(item_y, scrolloff);
+        }
+        self.set_selected(next, current_list.candidates.get(next).cloned());
     }
 
     fn move_by(
@@ -201,8 +209,6 @@ impl PickerState {
         current_list: &RevisionList,
         scroll: ScrollHandle,
     ) {
-        self.jump.cancel_pending();
-        self.hovered_graph = None;
         let total = current_list.candidates.len();
         if total == 0 {
             return;
@@ -213,53 +219,15 @@ impl PickerState {
         } else {
             prev.saturating_add(delta as usize).min(total - 1)
         };
-        if let Some(item_y) = current_list.item_for_candidate(next) {
-            scroll.keep_y_visible(item_y, SCROLLOFF);
-        }
-        self.selected = next;
-        let next_rev = current_list.candidates.get(next).cloned();
-        if self.query.trim().is_empty() {
-            self.browse_anchor = next_rev;
-        } else {
-            self.search_anchor = next_rev;
-        }
+        self.move_to(next, current_list, scroll, SCROLLOFF);
     }
 
     fn jump_to(&mut self, to_end: bool, current_list: &RevisionList, scroll: ScrollHandle) {
-        self.jump.cancel_pending();
-        self.hovered_graph = None;
         let total = current_list.candidates.len();
         if total == 0 {
             return;
         }
-        let next = if to_end { total - 1 } else { 0 };
-        if let Some(item_y) = current_list.item_for_candidate(next) {
-            scroll.keep_y_visible(item_y, 0);
-        }
-        self.selected = next;
-        let next_rev = current_list.candidates.get(next).cloned();
-        if self.query.trim().is_empty() {
-            self.browse_anchor = next_rev;
-        } else {
-            self.search_anchor = next_rev;
-        }
-    }
-
-    fn toggle_pinned_spotlight(
-        &mut self,
-        target: SpotlightTarget,
-        commit_hash: &CommitHash,
-        graph: &CommitGraph,
-        commits: &[Commit],
-    ) {
-        let same_spotlight = resolve_pinned_spotlight(self.pinned_spotlight.as_ref(), commits)
-            .is_some_and(|prev| graph.spotlight(commits, prev) == graph.spotlight(commits, target));
-        if same_spotlight {
-            self.pinned_spotlight = None;
-        } else {
-            self.pinned_spotlight = Some((commit_hash.clone(), target.lane));
-        }
-        self.hovered_graph = None;
+        self.move_to(if to_end { total - 1 } else { 0 }, current_list, scroll, 0);
     }
 }
 
@@ -349,7 +317,7 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
         .picking
         .and_then(|side| side.initial(&ctx.revision_range, &list.commits));
 
-    let filtering = !picker.query.trim().is_empty();
+    let filtering = picker.is_filtering();
     let target = if filtering {
         picker.search_anchor.as_ref()
     } else {
@@ -359,13 +327,9 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
     let active_selected =
         anchor_index.unwrap_or_else(|| clamp_index(picker.selected, list.candidates.len()));
 
-    let spotlight_target = if filtering || picker.mode != SearchMode::Closed {
-        None
-    } else {
-        picker
-            .hovered_graph
-            .or_else(|| resolve_pinned_spotlight(picker.pinned_spotlight.as_ref(), commits))
-    };
+    let spotlight_target = (!filtering && picker.mode == SearchMode::Closed)
+        .then(|| picker.spotlight.active_target(commits))
+        .flatten();
     let graph_for_spotlight = Rc::clone(&graph);
     let commits_for_spotlight = Rc::clone(commits);
     let spotlight = use_memo(
@@ -397,11 +361,7 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
     let visible_start = top_line.min(item_count.saturating_sub(1));
     let visible_count = u32::from(size.height).saturating_add(4);
 
-    let highlighted = match list.candidates.get(active_selected) {
-        Some(Rev::Worktree) => Some(Rev::Worktree),
-        Some(Rev::Commit(hash)) => Some(Rev::Commit(hash.clone())),
-        _ => None,
-    };
+    let highlighted = list.candidates.get(active_selected).cloned();
     let on_highlight_cb = *on_highlight;
     use_layout_effect(scope, highlighted.clone(), move || {
         if let Some(set) = on_highlight_cb {
@@ -417,11 +377,7 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
     let viewport_bottom = (top_line + u32::from(viewport_lines)) as usize;
     let reach = selected_item.max(viewport_bottom);
     let (active_load_more, loaded_count, min_batch) = if filtering {
-        (
-            search.load_more.clone(),
-            search_commits.len(),
-            SEARCH_BATCH_SIZE,
-        )
+        (search.load_more, search_commits.len(), SEARCH_BATCH_SIZE)
     } else {
         (
             load_more.clone(),
@@ -432,12 +388,11 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
     let should_prefetch = active_load_more.is_some()
         && loaded_count >= min_batch
         && reach >= loaded_count.saturating_sub(PREFETCH_MARGIN);
-    let load_more_for_prefetch = active_load_more;
     use_effect(
         scope,
         (filtering, should_prefetch, loaded_count),
         move || {
-            if let (true, Some(load_more)) = (should_prefetch, load_more_for_prefetch) {
+            if let (true, Some(load_more)) = (should_prefetch, active_load_more) {
                 load_more();
             }
         },
@@ -445,7 +400,7 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
 
     let has_commits = !commits.is_empty();
     let first_hash = commits.first().map(|commit| commit.hash.clone());
-    let last_scope_key = use_ref(scope, || (picker.scope, None::<file_types::CommitHash>));
+    let last_scope_key = use_ref(scope, || (picker.scope, None::<CommitHash>));
     let scope_changed = last_scope_key.current().0 != picker.scope;
     let scope_list_settled = last_scope_key.current().1 != first_hash;
     let anchor_shifted = if filtering {
@@ -478,23 +433,21 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
                     state.selected = active_selected;
                 });
             }
-            if has_commits && !initial_scrolled && size.height > 0 && item_count > 0 {
-                if let Some(item_y) = list_for_initial.item_for_candidate(active_selected) {
+            if has_commits && size.height > 0 && item_count > 0 {
+                let first_scroll = !initial_scrolled;
+                if (first_scroll || needs_scope_keep_visible)
+                    && let Some(item_y) = list_for_initial.item_for_candidate(active_selected)
+                {
                     scroll.keep_y_visible(item_y, SCROLLOFF);
                 }
-                set_initial_scrolled.set(true);
-            } else if needs_scope_keep_visible
-                && size.height > 0
-                && item_count > 0
-                && let Some(item_y) = list_for_initial.item_for_candidate(active_selected)
-            {
-                scroll.keep_y_visible(item_y, SCROLLOFF);
+                if first_scroll {
+                    set_initial_scrolled.set(true);
+                }
             }
         },
     );
 
     let summary_text = worktree_summary.unwrap_or_else(|| Rc::from(""));
-
     let visible_end = visible_start.saturating_add(visible_count);
     let first_item_idx = list
         .item_at_line(visible_start)
@@ -612,42 +565,35 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
 
     let list_for_scope = Rc::clone(&list);
     let initial_for_scope = initial.clone();
+    let on_toggle_scope: Rc<dyn Fn()> = Rc::new(move || {
+        set_picker.update(|state| {
+            if state.mode == SearchMode::Closed {
+                state.toggle_scope(initial_for_scope.as_ref(), &list_for_scope);
+            }
+        });
+    });
     let pool_for_header = pool;
     let list_for_header = Rc::clone(&list);
     let initial_for_header = initial;
-    let header_node = header(
-        picker.mode,
-        &picker.query,
-        search.searching,
-        (picker.scope, size.width),
-        theme,
-        move || {
-            set_picker.update(|state| {
-                if state.mode == SearchMode::Closed {
-                    state.toggle_scope(initial_for_scope.as_ref(), &list_for_scope);
-                }
-            });
-        },
-        move || {
-            set_picker.update(|state| {
-                if state.mode != SearchMode::Closed {
-                    state.close_search(
-                        build_list(&pool_for_header, "", &state.expanded_refs, size.width),
-                        scroll,
-                    );
-                } else {
-                    state.open_search(initial_for_header.as_ref(), &list_for_header, top_line);
-                }
-            });
-        },
-        move || {
-            set_picker.update(|state| {
-                if state.mode != SearchMode::Closed {
-                    state.mode = SearchMode::Editing;
-                }
-            });
-        },
-    );
+    let on_toggle_search: Rc<dyn Fn()> = Rc::new(move || {
+        set_picker.update(|state| {
+            if state.mode != SearchMode::Closed {
+                state.close_search(
+                    build_list(&pool_for_header, "", &state.expanded_refs, size.width),
+                    scroll,
+                );
+            } else {
+                state.open_search(initial_for_header.as_ref(), &list_for_header, top_line);
+            }
+        });
+    });
+    let on_focus_search: Rc<dyn Fn()> = Rc::new(move || {
+        set_picker.update(|state| {
+            if state.mode != SearchMode::Closed {
+                state.mode = SearchMode::Editing;
+            }
+        });
+    });
 
     let body = if list.candidates.is_empty() {
         let empty_text = if filtering {
@@ -705,7 +651,17 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
             listeners: key_listeners,
             layout: Layout { grow: 1, min_width: 8, fill: Some(base), ..Default::default() },
             ..,
-            { header_node }
+            PickerHeader {
+                key: 0u32,
+                mode: picker.mode,
+                query: Rc::from(picker.query.as_str()),
+                searching: search.searching,
+                commit_scope: picker.scope,
+                pane_width: size.width,
+                on_toggle_scope,
+                on_toggle_search,
+                on_focus_search,
+            }
             { body }
         }
     }

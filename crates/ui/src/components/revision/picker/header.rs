@@ -4,35 +4,44 @@ use std::rc::Rc;
 
 use super::SearchMode;
 use crate::CommitScope;
+use crate::components::context::Ui;
 use crate::components::pill::{Pill, PillProps, PillSegment};
 use crate::components::search_bar::{SearchBar, SearchBarProps, SearchPill, SearchPillProps};
 use crate::theme::Theme;
 use loom::{
-    Basis, Column, ColumnProps, Gap, GapProps, Layout, Node as LoomNode, Row, RowProps, Text,
-    TextProps, rsx,
+    Basis, Column, ColumnProps, Gap, GapProps, Layout, Node as LoomNode, Row, RowProps, Scope,
+    Text, TextProps, component, rsx, use_context,
 };
 
 fn cell_width(text: &str) -> u16 {
     line_index::LineIndex::new(text, 1).width().0 as u16
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn header(
+#[component]
+pub(super) fn PickerHeader(
+    scope: &mut Scope,
     mode: SearchMode,
-    query: &str,
+    query: Rc<str>,
     searching: bool,
-    scope: (CommitScope, u16),
-    theme: &Theme,
-    toggle_scope: impl Fn() + 'static,
-    toggle_search: impl Fn() + 'static,
-    focus_search: impl Fn() + 'static,
+    commit_scope: CommitScope,
+    pane_width: u16,
+    on_toggle_scope: Rc<dyn Fn()>,
+    on_toggle_search: Rc<dyn Fn()>,
+    on_focus_search: Rc<dyn Fn()>,
 ) -> LoomNode {
-    let open = mode != SearchMode::Closed;
-    let top = top_bar(open, scope, theme, toggle_scope, toggle_search);
+    let theme = &use_context::<Ui>(scope).theme;
+    let open = *mode != SearchMode::Closed;
+    let top = top_bar(
+        open,
+        (*commit_scope, *pane_width),
+        theme,
+        Rc::clone(on_toggle_scope),
+        Rc::clone(on_toggle_search),
+    );
     if !open {
         return top;
     }
-    let status = (mode == SearchMode::Locked && searching).then(|| Rc::from("Searching…"));
+    let status = (*mode == SearchMode::Locked && *searching).then(|| Rc::from("Searching…"));
     rsx! {
         Column {
             key: 0u32,
@@ -46,11 +55,11 @@ pub(super) fn header(
             { top }
             SearchBar {
                 key: 1u32,
-                text: Rc::from(query),
+                text: Rc::clone(query),
                 hint: "Search revisions…",
-                editing: mode == SearchMode::Editing,
+                editing: *mode == SearchMode::Editing,
                 status,
-                on_click: Some(Rc::new(focus_search)),
+                on_click: Some(Rc::clone(on_focus_search)),
             }
         }
     }
@@ -60,7 +69,7 @@ fn scope_action(
     show: bool,
     scope: CommitScope,
     theme: &Theme,
-    toggle_scope: impl Fn() + 'static,
+    toggle_scope: Rc<dyn Fn()>,
 ) -> LoomNode {
     if !show {
         return LoomNode::Empty;
@@ -78,7 +87,7 @@ fn scope_action(
             key: 2u32,
             segments,
             active: false,
-            on_click: Some(Rc::new(toggle_scope)),
+            on_click: Some(toggle_scope),
         }
     }
 }
@@ -87,8 +96,8 @@ fn top_bar(
     open: bool,
     (scope, width): (CommitScope, u16),
     theme: &Theme,
-    toggle_scope: impl Fn() + 'static,
-    toggle_search: impl Fn() + 'static,
+    toggle_scope: Rc<dyn Fn()>,
+    toggle_search: Rc<dyn Fn()>,
 ) -> LoomNode {
     let base = theme.normal;
     let show_scope = !open && (width == 0 || width >= 36);
@@ -145,7 +154,7 @@ fn top_bar(
             SearchPill {
                 key: 4u32,
                 open,
-                on_click: Some(Rc::new(toggle_search)),
+                on_click: Some(toggle_search),
             }
         }
     }

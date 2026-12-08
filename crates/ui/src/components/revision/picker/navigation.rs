@@ -5,22 +5,19 @@ use std::rc::Rc;
 use crokey::crossterm::event::MouseButton;
 use crokey::key;
 use file_types::Rev;
-use loom::{
-    Bubble, Listeners, Scope, ScrollHandle, ScrollOffset, SetState, use_context, use_effect,
-    use_layout_effect,
-};
-
-use super::build::{ListItem, PickerPool, RevisionList, build_list};
-use crate::components::context::{Context, Ui};
-use crate::components::search_bar::{TextInput, apply_paste, apply_text_input};
+use loom::{Bubble, Listeners, Scope, ScrollHandle, ScrollOffset, SetState, use_context};
 use ratatui::layout::Rect;
 
+use super::build::{ListItem, PickerPool, RevisionList, build_list};
 use super::commit_entry::{EntryCapsules, EntryColumns};
 use super::commit_graph::{
-    CommitGraph, JumpFetchAction, Spotlight, SpotlightTarget, SymbolSet, graph_end_x,
+    CommitGraph, PendingJumpEvent, Spotlight, SpotlightTarget, SymbolSet, graph_end_x,
+    use_pending_jump,
 };
-use super::{PickerState, SearchMode};
+use super::{PickerState, SCROLLOFF, SearchMode};
 use crate::Commit;
+use crate::components::context::{Context, Ui};
+use crate::components::search_bar::{TextInput, apply_paste, apply_text_input};
 use crate::keybindings::{Action, VerticalStep};
 
 fn hovered_graph_target(
@@ -39,18 +36,14 @@ fn hovered_graph_target(
     else {
         return None;
     };
-    let lane = graph.lane_at_x(
+    graph.target_at(
         *commit_index,
         commits,
         pane_width,
         symbol_set,
         row_in_item > 0,
         local_x,
-    )?;
-    Some(SpotlightTarget {
-        commit_index: *commit_index,
-        lane: Some(lane),
-    })
+    )
 }
 
 pub(super) struct PickerViewport {
@@ -83,69 +76,32 @@ pub(super) fn use_picker_navigation(
 ) -> (Listeners, Listeners) {
     let scroll = viewport.scroll;
     let load_more = viewport.load_more;
-    let filtering = !picker.query.trim().is_empty();
-    let commits_len = list.commits.len();
-    let pending_jump = picker.jump.pending.clone();
+    let filtering = picker.is_filtering();
     let list_for_pending = Rc::clone(&list);
-    use_layout_effect(
+    use_pending_jump(
         scope,
-        (pending_jump.clone(), commits_len, filtering),
-        move || {
-            if pending_jump.is_none() {
-                return;
-            }
-            if filtering {
+        &picker.jump,
+        &list.candidates,
+        list.commits.len(),
+        !filtering,
+        load_more.clone(),
+        move |event| match event {
+            PendingJumpEvent::Cancel => set_picker.update(|state| {
+                state.jump.cancel_pending();
+            }),
+            PendingJumpEvent::Resolved(candidate, target_rev) => {
+                if let Some(item_y) = list_for_pending.item_for_candidate(candidate) {
+                    scroll.keep_y_visible(item_y, SCROLLOFF);
+                }
                 set_picker.update(|state| {
                     state.jump.cancel_pending();
+                    state.set_selected(candidate, Some(target_rev));
                 });
-                return;
             }
-            set_picker.update(|state| {
-                if let Some((candidate, target_rev)) =
-                    state.jump.resolve_pending(&list_for_pending, scroll)
-                {
-                    state.selected = candidate;
-                    state.browse_anchor = Some(target_rev);
-                }
-            });
-        },
-    );
-
-    let jump_for_fetch = picker.jump.clone();
-    let list_for_fetch = Rc::clone(&list);
-    let can_load_more = load_more.is_some();
-    let load_more_for_fetch = load_more;
-    use_effect(
-        scope,
-        (
-            jump_for_fetch.pending.clone(),
-            commits_len,
-            can_load_more,
-            filtering,
-        ),
-        move || {
-            if filtering {
-                return;
-            }
-            let Some(pending) = jump_for_fetch.pending.as_ref() else {
-                return;
-            };
-            match jump_for_fetch.plan_pending_fetch(&list_for_fetch, commits_len, can_load_more) {
-                JumpFetchAction::None => {}
-                JumpFetchAction::Cancel => {
-                    set_picker.update(|state| {
-                        state.jump.cancel_pending();
-                    });
-                }
-                JumpFetchAction::LoadMore => {
-                    if let Some(load_more) = load_more_for_fetch {
-                        let target = pending.target.clone();
-                        set_picker.update(|state| {
-                            state.jump.mark_batch_requested(&target, commits_len);
-                        });
-                        load_more();
-                    }
-                }
+            PendingJumpEvent::BatchRequested(target, loaded_len) => {
+                set_picker.update(|state| {
+                    state.jump.mark_batch_requested(&target, loaded_len);
+                });
             }
         },
     );
@@ -161,6 +117,7 @@ pub(super) fn use_picker_navigation(
         .picking
         .and_then(|side| side.initial(&ui.revision_range, &list.commits));
     let can_close = ui.picking.is_some() && ui.set_picking.is_some();
+    let can_load_more = load_more.is_some();
 
     let rendered_query = picker.query.clone();
     let rendered_query_for_paste = picker.query.clone();
@@ -205,7 +162,7 @@ pub(super) fn use_picker_navigation(
                         return;
                     }
                     if pressed == key!(enter) {
-                        if state.query.trim().is_empty() {
+                        if !state.is_filtering() {
                             state.close_search(
                                 build_list(&pool_for_keys, "", &state.expanded_refs, pane_width),
                                 scroll,
@@ -275,15 +232,8 @@ pub(super) fn use_picker_navigation(
                     k if keybindings.matches(Action::ToggleSpotlight, k) => {
                         if !search_open {
                             let index = state.active_index(init_ref, &current_list);
-                            if let Some(Rev::Commit(hash)) = current_list.candidates.get(index)
-                                && let Some(commit_index) =
-                                    pool_for_keys.browse.iter().position(|c| &c.hash == hash)
-                            {
-                                state.toggle_pinned_spotlight(
-                                    SpotlightTarget {
-                                        commit_index,
-                                        lane: None,
-                                    },
+                            if let Some(Rev::Commit(hash)) = current_list.candidates.get(index) {
+                                state.spotlight.toggle_commit(
                                     hash,
                                     &graph_for_keys,
                                     &pool_for_keys.browse,
@@ -314,29 +264,34 @@ pub(super) fn use_picker_navigation(
                         bubble = Bubble::Stop;
                     }
                     k if keybindings.matches(Action::JumpParent, k) => {
-                        if !search_open && state.query.trim().is_empty() {
-                            state.hovered_graph = None;
+                        if !search_open && !state.is_filtering() {
+                            state.spotlight.clear_hover();
                             let current = state.active_index(init_ref, &current_list);
                             if let Some((target_candidate, target_rev)) = state.jump.jump_to_parent(
                                 current_list.candidates.get(current),
-                                &current_list,
+                                &current_list.candidates,
+                                &current_list.commits,
                                 &graph_for_keys,
                                 can_load_more,
                                 last_scroll,
-                                scroll,
                             ) {
-                                state.selected = target_candidate;
-                                state.browse_anchor = Some(target_rev);
+                                if let Some(item_y) =
+                                    current_list.item_for_candidate(target_candidate)
+                                {
+                                    scroll.keep_y_visible(item_y, SCROLLOFF);
+                                }
+                                state.set_selected(target_candidate, Some(target_rev));
                             }
                         }
                         bubble = Bubble::Stop;
                     }
                     k if keybindings.matches(Action::JumpBack, k) => {
                         if !search_open {
-                            state.hovered_graph = None;
-                            if let Some((candidate, rev)) =
-                                state.jump.jump_back(&current_list, scroll)
+                            state.spotlight.clear_hover();
+                            if let Some((candidate, rev, saved_scroll)) =
+                                state.jump.jump_back(&current_list.candidates)
                             {
+                                scroll.scroll_to(saved_scroll);
                                 if let Some(candidate) = candidate {
                                     state.selected = candidate;
                                 }
@@ -357,10 +312,8 @@ pub(super) fn use_picker_navigation(
                                 scroll,
                             );
                             bubble = Bubble::Stop;
-                        } else if state.pinned_spotlight.is_some() || state.hovered_graph.is_some()
-                        {
-                            state.pinned_spotlight = None;
-                            state.hovered_graph = None;
+                        } else if state.spotlight.is_active() {
+                            state.spotlight.clear();
                             bubble = Bubble::Stop;
                         } else if can_close {
                             should_close = true;
@@ -463,14 +416,7 @@ pub(super) fn use_picker_navigation(
                         )
                     });
             set_picker.update(|state| {
-                if state.last_mouse_cell == Some(cell)
-                    || (state.hovered_graph.is_none() && next_hovered.is_none())
-                {
-                    state.last_mouse_cell = Some(cell);
-                    return;
-                }
-                state.last_mouse_cell = Some(cell);
-                state.hovered_graph = next_hovered;
+                state.spotlight.update_hover(cell, next_hovered);
             });
             Bubble::Continue
         })
@@ -497,15 +443,11 @@ pub(super) fn use_picker_navigation(
                 let commit_hash = commit.hash.clone();
                 set_picker.update(|state| {
                     state.jump.cancel_pending();
-                    state.last_mouse_cell = Some(cell);
-                    state.selected = candidate;
-                    let next_rev = list.candidates.get(candidate).cloned();
-                    if state.query.trim().is_empty() {
-                        state.browse_anchor = next_rev;
-                    } else {
-                        state.search_anchor = next_rev;
-                    }
-                    state.toggle_pinned_spotlight(target, &commit_hash, &graph, &pool.browse);
+                    state.spotlight.record_mouse_cell(cell);
+                    state.set_selected(candidate, list.candidates.get(candidate).cloned());
+                    state
+                        .spotlight
+                        .toggle_pinned(target, &commit_hash, &graph, &pool.browse);
                 });
                 return Bubble::Stop;
             }
@@ -520,7 +462,7 @@ pub(super) fn use_picker_navigation(
                 if row_in_item > 0 {
                     let hash = commit.hash.clone();
                     set_picker.update(|state| {
-                        state.last_mouse_cell = Some(cell);
+                        state.spotlight.record_mouse_cell(cell);
                         state.expanded_refs.remove(&hash);
                     });
                     return Bubble::Stop;
@@ -551,7 +493,7 @@ pub(super) fn use_picker_navigation(
                     {
                         let hash = commit.hash.clone();
                         set_picker.update(|state| {
-                            state.last_mouse_cell = Some(cell);
+                            state.spotlight.record_mouse_cell(cell);
                             if !state.expanded_refs.remove(&hash) {
                                 state.expanded_refs.insert(hash);
                             }
@@ -566,19 +508,13 @@ pub(super) fn use_picker_navigation(
             let mut opened: Option<Rev> = None;
             set_picker.update(|state| {
                 state.jump.cancel_pending();
-                state.last_mouse_cell = Some(cell);
-                state.hovered_graph = None;
+                state.spotlight.record_mouse_cell(cell);
+                state.spotlight.clear_hover();
                 let prev = state.active_index(initial.as_ref(), &list);
                 if candidate == prev {
                     opened = list.candidates.get(candidate).cloned();
                 } else {
-                    state.selected = candidate;
-                    let next_rev = list.candidates.get(candidate).cloned();
-                    if state.query.trim().is_empty() {
-                        state.browse_anchor = next_rev;
-                    } else {
-                        state.search_anchor = next_rev;
-                    }
+                    state.set_selected(candidate, list.candidates.get(candidate).cloned());
                 }
             });
             if let Some(rev) = opened {
