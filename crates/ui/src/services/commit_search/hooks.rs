@@ -2,11 +2,11 @@
 
 use std::rc::Rc;
 
-use loom::{Scope, observable, use_effect, use_memo, use_state};
+use loom::{Scope, SetState, observable, use_effect, use_memo, use_state};
 use vcs::{Commit, SearchCursor};
 
 use super::{CommitSearchService, SEARCH_BATCH_SIZE, SearchUpdate};
-use crate::services::WatcherService;
+use crate::services::{VcsService, WatcherService};
 
 /// Current search results, pagination trigger, and liveness state returned by [`CommitSearchService::use_search`].
 #[derive(Clone)]
@@ -31,8 +31,75 @@ struct SearchState {
 struct ExtraSearch {
     query: String,
     generation: u32,
-    loaded_len: usize,
     cursor: SearchCursor,
+}
+
+fn append_unique(existing: &mut Vec<Commit>, batch: Vec<Commit>) {
+    for commit in batch {
+        if !existing.iter().any(|seen| seen.hash == commit.hash) {
+            existing.push(commit);
+        }
+    }
+}
+
+fn subscribe_search_page(
+    updates: loom::Observable<SearchUpdate>,
+    set_state: SetState<SearchState>,
+    set_extra: Option<SetState<Option<ExtraSearch>>>,
+    query: String,
+    generation: u32,
+    replace_on_first: bool,
+) {
+    let mut first_batch = replace_on_first;
+    updates.subscribe(move |update| match update {
+        SearchUpdate::Batch(batch) => {
+            let replace = std::mem::take(&mut first_batch);
+            set_state.update(|cur| {
+                let stale =
+                    cur.query.as_deref() != Some(query.as_str()) || cur.generation != generation;
+                if replace {
+                    cur.query = Some(query.clone());
+                    cur.generation = generation;
+                    cur.commits = Rc::new(batch);
+                    cur.settled = false;
+                    cur.next_cursor = None;
+                } else if !stale {
+                    let mut next = (*cur.commits).clone();
+                    append_unique(&mut next, batch);
+                    cur.commits = Rc::new(next);
+                }
+            });
+        }
+        SearchUpdate::Finished { next_cursor: _ } | SearchUpdate::Failed(_) => {
+            let next_cursor = match update {
+                SearchUpdate::Finished { next_cursor } => next_cursor,
+                _ => None,
+            };
+            if let Some(set_extra) = set_extra {
+                set_extra.set(None);
+                set_state.update(|cur| {
+                    if cur.query.as_deref() == Some(query.as_str()) && cur.generation == generation
+                    {
+                        cur.next_cursor = next_cursor;
+                    }
+                });
+                return;
+            }
+            let clear_prior = std::mem::take(&mut first_batch);
+            set_state.update(|cur| {
+                if clear_prior
+                    || cur.query.as_deref() != Some(query.as_str())
+                    || cur.generation != generation
+                {
+                    cur.commits = Rc::new(Vec::new());
+                }
+                cur.query = Some(query.clone());
+                cur.generation = generation;
+                cur.settled = true;
+                cur.next_cursor = next_cursor;
+            });
+        }
+    });
 }
 
 impl CommitSearchService {
@@ -40,10 +107,23 @@ impl CommitSearchService {
     pub fn use_search(
         scope: &mut Scope,
         service: Option<&Rc<Self>>,
+        vcs: Option<&Rc<VcsService>>,
         watcher: Option<&Rc<WatcherService>>,
         query: &str,
     ) -> CommitSearch {
         let empty = use_memo(scope, (), Vec::<Commit>::new);
+        let fallback = use_memo(
+            scope,
+            (service.is_none(), vcs.map(|v| Rc::as_ptr(v) as usize)),
+            || {
+                if service.is_none() {
+                    vcs.map(|v| Rc::new(v.commit_search()))
+                } else {
+                    None
+                }
+            },
+        );
+        let service = service.or((*fallback).as_ref());
         let trimmed = query.trim().to_owned();
         let refreshes =
             WatcherService::use_refresh(scope, watcher, (), |refresh| refresh.head || refresh.refs);
@@ -69,71 +149,16 @@ impl CommitSearchService {
                     return Box::new(|| {});
                 };
                 let (observer, updates) = observable();
-                let q_for_cb = query_for_effect.clone();
-                let mut first_batch = true;
-                updates.subscribe(move |update| match update {
-                    SearchUpdate::Batch(batch) => {
-                        let replace = first_batch;
-                        first_batch = false;
-                        set_state.update(|cur| {
-                            if replace
-                                || cur.query.as_deref() != Some(q_for_cb.as_str())
-                                || cur.generation != refreshes
-                            {
-                                cur.query = Some(q_for_cb.clone());
-                                cur.generation = refreshes;
-                                cur.commits = Rc::new(batch);
-                                cur.settled = false;
-                                cur.next_cursor = None;
-                            } else {
-                                let mut next = (*cur.commits).clone();
-                                for commit in batch {
-                                    if !next.iter().any(|seen| seen.hash == commit.hash) {
-                                        next.push(commit);
-                                    }
-                                }
-                                cur.commits = Rc::new(next);
-                            }
-                        });
-                    }
-                    SearchUpdate::Finished { next_cursor } => {
-                        let clear_prior = first_batch;
-                        first_batch = false;
-                        set_state.update(|cur| {
-                            if clear_prior
-                                || cur.query.as_deref() != Some(q_for_cb.as_str())
-                                || cur.generation != refreshes
-                            {
-                                cur.commits = Rc::new(Vec::new());
-                            }
-                            cur.query = Some(q_for_cb.clone());
-                            cur.generation = refreshes;
-                            cur.settled = true;
-                            cur.next_cursor = next_cursor;
-                        });
-                    }
-                    SearchUpdate::Failed(_) => {
-                        let clear_prior = first_batch;
-                        first_batch = false;
-                        set_state.update(|cur| {
-                            if clear_prior
-                                || cur.query.as_deref() != Some(q_for_cb.as_str())
-                                || cur.generation != refreshes
-                            {
-                                cur.commits = Rc::new(Vec::new());
-                            }
-                            cur.query = Some(q_for_cb.clone());
-                            cur.generation = refreshes;
-                            cur.settled = true;
-                            cur.next_cursor = None;
-                        });
-                    }
-                });
-
+                subscribe_search_page(
+                    updates,
+                    set_state,
+                    None,
+                    query_for_effect.clone(),
+                    refreshes,
+                    true,
+                );
                 let cancel = service.search(query_for_effect, None, SEARCH_BATCH_SIZE, observer);
-                Box::new(move || {
-                    cancel.cancel();
-                })
+                Box::new(move || cancel.cancel())
             },
         );
 
@@ -146,51 +171,16 @@ impl CommitSearchService {
                 return Box::new(|| {}) as Box<dyn FnOnce()>;
             };
             let (observer, updates) = observable();
-            let q_for_cb = req.query.clone();
-            let gen_for_cb = req.generation;
-            updates.subscribe(move |update| match update {
-                SearchUpdate::Batch(batch) => {
-                    set_state.update(|cur| {
-                        if cur.query.as_deref() != Some(q_for_cb.as_str())
-                            || cur.generation != gen_for_cb
-                        {
-                            return;
-                        }
-                        let mut next = (*cur.commits).clone();
-                        for commit in batch {
-                            if !next.iter().any(|seen| seen.hash == commit.hash) {
-                                next.push(commit);
-                            }
-                        }
-                        cur.commits = Rc::new(next);
-                    });
-                }
-                SearchUpdate::Finished { next_cursor } => {
-                    set_extra_search.set(None);
-                    set_state.update(|cur| {
-                        if cur.query.as_deref() == Some(q_for_cb.as_str())
-                            && cur.generation == gen_for_cb
-                        {
-                            cur.next_cursor = next_cursor;
-                        }
-                    });
-                }
-                SearchUpdate::Failed(_) => {
-                    set_extra_search.set(None);
-                    set_state.update(|cur| {
-                        if cur.query.as_deref() == Some(q_for_cb.as_str())
-                            && cur.generation == gen_for_cb
-                        {
-                            cur.next_cursor = None;
-                        }
-                    });
-                }
-            });
-
+            subscribe_search_page(
+                updates,
+                set_state,
+                Some(set_extra_search),
+                req.query.clone(),
+                req.generation,
+                false,
+            );
             let cancel = service.search(req.query, Some(req.cursor), SEARCH_BATCH_SIZE, observer);
-            Box::new(move || {
-                cancel.cancel();
-            })
+            Box::new(move || cancel.cancel())
         });
 
         if trimmed.is_empty() {
@@ -223,7 +213,6 @@ impl CommitSearchService {
             && let Some(cursor) = state.next_cursor.clone()
         {
             let query_for_more = trimmed;
-            let loaded_len = commits.len();
             Some(Rc::new(move || {
                 set_extra_search.update(|pending| {
                     if pending.as_ref().is_some_and(|req| {
@@ -234,7 +223,6 @@ impl CommitSearchService {
                     *pending = Some(ExtraSearch {
                         query: query_for_more.clone(),
                         generation: refreshes,
-                        loaded_len,
                         cursor: cursor.clone(),
                     });
                 });

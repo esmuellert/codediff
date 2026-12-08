@@ -50,18 +50,18 @@ pub(super) fn rank_commits(pool: &PickerPool, query: &str) -> (Vec<Commit>, Vec<
     let mut record = |commit: &Commit, origin: MatchOrigin| {
         let mut hydrated = commit.clone();
         if let Some(meta) = meta_by_hash.get(&commit.hash) {
-            merge_metadata(&mut hydrated, meta);
+            hydrated.merge_metadata(meta);
         }
         // Also merge from `browse` if `refs` matched first without `parents`.
         if hydrated.parents.is_empty()
             && let Some(b) = pool.browse.iter().find(|b| b.hash == hydrated.hash)
         {
-            merge_metadata(&mut hydrated, b);
+            hydrated.merge_metadata(b);
         }
         let tier = rank_tier(&hydrated, &tokens, origin);
         if let Some(&idx) = index_by_hash.get(&hydrated.hash) {
             let existing = &mut matched[idx];
-            merge_metadata(&mut existing.commit, &hydrated);
+            existing.commit.merge_metadata(&hydrated);
             if tier < existing.tier {
                 existing.tier = tier;
             }
@@ -83,13 +83,13 @@ pub(super) fn rank_commits(pool: &PickerPool, query: &str) -> (Vec<Commit>, Vec<
     };
 
     for commit in pool.refs.iter() {
-        if commit_matches_tokens(commit, &tokens) {
+        if commit.matches_tokens(&tokens) {
             record(commit, MatchOrigin::Local);
         }
     }
 
     for commit in pool.searched[..first_page_end].iter() {
-        if exact_search || commit_matches_tokens(commit, &tokens) {
+        if exact_search || commit.matches_tokens(&tokens) {
             record(
                 commit,
                 if exact_search {
@@ -102,7 +102,7 @@ pub(super) fn rank_commits(pool: &PickerPool, query: &str) -> (Vec<Commit>, Vec<
     }
 
     for commit in pool.browse.iter() {
-        if commit_matches_tokens(commit, &tokens) {
+        if commit.matches_tokens(&tokens) {
             record(commit, MatchOrigin::Local);
         }
     }
@@ -120,7 +120,7 @@ pub(super) fn rank_commits(pool: &PickerPool, query: &str) -> (Vec<Commit>, Vec<
         if seen.insert(commit.hash.clone()) {
             let mut hydrated = commit.clone();
             if let Some(meta) = meta_by_hash.get(&commit.hash) {
-                merge_metadata(&mut hydrated, meta);
+                hydrated.merge_metadata(meta);
             }
             commits.push(hydrated);
         }
@@ -138,70 +138,8 @@ pub(super) fn rank_commits(pool: &PickerPool, query: &str) -> (Vec<Commit>, Vec<
     (commits[..matched_count].to_vec(), commits)
 }
 
-fn merge_metadata(target: &mut Commit, source: &Commit) {
-    if !target.current && source.current {
-        target.current = true;
-    }
-    if !target.origin_head && source.origin_head {
-        target.origin_head = true;
-    }
-    if target.parents.is_empty() && !source.parents.is_empty() {
-        target.parents = source.parents.clone();
-    }
-    if target.branches.is_empty() && !source.branches.is_empty() {
-        target.branches = source.branches.clone();
-    }
-    if target.remotes.is_empty() && !source.remotes.is_empty() {
-        target.remotes = source.remotes.clone();
-    }
-    if target.tags.is_empty() && !source.tags.is_empty() {
-        target.tags = source.tags.clone();
-    }
-}
-
 fn is_hex_sha(token: &str) -> bool {
     (4..=40).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn hash_matches_token(hash_lower: &str, token: &str) -> bool {
-    hash_lower.contains(token)
-        || (is_hex_sha(token) && (hash_lower.starts_with(token) || token.starts_with(hash_lower)))
-}
-
-fn ref_tip_matches_token(commit: &Commit, token: &str) -> bool {
-    (commit.current && "head".contains(token))
-        || commit
-            .branches
-            .iter()
-            .any(|b| b.to_lowercase().contains(token))
-        || commit
-            .remotes
-            .iter()
-            .any(|r| r.to_lowercase().contains(token))
-        || commit.tags.iter().any(|tag| {
-            let tl = tag.to_lowercase();
-            tl.contains(token) || format!("tag: {tl}").contains(token)
-        })
-}
-
-/// Returns `true` when all `tokens` match `commit`'s locally stored fields.
-pub(super) fn commit_matches_tokens(commit: &Commit, tokens: &[String]) -> bool {
-    if tokens.is_empty() {
-        return true;
-    }
-    let hash_lower = commit.hash.as_str().to_lowercase();
-    let subject_lower = commit.subject.to_lowercase();
-    let author_lower = commit.author.to_lowercase();
-    let date_lower = commit.date.to_lowercase();
-
-    tokens.iter().all(|token| {
-        let t = token.as_str();
-        ref_tip_matches_token(commit, t)
-            || hash_matches_token(&hash_lower, t)
-            || subject_lower.contains(t)
-            || author_lower.contains(t)
-            || date_lower.contains(t)
-    })
 }
 
 /// 6-tier relevance ranking:
@@ -251,7 +189,7 @@ fn rank_tier(commit: &Commit, tokens: &[String], origin: MatchOrigin) -> u8 {
         }
     }
 
-    if tokens.iter().all(|t| ref_tip_matches_token(commit, t)) {
+    if tokens.iter().all(|t| commit.matches_ref_token(t)) {
         return 2;
     }
 
@@ -271,7 +209,7 @@ fn rank_tier(commit: &Commit, tokens: &[String], origin: MatchOrigin) -> u8 {
         return 3;
     }
 
-    if matches!(origin, MatchOrigin::Local) || commit_matches_tokens(commit, tokens) {
+    if matches!(origin, MatchOrigin::Local) || commit.matches_tokens(tokens) {
         return 4;
     }
 

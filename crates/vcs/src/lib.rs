@@ -16,5 +16,5 @@ pub use error::{Error, Result};
 pub use repo::Repo;
 pub use repository::{
     Commit, CommitDetail, CommitOrder, CommitScope, RangeBase, Repository, RevisionRange,
-    SearchCancel, SearchCursor, find_commit, head_commit, is_head_rev,
+    SearchCancel, SearchCursor, find_commit, head_commit, hydrate_commits, is_head_rev,
 };

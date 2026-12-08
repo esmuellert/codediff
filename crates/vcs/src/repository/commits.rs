@@ -67,6 +67,90 @@ impl Commit {
             || self.remotes.iter().any(|remote| remote == rev)
             || self.tags.iter().any(|tag| tag == rev)
     }
+
+    /// Merges non-empty metadata fields from `source` into `self`.
+    pub fn merge_metadata(&mut self, source: &Self) {
+        if !self.current && source.current {
+            self.current = true;
+        }
+        if !self.origin_head && source.origin_head {
+            self.origin_head = true;
+        }
+        if self.parents.is_empty() && !source.parents.is_empty() {
+            self.parents = source.parents.clone();
+        }
+        if self.branches.is_empty() && !source.branches.is_empty() {
+            self.branches = source.branches.clone();
+        }
+        if self.remotes.is_empty() && !source.remotes.is_empty() {
+            self.remotes = source.remotes.clone();
+        }
+        if self.tags.is_empty() && !source.tags.is_empty() {
+            self.tags = source.tags.clone();
+        }
+    }
+
+    /// Whether `token` (lowercase) matches `HEAD`, a branch, a remote, or a tag on this commit.
+    pub fn matches_ref_token(&self, token: &str) -> bool {
+        (self.current && "head".contains(token))
+            || self
+                .branches
+                .iter()
+                .any(|b| b.to_lowercase().contains(token))
+            || self
+                .remotes
+                .iter()
+                .any(|r| r.to_lowercase().contains(token))
+            || self.tags.iter().any(|tag| {
+                let tl = tag.to_lowercase();
+                tl.contains(token) || format!("tag: {tl}").contains(token)
+            })
+    }
+
+    /// Whether all lowercase `tokens` match this commit's locally stored fields.
+    pub fn matches_tokens(&self, tokens: &[String]) -> bool {
+        if tokens.is_empty() {
+            return true;
+        }
+        let hash_lower = self.hash.as_str().to_lowercase();
+        let subject_lower = self.subject.to_lowercase();
+        let author_lower = self.author.to_lowercase();
+        let date_lower = self.date.to_lowercase();
+
+        tokens.iter().all(|token| {
+            let t = token.as_str();
+            self.matches_ref_token(t)
+                || hash_matches_token(&hash_lower, t)
+                || subject_lower.contains(t)
+                || author_lower.contains(t)
+                || date_lower.contains(t)
+        })
+    }
+}
+
+fn is_hex_sha(token: &str) -> bool {
+    (4..=40).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn hash_matches_token(hash_lower: &str, token: &str) -> bool {
+    hash_lower.contains(token)
+        || (is_hex_sha(token) && (hash_lower.starts_with(token) || token.starts_with(hash_lower)))
+}
+
+/// Merges ref and parent metadata from `sources` into `commits` by hash.
+pub fn hydrate_commits(commits: &mut [Commit], sources: &[Commit]) {
+    if commits.is_empty() || sources.is_empty() {
+        return;
+    }
+    let mut by_hash: HashMap<&CommitHash, &Commit> = HashMap::with_capacity(sources.len());
+    for source in sources {
+        by_hash.entry(&source.hash).or_insert(source);
+    }
+    for commit in commits {
+        if let Some(tip) = by_hash.get(&commit.hash) {
+            commit.merge_metadata(tip);
+        }
+    }
 }
 
 /// Full metadata, message, and first-parent changed files for one commit.
@@ -182,10 +266,12 @@ impl Repository {
                 &self.repo,
                 commits_batch,
                 *abbrev_len,
-                query,
-                cursor,
-                limit,
-                cancel,
+                search::PageQuery {
+                    query,
+                    cursor,
+                    limit,
+                    cancel,
+                },
                 &mut |entries| {
                     on_batch(entries.into_iter().map(entry_to_commit).collect());
                 },
@@ -208,19 +294,7 @@ impl Repository {
         })?;
         // Keep `search_commits` returning full ref badges for standalone callers.
         if let Ok(refs) = self.list_refs() {
-            let mut by_hash: HashMap<&CommitHash, &Commit> = HashMap::with_capacity(refs.len());
-            for r in &refs {
-                by_hash.insert(&r.hash, r);
-            }
-            for commit in &mut results {
-                if let Some(tip) = by_hash.get(&commit.hash) {
-                    commit.current = tip.current;
-                    commit.origin_head = tip.origin_head;
-                    commit.branches = tip.branches.clone();
-                    commit.remotes = tip.remotes.clone();
-                    commit.tags = tip.tags.clone();
-                }
-            }
+            hydrate_commits(&mut results, &refs);
         }
         Ok(results)
     }

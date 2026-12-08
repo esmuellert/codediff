@@ -80,19 +80,29 @@ pub struct SearchCursor {
     pub(crate) seen: HashSet<String>,
 }
 
-/// Streams up to `limit` matching commit entries for `query` starting from `cursor`,
-/// returning `Some(next_cursor)` when additional matches remain.
-#[allow(clippy::too_many_arguments)]
+/// Request parameters for [`stream_page`].
+pub struct PageQuery<'a> {
+    pub query: &'a str,
+    pub cursor: Option<&'a SearchCursor>,
+    pub limit: usize,
+    pub cancel: &'a SearchCancel,
+}
+
+/// Streams up to `request.limit` matching commit entries for `request.query` starting from
+/// `request.cursor`, returning `Some(next_cursor)` when additional matches remain.
 pub fn stream_page(
     repo: &Repo,
     commits_batch: &Mutex<Option<cat_file::Batch>>,
     abbrev_len: usize,
-    query: &str,
-    cursor: Option<&SearchCursor>,
-    limit: usize,
-    cancel: &SearchCancel,
+    request: PageQuery<'_>,
     on_batch: &mut dyn FnMut(Vec<log::Entry>),
 ) -> Result<Option<SearchCursor>> {
+    let PageQuery {
+        query,
+        cursor,
+        limit,
+        cancel,
+    } = request;
     let tokens: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if limit == 0 || tokens.is_empty() || cancel.is_cancelled() {
         return Ok(None);
@@ -113,19 +123,16 @@ pub fn stream_page(
         if tokens.len() == 1
             && let Some(raw_token) = query.split_whitespace().next()
         {
-            match lookup_commit_via_batch(repo, commits_batch, abbrev_len, raw_token)? {
-                CommitLookup::Found(detail) => {
-                    stage0_hits.push(detail.entry);
-                    short_circuit = is_hex_prefix(raw_token);
-                }
-                CommitLookup::Ambiguous if is_hex_prefix(raw_token) => {
-                    let mut resolved =
-                        lookup_ambiguous_hex_commits(repo, commits_batch, abbrev_len, raw_token)?;
-                    resolved.sort_by_key(|d| Reverse(d.entry.timestamp));
-                    stage0_hits = resolved.into_iter().map(|d| d.entry).collect();
-                    short_circuit = is_short_circuit_hex(raw_token);
-                }
-                CommitLookup::Ambiguous | CommitLookup::Missing => {}
+            let (mut candidates, ambiguous) =
+                lookup_candidates(repo, commits_batch, abbrev_len, raw_token)?;
+            let hex = is_hex_prefix(raw_token);
+            if ambiguous && hex {
+                candidates.sort_by_key(|d| Reverse(d.entry.timestamp));
+                stage0_hits = candidates.into_iter().map(|d| d.entry).collect();
+                short_circuit = true;
+            } else if !ambiguous && let Some(detail) = candidates.into_iter().next() {
+                stage0_hits.push(detail.entry);
+                short_circuit = hex;
             }
         } else if tokens.len() > 1 {
             let mut hex_hits = Vec::new();
@@ -134,17 +141,8 @@ pub fn stream_page(
                 if !is_hex_prefix(raw_token) || cancel.is_cancelled() {
                     continue;
                 }
-                let candidates =
-                    match lookup_commit_via_batch(repo, commits_batch, abbrev_len, raw_token)? {
-                        CommitLookup::Found(detail) => vec![*detail],
-                        CommitLookup::Ambiguous => lookup_ambiguous_hex_commits(
-                            repo,
-                            commits_batch,
-                            abbrev_len,
-                            raw_token,
-                        )?,
-                        CommitLookup::Missing => Vec::new(),
-                    };
+                let (candidates, _) =
+                    lookup_candidates(repo, commits_batch, abbrev_len, raw_token)?;
                 for detail in candidates {
                     if matches_all_tokens(
                         &tokens,
@@ -295,8 +293,21 @@ fn is_hex_prefix(token: &str) -> bool {
     (4..=40).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn is_short_circuit_hex(token: &str) -> bool {
-    (4..=40).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_hexdigit())
+fn lookup_candidates(
+    repo: &Repo,
+    commits_batch: &Mutex<Option<cat_file::Batch>>,
+    abbrev_len: usize,
+    raw_token: &str,
+) -> Result<(Vec<log::DetailEntry>, bool)> {
+    match lookup_commit_via_batch(repo, commits_batch, abbrev_len, raw_token)? {
+        CommitLookup::Found(detail) => Ok((vec![*detail], false)),
+        CommitLookup::Ambiguous if is_hex_prefix(raw_token) => Ok((
+            lookup_ambiguous_hex_commits(repo, commits_batch, abbrev_len, raw_token)?,
+            true,
+        )),
+        CommitLookup::Ambiguous => Ok((Vec::new(), true)),
+        CommitLookup::Missing => Ok((Vec::new(), false)),
+    }
 }
 
 fn has_any_tags(repo: &Repo) -> bool {

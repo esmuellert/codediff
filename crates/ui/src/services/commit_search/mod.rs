@@ -1,11 +1,9 @@
 //! Preemptive, cancellable, streaming commit search on the shared [`WorkPool`].
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use file_types::CommitHash;
 use loom::Observer;
-use vcs::{Commit, CommitScope, Repository, SearchCancel, SearchCursor};
+use vcs::{Commit, CommitScope, Repository, SearchCancel, SearchCursor, hydrate_commits};
 
 use super::WorkPool;
 
@@ -244,7 +242,7 @@ fn worker_loop(run: &SearchFn, refs: Option<&RefsFn>, slot: &Mutex<SearchSlot>) 
                     return;
                 }
                 if let Some(cached_refs) = refs.and_then(|read| read()) {
-                    hydrate_refs(&mut batch, &cached_refs);
+                    hydrate_commits(&mut batch, &cached_refs);
                 }
                 if !job.observer.next(SearchUpdate::Batch(batch)) {
                     job.cancel.cancel();
@@ -274,35 +272,6 @@ fn worker_loop(run: &SearchFn, refs: Option<&RefsFn>, slot: &Mutex<SearchSlot>) 
                     let _ = job.observer.next(SearchUpdate::Failed(err));
                     job.observer.complete();
                 }
-            }
-        }
-    }
-}
-
-fn hydrate_refs(commits: &mut [Commit], refs: &[Commit]) {
-    if refs.is_empty() {
-        return;
-    }
-    let mut by_hash: HashMap<&CommitHash, &Commit> = HashMap::with_capacity(refs.len());
-    for entry in refs {
-        by_hash.insert(&entry.hash, entry);
-    }
-    for commit in commits {
-        if let Some(tip) = by_hash.get(&commit.hash) {
-            if !commit.current && tip.current {
-                commit.current = true;
-            }
-            if !commit.origin_head && tip.origin_head {
-                commit.origin_head = true;
-            }
-            if commit.branches.is_empty() && !tip.branches.is_empty() {
-                commit.branches = tip.branches.clone();
-            }
-            if commit.remotes.is_empty() && !tip.remotes.is_empty() {
-                commit.remotes = tip.remotes.clone();
-            }
-            if commit.tags.is_empty() && !tip.tags.is_empty() {
-                commit.tags = tip.tags.clone();
             }
         }
     }

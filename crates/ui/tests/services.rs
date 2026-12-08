@@ -849,7 +849,7 @@ fn real_vcs_service_preloads_refs_and_coalesces_debounced_search_queries() {
         search: Rc<CommitSearchService>,
         out: Rc<RefCell<Vec<vcs::Commit>>>,
     ) -> Node {
-        let state = CommitSearchService::use_search(scope, Some(search), None, query);
+        let state = CommitSearchService::use_search(scope, Some(search), None, None, query);
         if !state.searching {
             *out.borrow_mut() = (*state.commits).clone();
         }
@@ -941,7 +941,7 @@ fn commit_search_service_uses_a_single_preemptive_worker_slot_without_starving_w
         search: Rc<CommitSearchService>,
         seen: Rc<RefCell<(Vec<String>, bool)>>,
     ) -> Node {
-        let state = CommitSearchService::use_search(scope, Some(search), None, query);
+        let state = CommitSearchService::use_search(scope, Some(search), None, None, query);
         *seen.borrow_mut() = (
             state.commits.iter().map(|c| c.subject.clone()).collect(),
             state.searching,

@@ -178,24 +178,11 @@ fn search_slice(commits: &[Commit], query: &str, limit: usize) -> Vec<Commit> {
         if out.len() >= limit {
             break;
         }
-        if commit_matches_tokens(c, &tokens) && !out.iter().any(|seen| seen.hash == c.hash) {
+        if c.matches_tokens(&tokens) && !out.iter().any(|seen| seen.hash == c.hash) {
             out.push(c.clone());
         }
     }
     out
-}
-
-fn commit_matches_tokens(commit: &Commit, tokens: &[String]) -> bool {
-    tokens.iter().all(|token| {
-        let t = token.as_str();
-        commit.subject.to_lowercase().contains(t)
-            || commit.author.to_lowercase().contains(t)
-            || commit.date.to_lowercase().contains(t)
-            || commit.hash.as_str().to_lowercase().contains(t)
-            || commit.branches.iter().any(|b| b.to_lowercase().contains(t))
-            || commit.remotes.iter().any(|r| r.to_lowercase().contains(t))
-            || commit.tags.iter().any(|tag| tag.to_lowercase().contains(t))
-    })
 }
 
 #[cfg(test)]

@@ -293,23 +293,13 @@ pub fn RevisionPicker(scope: &mut Scope, on_highlight: Option<SetState<Option<Re
         VcsService::use_commits(scope, ctx.vcs.as_ref(), ctx.watcher.as_ref(), picker.scope);
     let commits = &commits;
     let refs = VcsService::use_refs(scope, ctx.vcs.as_ref(), ctx.watcher.as_ref());
-    let fallback_search = use_memo(
+    let search = CommitSearchService::use_search(
         scope,
-        (
-            ctx.commit_search.is_none(),
-            ctx.vcs.as_ref().map(|v| Rc::as_ptr(v) as usize),
-        ),
-        || {
-            if ctx.commit_search.is_none() {
-                ctx.vcs.as_ref().map(|v| Rc::new(v.commit_search()))
-            } else {
-                None
-            }
-        },
+        ctx.commit_search.as_ref(),
+        ctx.vcs.as_ref(),
+        ctx.watcher.as_ref(),
+        &picker.query,
     );
-    let search_service = ctx.commit_search.as_ref().or((*fallback_search).as_ref());
-    let search =
-        CommitSearchService::use_search(scope, search_service, ctx.watcher.as_ref(), &picker.query);
     let show_worktree = matches!(ctx.picking, None | Some(PickerTarget::To));
     let loaded_summary =
         use_worktree_summary(scope, show_worktree, ctx.vcs.as_ref(), ctx.watcher.as_ref());

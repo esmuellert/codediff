@@ -9,7 +9,7 @@ mod revision_range;
 
 pub use commits::{
     Commit, CommitDetail, CommitOrder, CommitScope, SearchCancel, SearchCursor, find_commit,
-    head_commit, is_head_rev,
+    head_commit, hydrate_commits, is_head_rev,
 };
 pub use revision_range::{RangeBase, RevisionRange};
 
