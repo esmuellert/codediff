@@ -2,6 +2,7 @@
 
 pub mod card;
 pub mod cards;
+pub mod clipboard;
 pub mod explorer;
 pub mod inline;
 pub mod revision_header;

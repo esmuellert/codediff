@@ -126,6 +126,7 @@ pub fn run_with<E: Send + 'static>(
             screen.draw(|cells, area| tree.draw(cells, area))?;
             extra += 1;
         }
+        flush_clipboard(tree, &mut screen)?;
         if tree.exiting() {
             return Ok(());
         }
@@ -147,8 +148,12 @@ pub fn run_with<E: Send + 'static>(
                 }
                 LoopEvent::App(event) => {
                     match respond(event, tree) {
-                        Flow::Quit => return Ok(()),
+                        Flow::Quit => {
+                            flush_clipboard(tree, &mut screen)?;
+                            return Ok(());
+                        }
                         Flow::Suspend => {
+                            flush_clipboard(tree, &mut screen)?;
                             #[cfg(unix)]
                             screen.suspend()?;
                             tree.redraw_all();
@@ -159,11 +164,19 @@ pub fn run_with<E: Send + 'static>(
                 }
             }
             if tree.exiting() {
+                flush_clipboard(tree, &mut screen)?;
                 return Ok(());
             }
             next = events.rx.try_recv().ok();
         }
     }
+}
+
+fn flush_clipboard(tree: &mut Tree, screen: &mut Screen) -> io::Result<()> {
+    if let Some(text) = tree.take_clipboard() {
+        screen.write_clipboard(&text)?;
+    }
+    Ok(())
 }
 
 fn deliver_input(tree: &mut Tree, event: &Event) {

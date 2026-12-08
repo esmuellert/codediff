@@ -110,6 +110,8 @@ pub(crate) struct Runtime {
     pub context_version: u64,
     /// Set by `use_exit`'s closure. The loop reads it and stops.
     pub exit: bool,
+    /// Queued by `use_clipboard`'s handle. The terminal loop flushes it via OSC 52.
+    pub clipboard: Option<String>,
 }
 
 /// One context value a scope offers to everything below it.
@@ -142,6 +144,7 @@ impl Runtime {
             rounds: 0,
             context_version: 0,
             exit: false,
+            clipboard: None,
         }
     }
 

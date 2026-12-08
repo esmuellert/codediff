@@ -4,8 +4,8 @@ use anyhow::Result;
 
 use super::definition::StoryDefinition;
 use super::stories::{
-    card, cards, explorer, inline, revision_header, revision_picker, side_by_side, single_file,
-    welcome,
+    card, cards, clipboard, explorer, inline, revision_header, revision_picker, side_by_side,
+    single_file, welcome,
 };
 
 pub struct StoryGroup {
@@ -49,6 +49,10 @@ pub const GROUPS: &[StoryGroup] = &[
     StoryGroup {
         label: "Revision header",
         stories: revision_header::STORIES,
+    },
+    StoryGroup {
+        label: "Clipboard",
+        stories: clipboard::STORIES,
     },
 ];
 

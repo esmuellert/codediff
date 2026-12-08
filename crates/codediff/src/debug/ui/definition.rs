@@ -22,6 +22,7 @@ pub enum StoryComponent {
     SingleFile,
     Card,
     Cards,
+    Clipboard,
 }
 
 pub struct StoryDefinition {
@@ -90,6 +91,7 @@ pub enum StoryFixture {
     SingleFile(Rc<DiffContent>),
     Card(Rc<DiffContent>),
     Cards(Rc<Vec<Rc<DiffContent>>>),
+    Clipboard,
 }
 
 impl StoryFixture {
@@ -105,6 +107,7 @@ impl StoryFixture {
             Self::SingleFile(_) => StoryComponent::SingleFile,
             Self::Card(_) => StoryComponent::Card,
             Self::Cards(_) => StoryComponent::Cards,
+            Self::Clipboard => StoryComponent::Clipboard,
         }
     }
 }

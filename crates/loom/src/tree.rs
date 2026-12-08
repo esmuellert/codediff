@@ -131,6 +131,16 @@ impl Tree {
         self.runtime.borrow().exit
     }
 
+    /// Pending text queued for the terminal clipboard, if any.
+    pub fn clipboard(&self) -> Option<String> {
+        self.runtime.borrow().clipboard.clone()
+    }
+
+    /// Takes pending text queued for the terminal clipboard, leaving `None`.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.runtime.borrow_mut().clipboard.take()
+    }
+
     pub fn focused_scope(&self) -> Option<ScopeId> {
         self.runtime.borrow().focused.map(|node| node.scope)
     }
