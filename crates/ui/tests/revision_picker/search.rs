@@ -1060,13 +1060,15 @@ fn streaming_batch_arrival_preserves_user_selection_anchor() {
 
     let search = Rc::new(ui::services::CommitSearchService::fake_stream(
         pool.clone(),
-        move |_query, _limit, _cancel, on_batch| {
+        move |query, _limit, _cancel, on_batch| {
             on_batch(vec![commit_c.clone(), commit_a.clone()]);
-            if let Some(tx) = batch1_tx.lock().unwrap().take() {
-                let _ = tx.send(());
-            }
-            if let Some(rx) = allow_batch2_rx.lock().unwrap().take() {
-                let _ = rx.recv();
+            if query == "streamed" {
+                if let Some(tx) = batch1_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = allow_batch2_rx.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
             }
             on_batch(vec![commit_b.clone()]);
             Ok(())
