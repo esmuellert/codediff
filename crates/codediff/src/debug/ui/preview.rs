@@ -19,6 +19,7 @@ use ui::components::{RevisionHeader, RevisionPicker, RevisionPickerProps};
 
 use super::definition::{StoryComponent, StoryDefinition};
 use super::gallery_header::{GalleryHeader, GalleryHeaderProps, Shortcut};
+use super::stories::clipboard::ClipboardStory;
 
 #[derive(Clone, Copy)]
 pub(super) enum PreviewAction {
@@ -181,6 +182,7 @@ pub(super) fn StoryPreview(
                 wrap: false,
             }
         },
+        StoryComponent::Clipboard => rsx! { ClipboardStory {} },
     };
 
     rsx! {

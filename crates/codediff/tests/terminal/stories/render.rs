@@ -213,6 +213,11 @@ const EXPECTED_STORIES: &[(&str, &[&str], &[&str])] = &[
         &["Working tree", "From", "\u{f418} main", "codediff"],
         &["Compare", "[s] swap", "6152138"],
     ),
+    (
+        "clipboard/osc52",
+        &["clipboard", "2fa7871", "Last copied"],
+        &[],
+    ),
 ];
 
 fn snapshot(story: &str) -> String {
@@ -270,7 +275,7 @@ fn catalog_snapshot_has_a_clear_two_line_menu() {
     let screen = String::from_utf8(output.stdout).expect("catalog is utf-8");
     let mut lines = screen.lines();
 
-    assert_eq!(lines.next(), Some(" STORIES  42"));
+    assert_eq!(lines.next(), Some(" STORIES  43"));
     let menu = lines.next().unwrap_or_default();
     for label in ["j/k Select", "Enter Open", "/ Filter", "q Quit"] {
         assert!(menu.contains(label), "missing {label:?}: {menu:?}");
@@ -587,4 +592,107 @@ fn revision_picker_story_preserves_pasted_slash_query_burst_on_a_real_terminal()
     assert!(status.success(), "{output}");
     assert!(output.contains(ENTER_ALT));
     assert!(output.contains(LEAVE_ALT));
+}
+
+#[test]
+#[cfg(unix)]
+fn clipboard_story_emits_osc52_for_ascii_multiline_unicode_and_tmux() {
+    let pty = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("opening a pty");
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_codediff"));
+    command.args(["debug", "ui", "clipboard/osc52"]);
+    command.env("TERM", "xterm-256color");
+    command.env_remove("TMUX");
+    let mut child = pty.slave.spawn_command(command).expect("spawning codediff");
+    drop(pty.slave);
+
+    let reader = pty.master.try_clone_reader().expect("reading the pty");
+    let (collector, output) = collect(reader);
+    drawn(&output);
+
+    let mut writer = pty.master.take_writer().expect("writing to the pty");
+    let before = output.lock().expect("output lock").bytes.len();
+    writer.write_all(b"1").expect("sending preset 1");
+    writer.flush().expect("flushing preset 1");
+    drawn_after(&output, before);
+
+    let before = output.lock().expect("output lock").bytes.len();
+    writer.write_all(b"3").expect("sending preset 3");
+    writer.flush().expect("flushing preset 3");
+    drawn_after(&output, before);
+
+    writer.write_all(b"q").expect("quitting");
+    writer.flush().expect("flushing quit");
+    drop(writer);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("waiting for codediff") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "clipboard story never exited");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    drop(pty.master);
+    let output = written(collector, &output);
+    assert!(status.success(), "clipboard/osc52 failed:\n{output}");
+    assert!(output.contains(ENTER_ALT));
+    assert!(output.contains(LEAVE_ALT));
+    assert!(
+        output.contains("\x1b]52;c;MmZhNzg3MQ==\x07"),
+        "missing OSC 52 sequence for 2fa7871: {output:?}"
+    );
+    assert!(
+        output.contains("\x1b]52;c;5L+u6K6i5a+55q+UIMK3IOWJqui0tOadv+a1i+ivlSDwn6aAIOKckw==\x07"),
+        "missing OSC 52 sequence for unicode sample: {output:?}"
+    );
+
+    let pty = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 100,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("opening a pty");
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_codediff"));
+    command.args(["debug", "ui", "clipboard/osc52"]);
+    command.env("TERM", "xterm-256color");
+    command.env("TMUX", "/tmp/tmux-1000/default,123,0");
+    let mut child = pty.slave.spawn_command(command).expect("spawning codediff");
+    drop(pty.slave);
+
+    let reader = pty.master.try_clone_reader().expect("reading the pty");
+    let (collector, tmux_output) = collect(reader);
+    drawn(&tmux_output);
+
+    let mut writer = pty.master.take_writer().expect("writing to the pty");
+    writer.write_all(b"1q").expect("sending preset 1 and quit");
+    writer.flush().expect("flushing input");
+    drop(writer);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("waiting for codediff") {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "tmux clipboard story never exited"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    drop(pty.master);
+    let tmux_output = written(collector, &tmux_output);
+    assert!(status.success(), "{tmux_output}");
+    assert!(
+        tmux_output.contains("\x1bPtmux;\x1b\x1b]52;c;MmZhNzg3MQ==\x07\x1b\\"),
+        "missing tmux DCS-wrapped OSC 52 sequence: {tmux_output:?}"
+    );
 }

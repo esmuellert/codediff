@@ -128,6 +128,7 @@ pub(super) fn story_props(
             false,
             true,
         ),
+        StoryFixture::Clipboard => (None, Vec::new(), Vec::new(), None, false, false),
     };
     let content = open
         .then(|| contents.first().cloned().map(Arc::new))
@@ -345,7 +346,8 @@ mod tests {
                 StoryComponent::Welcome
                 | StoryComponent::Explorer
                 | StoryComponent::RevisionPicker
-                | StoryComponent::RevisionHeader => unreachable!(),
+                | StoryComponent::RevisionHeader
+                | StoryComponent::Clipboard => unreachable!(),
             }
         }
     }
